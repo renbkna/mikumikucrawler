@@ -108,7 +108,7 @@ function LogItem({ log, stableIndex, onCopy }: LogItemProps) {
 		<div className="group relative py-3 px-3 border-b border-miku-border/60 hover:bg-white/55 transition-colors duration-200">
 			<div className="flex items-start gap-3">
 				{/* Index number */}
-				<span className="text-miku-teal/30 font-mono text-xs mt-1 select-none font-bold min-w-[1.5rem]">
+				<span className="text-miku-teal/30 font-mono text-xs mt-1 select-none font-bold min-w-[calc(1.5rem*var(--ui-scale))]">
 					{String(stableIndex).padStart(2, "0")}
 				</span>
 
@@ -124,12 +124,12 @@ function LogItem({ log, stableIndex, onCopy }: LogItemProps) {
 					{/* Header row */}
 					<div className="flex items-center gap-2 mb-1.5 flex-wrap">
 						<span
-							className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${config.bgColor} ${config.color} border ${config.borderColor}`}
+							className={`text-[0.625rem] font-bold px-2 py-0.5 rounded-full ${config.bgColor} ${config.color} border ${config.borderColor}`}
 						>
 							{config.label}
 						</span>
 
-						<span className="text-[10px] text-miku-text/30">{category}</span>
+						<span className="text-[0.625rem] text-miku-text/30">{category}</span>
 
 						{/* Copy button - appears on hover */}
 						<button
@@ -208,7 +208,7 @@ export const LogsSection = memo(function LogsSection({
 									type="button"
 									key={option.value}
 									onClick={() => setFilterLevel(option.value)}
-									className={`px-2 py-1 rounded-md text-[10px] font-medium transition-all ${
+									className={`px-2 py-1 rounded-md text-[0.625rem] font-medium transition-all ${
 										filterLevel === option.value
 											? "bg-miku-teal text-white shadow-sm"
 											: "text-miku-text/60 hover:text-miku-text hover:bg-miku-text/10"
