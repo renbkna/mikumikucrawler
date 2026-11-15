@@ -7,14 +7,14 @@ const TOAST_STYLES = {
 	success: "bg-emerald-50/95 border border-emerald-200 text-emerald-700",
 	error: "bg-rose-50/95 border border-rose-200 text-rose-700",
 	warning: "bg-amber-50/95 border border-amber-200 text-amber-700",
-	info: "bg-white/95 border border-miku-teal/30 text-miku-teal-ink",
+	info: "bg-white/95 border border-miku-teal/30 text-miku-teal-dark",
 } as const;
 
 const BUTTON_STYLES = {
-	success: "text-emerald-700 hover:text-emerald-800 hover:bg-emerald-100",
-	error: "text-rose-700 hover:text-rose-800 hover:bg-rose-100",
-	warning: "text-amber-700 hover:text-amber-800 hover:bg-amber-100",
-	info: "text-miku-teal-ink hover:text-miku-accent-ink hover:bg-miku-teal/10",
+	success: "text-emerald-500 hover:text-emerald-700 hover:bg-emerald-100",
+	error: "text-rose-500 hover:text-rose-700 hover:bg-rose-100",
+	warning: "text-amber-500 hover:text-amber-700 hover:bg-amber-100",
+	info: "text-miku-teal hover:text-miku-accent hover:bg-miku-teal/10",
 } as const;
 
 const EMOJIS = {

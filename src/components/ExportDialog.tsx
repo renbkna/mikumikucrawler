@@ -48,7 +48,7 @@ export function ExportDialog({ onClose, onExport }: Readonly<ExportDialogProps>)
 				<button
 					type="button"
 					onClick={onClose}
-					className="px-6 py-2.5 text-miku-muted font-bold hover:bg-miku-pink/10 rounded-xl transition-colors"
+					className="px-6 py-2.5 text-miku-text/60 font-bold hover:bg-miku-pink/10 rounded-xl transition-colors"
 				>
 					Cancel
 				</button>

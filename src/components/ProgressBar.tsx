@@ -22,7 +22,7 @@ export const ProgressBar = memo(function ProgressBar({ progress, runPhase }: Pro
 		<div className="relative">
 			<div className="flex items-center justify-between mb-4">
 				<div className="flex items-center gap-2">
-					<span className="text-sm font-bold uppercase tracking-wider text-miku-teal-ink flex items-center gap-2">
+					<span className="text-sm font-bold uppercase tracking-wider text-miku-teal-dark flex items-center gap-2">
 						<Music
 							className={`w-5 h-5 ${isWorking && progress > 0 && progress < 100 ? "animate-bounce" : ""} text-miku-teal`}
 						/>
@@ -30,7 +30,7 @@ export const ProgressBar = memo(function ProgressBar({ progress, runPhase }: Pro
 					</span>
 				</div>
 				<div className="flex items-center gap-2">
-					<span className="text-lg font-semibold text-miku-accent-ink">{progress.toFixed(0)}%</span>
+					<span className="text-lg font-semibold text-miku-accent/80">{progress.toFixed(0)}%</span>
 				</div>
 			</div>
 
@@ -43,13 +43,13 @@ export const ProgressBar = memo(function ProgressBar({ progress, runPhase }: Pro
 
 			<div className="mt-3 text-center h-5">
 				{isWorking && progress > 0 && progress < 100 && (
-					<span className="text-xs font-medium text-miku-pink-ink animate-pulse flex items-center justify-center gap-1">
+					<span className="text-xs font-medium text-miku-pink animate-pulse flex items-center justify-center gap-1">
 						Miku is working hard! Ganbare~!
 					</span>
 				)}
 				{outcomeMessage && (
 					<span
-						className={`text-xs font-medium flex items-center justify-center gap-1 ${runPhase === "completed" ? "text-miku-teal-ink animate-bounce" : runPhase === "paused" || runPhase === "interrupted" ? "text-miku-accent-ink" : "text-rose-700"}`}
+						className={`text-xs font-medium flex items-center justify-center gap-1 ${runPhase === "completed" ? "text-miku-teal animate-bounce" : runPhase === "paused" || runPhase === "interrupted" ? "text-miku-accent" : "text-rose-500"}`}
 					>
 						{outcomeMessage}
 					</span>

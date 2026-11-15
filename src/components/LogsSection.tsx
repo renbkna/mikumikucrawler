@@ -15,7 +15,6 @@ const LOG_LEVELS = {
 	info: {
 		icon: Info,
 		color: "text-miku-teal",
-		labelColor: "text-miku-teal-ink",
 		bgColor: "bg-miku-teal/10",
 		borderColor: "border-miku-teal/30",
 		label: "INFO",
@@ -24,7 +23,6 @@ const LOG_LEVELS = {
 	error: {
 		icon: AlertCircle,
 		color: "text-rose-500",
-		labelColor: "text-rose-700",
 		bgColor: "bg-rose-500/10",
 		borderColor: "border-rose-500/30",
 		label: "ERROR",
@@ -33,7 +31,6 @@ const LOG_LEVELS = {
 	warn: {
 		icon: AlertTriangle,
 		color: "text-amber-500",
-		labelColor: "text-amber-700",
 		bgColor: "bg-amber-500/10",
 		borderColor: "border-amber-500/30",
 		label: "WARN",
@@ -42,7 +39,6 @@ const LOG_LEVELS = {
 	success: {
 		icon: CheckCircle2,
 		color: "text-emerald-500",
-		labelColor: "text-emerald-700",
 		bgColor: "bg-emerald-500/10",
 		borderColor: "border-emerald-500/30",
 		label: "SUCCESS",
@@ -74,7 +70,7 @@ function highlightUrls(text: string): ReactNode {
 		parts.push(
 			<span
 				key={`url-${match.index}`}
-				className="text-miku-pink-ink font-medium underline decoration-dotted hover:decoration-solid cursor-pointer"
+				className="text-miku-pink font-medium underline decoration-dotted hover:decoration-solid cursor-pointer"
 				title={url}
 			>
 				{url.length > 50 ? `${url.substring(0, 50)}...` : url}
@@ -112,7 +108,7 @@ function LogItem({ log, stableIndex, onCopy }: LogItemProps) {
 		<div className="group relative py-3 px-3 border-b border-miku-border/60 hover:bg-white/55 transition-colors duration-200">
 			<div className="flex items-start gap-3">
 				{/* Index number */}
-				<span className="text-miku-muted font-mono text-xs mt-1 select-none font-bold min-w-6">
+				<span className="text-miku-teal/30 font-mono text-xs mt-1 select-none font-bold min-w-6">
 					{String(stableIndex).padStart(2, "0")}
 				</span>
 
@@ -128,18 +124,18 @@ function LogItem({ log, stableIndex, onCopy }: LogItemProps) {
 					{/* Header row */}
 					<div className="flex items-center gap-2 mb-1.5 flex-wrap">
 						<span
-							className={`text-[0.625rem] font-bold px-2 py-0.5 rounded-full ${config.bgColor} ${config.labelColor} border ${config.borderColor}`}
+							className={`text-[0.625rem] font-bold px-2 py-0.5 rounded-full ${config.bgColor} ${config.color} border ${config.borderColor}`}
 						>
 							{config.label}
 						</span>
 
-						<span className="text-[0.625rem] text-miku-muted">{category}</span>
+						<span className="text-[0.625rem] text-miku-text/30">{category}</span>
 
 						{/* Copy button - appears on hover */}
 						<button
 							type="button"
 							onClick={() => onCopy(log.message)}
-							className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity p-1 rounded hover:bg-miku-text/10 text-miku-muted hover:text-miku-text"
+							className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity p-1 rounded hover:bg-miku-text/10 text-miku-text/40 hover:text-miku-text/60"
 							title="Copy log message"
 							aria-label="Copy log message"
 						>
@@ -148,7 +144,7 @@ function LogItem({ log, stableIndex, onCopy }: LogItemProps) {
 					</div>
 
 					{/* Message */}
-					<p className="text-sm text-miku-text leading-relaxed break-all">
+					<p className="text-sm text-miku-text/80 leading-relaxed break-all">
 						{highlightUrls(log.message)}
 					</p>
 				</div>
@@ -221,11 +217,11 @@ export const LogsSection = memo(function LogsSection({
 									className={`px-2 py-1 rounded-md text-[0.625rem] font-medium transition-all ${
 										filterLevel === option.value
 											? "bg-miku-teal text-white shadow-sm"
-											: "text-miku-muted hover:text-miku-text hover:bg-miku-text/10"
+											: "text-miku-text/60 hover:text-miku-text hover:bg-miku-text/10"
 									}`}
 								>
 									{option.label}
-									{option.count > 0 && <span className="ml-1 font-normal">({option.count})</span>}
+									{option.count > 0 && <span className="ml-1 opacity-60">({option.count})</span>}
 								</button>
 							))}
 						</div>
@@ -234,7 +230,7 @@ export const LogsSection = memo(function LogsSection({
 						<button
 							type="button"
 							onClick={clearLogs}
-							className="p-2 rounded-lg hover:bg-rose-50 text-miku-muted hover:text-rose-700 transition-colors"
+							className="p-2 rounded-lg hover:bg-rose-50 text-miku-text/30 hover:text-rose-400 transition-colors"
 							title="Clear Logs"
 							aria-label="Clear Logs"
 						>
@@ -245,9 +241,9 @@ export const LogsSection = memo(function LogsSection({
 
 				{/* Copy feedback: always mounted so screen readers announce it as a status. */}
 				<output
-					className={`absolute top-12 left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-lg text-xs font-medium shadow-sm transition-opacity ${
+					className={`absolute top-12 left-1/2 -translate-x-1/2 z-50 text-white px-3 py-1.5 rounded-lg text-xs font-medium shadow-sm transition-opacity ${
 						copyFeedback ? "opacity-100" : "opacity-0 pointer-events-none"
-					} ${copyFeedback?.copied === false ? "bg-rose-600 text-white" : "bg-miku-teal text-white"}`}
+					} ${copyFeedback?.copied === false ? "bg-rose-500" : "bg-miku-teal"}`}
 				>
 					{/* A new node per copy, so a repeated message is announced again. */}
 					{copyFeedback && (
@@ -260,13 +256,13 @@ export const LogsSection = memo(function LogsSection({
 				{/* Filter indicator */}
 				{filterLevel !== "all" && (
 					<div className="px-4 py-2 bg-miku-teal/5 border-b border-miku-teal/10 flex items-center justify-between">
-						<span className="text-xs text-miku-muted">
-							Filtering by: <span className="font-medium text-miku-teal-ink">{filterLevel}</span>
+						<span className="text-xs text-miku-text/60">
+							Filtering by: <span className="font-medium text-miku-teal">{filterLevel}</span>
 						</span>
 						<button
 							type="button"
 							onClick={clearFilter}
-							className="text-xs text-miku-muted hover:text-miku-text flex items-center gap-1"
+							className="text-xs text-miku-text/40 hover:text-miku-text flex items-center gap-1"
 						>
 							<X className="w-3 h-3" />
 							Clear filter
@@ -286,13 +282,13 @@ export const LogsSection = memo(function LogsSection({
 							/>
 						))
 					) : (
-						<div className="h-full flex flex-col items-center justify-center text-miku-muted">
+						<div className="h-full flex flex-col items-center justify-center text-miku-text/40">
 							<Filter className="w-12 h-12 mb-4 text-miku-text/20" />
 							<p className="text-sm font-medium">No logs match the filter</p>
 							<button
 								type="button"
 								onClick={clearFilter}
-								className="mt-2 text-xs text-miku-teal-ink hover:underline"
+								className="mt-2 text-xs text-miku-teal hover:underline"
 							>
 								Clear filter
 							</button>

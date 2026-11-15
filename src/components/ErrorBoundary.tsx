@@ -34,14 +34,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 				<div className="fixed inset-0 flex items-center justify-center bg-white">
 					<div className="glass-panel p-8 max-w-md text-center space-y-6">
 						<div className="text-6xl animate-bounce-slow">😿</div>
-						<h1 className="text-2xl font-black text-miku-teal-ink">Oops! Something went wrong</h1>
+						<h1 className="text-2xl font-black text-miku-teal">Oops! Something went wrong</h1>
 						<p className="text-slate-600">
 							Miku encountered an unexpected error. Don't worry, it happens to the best of us!
 						</p>
 						{this.state.error && (
 							<details className="text-left bg-slate-100 rounded-xl p-4 text-xs">
-								<summary className="cursor-pointer font-bold text-slate-600">Error Details</summary>
-								<pre className="mt-2 text-rose-700 whitespace-pre-wrap break-all">
+								<summary className="cursor-pointer font-bold text-slate-500">Error Details</summary>
+								<pre className="mt-2 text-rose-500 whitespace-pre-wrap break-all">
 									{this.state.error.message}
 								</pre>
 							</details>
@@ -57,7 +57,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 							<button
 								type="button"
 								onClick={() => globalThis.location.reload()}
-								className="px-6 py-3 rounded-xl bg-white border border-miku-pink/40 text-miku-pink-ink font-bold hover:bg-miku-pink/5 transition-colors"
+								className="px-6 py-3 rounded-xl bg-white border border-miku-pink/40 text-miku-pink-dark font-bold hover:bg-miku-pink/5 transition-colors"
 							>
 								Reload Page
 							</button>
