@@ -152,7 +152,7 @@ const CrawledPageCard = memo(function CrawledPageCard({
 
 		return (
 			<pre className="text-xs text-emerald-400 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-60">
-				{sourceContent}
+				<code>{sourceContent}</code>
 			</pre>
 		);
 	};

@@ -64,9 +64,18 @@ export async function withBrowserProbe(
 		);
 		await page.goto("http://localhost/");
 		await page.addScriptTag({ content: await build.outputs[0].text(), type: "module" });
-		await page.waitForFunction(ready);
-		await run(page);
-		if (pageErrors.length > 0) throw new AggregateError(pageErrors, "Uncaught errors in the page");
+		let failure: unknown = null;
+		try {
+			await page.waitForFunction(ready);
+			await run(page);
+		} catch (error) {
+			failure = error;
+		}
+		if (pageErrors.length > 0) {
+			const errors = failure === null ? pageErrors : [...pageErrors, failure];
+			throw new AggregateError(errors, "Uncaught errors in the page");
+		}
+		if (failure !== null) throw failure;
 	} finally {
 		await browser.close();
 	}

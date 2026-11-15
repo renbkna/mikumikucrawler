@@ -43,7 +43,8 @@ export const CrawlerForm = memo(function CrawlerForm({
 	setOpenedConfig,
 	connectionState,
 }: CrawlerFormProps) {
-	// Errors appear once the user leaves the field or submits, not while they are still typing.
+	// As with :user-invalid, errors appear once the user has left the field or tried to start,
+	// not during the first edit; after that they track the value as it changes.
 	const [targetCommitted, setTargetCommitted] = useState(false);
 	const targetValidation = target ? normalizeCanonicalHttpUrl(target) : null;
 	const validationError =

@@ -57,6 +57,11 @@ const ToastNotification = memo(function ToastNotification({
 		}, TOAST_DEFAULTS.EXIT_ANIMATION_MS);
 	}, [id, onDismiss]);
 
+	// Hiding can drop focus without a blur event, so re-read focus from the DOM when shown again.
+	useEffect(() => {
+		if (!hidden) setHasFocus(elementRef.current?.contains(document.activeElement) ?? false);
+	}, [hidden]);
+
 	// The countdown pauses while the toast holds focus or is hidden, and resumes with the time left.
 	const isPaused = hasFocus || hidden;
 	useEffect(() => {

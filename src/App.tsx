@@ -193,6 +193,9 @@ function App() {
 	const isUIHidden = theatreStatus === "blackout";
 	const isConfirmingForceStop =
 		forceStopCandidate !== null && forceStopCandidate === activeCrawlId && canForceStop;
+	// Once its crawl can no longer be force stopped, the request is dropped, not suspended:
+	// resuming the same crawl must not bring the confirmation back.
+	if (forceStopCandidate !== null && !isConfirmingForceStop) setForceStopCandidate(null);
 	const isModalOpen = openedConfig || openExportDialog || openResumePanel || isConfirmingForceStop;
 
 	return (

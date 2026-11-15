@@ -12,5 +12,6 @@ test("the page opts into OS text scaling and leaves the root font size to the br
 		(match) => match[1],
 	);
 	expect(rootRules.length, "the root rules are found").toBeGreaterThan(0);
-	for (const declarations of rootRules) expect(declarations).not.toMatch(/(^|[\s;])font-size\s*:/);
+	for (const declarations of rootRules)
+		expect(declarations).not.toMatch(/(^|[\s;])font(-size)?\s*:/);
 });

@@ -65,6 +65,10 @@ const setVisible = (page: Page, visible: boolean) =>
 test("toasts wait while hidden, then show and are announced once", async () => {
 	await withToasts({ ariaNotify: true }, async (page) => {
 		expect(await page.getByRole("region", { name: "Notifications" }).count()).toBe(1);
+		expect(
+			await page.locator("section[aria-label=Notifications] [aria-live]").count(),
+			"ariaNotify replaces the live region, so nothing is announced twice",
+		).toBe(0);
 		await setVisible(page, false);
 		await page.evaluate("add(1, 'Saved')");
 		expect(await shownMessages(page)).toEqual([]);
@@ -111,10 +115,11 @@ test("a focused toast pauses and resumes with the time it had left", async () =>
 		expect(await shownMessages(page)).toEqual(["♥Saved"]);
 
 		await page.locator("#before").focus();
-		await page.clock.runFor(500);
-		expect(await shownMessages(page), "700 ms were left, not a new timeout").toEqual(["♥Saved"]);
-		await page.clock.runFor(800);
-		expect(await shownMessages(page)).toEqual([]);
+		// 700 ms of countdown were left, then the 300 ms exit: gone at exactly 1000 ms after blur.
+		await page.clock.runFor(950);
+		expect(await shownMessages(page), "not a new timeout").toEqual(["♥Saved"]);
+		await page.clock.runFor(100);
+		expect(await shownMessages(page), "not a fresh countdown either").toEqual([]);
 	});
 });
 
