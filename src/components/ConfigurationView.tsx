@@ -209,7 +209,7 @@ export function ConfigurationView({
 										crawlDelay: parseCrawlIntegerOption("crawlDelay", e.target.value),
 									})
 								}
-								className="soft-range w-full h-2 bg-miku-teal/15 rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:bg-miku-teal [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:shadow-sm"
+								className="soft-range w-full"
 							/>
 							<div className="flex justify-between mt-1 text-xs text-miku-text/40 font-medium">
 								<span>{formatCrawlDelay(CRAWL_OPTION_BOUNDS.crawlDelay.min)} (fast)</span>

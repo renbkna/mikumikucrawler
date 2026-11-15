@@ -9,7 +9,7 @@ import {
 	WifiOff,
 	Zap,
 } from "lucide-react";
-import { type ChangeEvent, type FormEvent, memo } from "react";
+import { type ChangeEvent, type FormEvent, memo, useState } from "react";
 import type { CrawlOptions } from "../../shared/contracts/index.js";
 import { normalizeCanonicalHttpUrl } from "../../shared/url";
 import type { ConnectionState } from "../hooks/crawlControllerState";
@@ -43,9 +43,12 @@ export const CrawlerForm = memo(function CrawlerForm({
 	setOpenedConfig,
 	connectionState,
 }: CrawlerFormProps) {
+	// Errors appear once the user leaves the field or submits, not while they are still typing.
+	const [targetCommitted, setTargetCommitted] = useState(false);
 	const targetValidation = target ? normalizeCanonicalHttpUrl(target) : null;
 	const validationError =
 		targetValidation && "error" in targetValidation ? targetValidation.error : null;
+	const shownValidationError = targetCommitted ? validationError : null;
 	const hasRunnableTarget = target.trim().length > 0;
 
 	const handleTargetChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -55,6 +58,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 
 	const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
+		setTargetCommitted(true);
 		if (isAttacking) {
 			if (canPause) pauseAttack();
 			return;
@@ -98,19 +102,26 @@ export const CrawlerForm = memo(function CrawlerForm({
 								type="text"
 								value={target}
 								onChange={handleTargetChange}
+								onBlur={() => setTargetCommitted(true)}
+								aria-invalid={shownValidationError ? true : undefined}
+								aria-describedby={shownValidationError ? "target-url-error" : undefined}
 								placeholder="https://example.com"
 								className={`w-full px-5 py-3.5 rounded-xl bg-white/75 border focus:ring-3 transition-all duration-300 outline-none text-miku-text placeholder:text-miku-text/35 font-medium text-base shadow-none ${
-									validationError
+									shownValidationError
 										? "border-rose-300 focus:border-rose-400 focus:ring-rose-300/10"
 										: "border-miku-accent/20 focus:border-miku-teal focus:ring-miku-teal/10"
 								}`}
 								disabled={isAttacking}
 							/>
 						</div>
-						{validationError && (
-							<p className="text-rose-500 text-xs font-bold ml-4 animate-pulse flex items-center gap-1">
-								<WifiOff className="w-3 h-3" />
-								{validationError}
+						{shownValidationError && (
+							<p
+								id="target-url-error"
+								className="text-rose-500 text-xs font-bold ml-4 animate-pulse flex items-center gap-1"
+							>
+								<WifiOff className="w-3 h-3" aria-hidden="true" />
+								<span className="sr-only">Error:</span>
+								{shownValidationError}
 							</p>
 						)}
 					</div>

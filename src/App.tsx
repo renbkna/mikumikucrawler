@@ -360,7 +360,7 @@ function App() {
 									onChange={(e) => setAudioVol(Number.parseInt(e.target.value, 10))}
 									aria-label="Volume control"
 									title={`Volume: ${audioVol}%`}
-									className="soft-range w-48 h-1.5 bg-miku-teal/20 rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:bg-miku-teal [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:shadow-sm"
+									className="soft-range w-48 [--slider-track-size:--spacing(1.5)] [--slider-track-color:color-mix(in_oklab,var(--miku-teal)_20%,transparent)]"
 								/>
 								<span className="text-xs text-miku-accent font-bold w-8">{audioVol}%</span>
 							</div>

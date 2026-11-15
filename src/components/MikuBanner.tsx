@@ -18,6 +18,7 @@ export const MikuBanner = ({ active }: MikuBannerProps) => {
 			<img
 				src="/miku1.gif"
 				alt="Miku Beam"
+				fetchPriority="high"
 				className={`w-full h-full object-cover transition-all duration-500 ${
 					active ? "opacity-100 scale-[1.02]" : "opacity-90"
 				}`}

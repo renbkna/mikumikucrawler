@@ -135,10 +135,11 @@ function LogItem({ log, stableIndex, onCopy }: LogItemProps) {
 						<button
 							type="button"
 							onClick={() => onCopy(log.message)}
-							className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded hover:bg-miku-text/10 text-miku-text/40 hover:text-miku-text/60"
+							className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity p-1 rounded hover:bg-miku-text/10 text-miku-text/40 hover:text-miku-text/60"
 							title="Copy log"
+							aria-label="Copy log message"
 						>
-							<Copy className="w-3 h-3" />
+							<Copy className="w-3 h-3" aria-hidden="true" />
 						</button>
 					</div>
 
@@ -162,22 +163,24 @@ export const LogsSection = memo(function LogsSection({
 	clearLogs,
 }: Readonly<LogsSectionProps>) {
 	const [filterLevel, setFilterLevel] = useState<LogLevel | "all">("all");
-	const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+	const [copyFeedback, setCopyFeedback] = useState<{ id: number; copied: boolean } | null>(null);
 
 	const filteredLogs = useMemo(() => {
 		if (filterLevel === "all") return logs;
 		return logs.filter((log) => log.level === filterLevel);
 	}, [logs, filterLevel]);
 
+	/** Reports both outcomes; clipboard access is refused outside secure contexts or by permission. */
 	const handleCopy = (text: string) => {
-		void navigator.clipboard
-			.writeText(text)
-			.then(() => {
-				const index = Date.now();
-				setCopiedIndex(index);
-				setTimeout(() => setCopiedIndex((prev) => (prev === index ? null : prev)), 2000);
-			})
-			.catch(() => undefined);
+		const report = (copied: boolean) => {
+			const id = Date.now();
+			setCopyFeedback({ id, copied });
+			setTimeout(() => setCopyFeedback((prev) => (prev?.id === id ? null : prev)), 2000);
+		};
+		navigator.clipboard.writeText(text).then(
+			() => report(true),
+			() => report(false),
+		);
 	};
 
 	const clearFilter = () => {
@@ -226,18 +229,21 @@ export const LogsSection = memo(function LogsSection({
 							onClick={clearLogs}
 							className="p-2 rounded-lg hover:bg-rose-50 text-miku-text/30 hover:text-rose-400 transition-colors"
 							title="Clear Logs"
+							aria-label="Clear logs"
 						>
 							<Trash2 className="w-4 h-4" />
 						</button>
 					</div>
 				</div>
 
-				{/* Copied notification */}
-				{copiedIndex !== null && (
-					<div className="absolute top-12 left-1/2 -translate-x-1/2 z-50 bg-miku-teal text-white px-3 py-1.5 rounded-lg text-xs font-medium shadow-sm">
-						Copied to clipboard!
-					</div>
-				)}
+				{/* Copy feedback: always mounted so screen readers announce it as a status. */}
+				<output
+					className={`absolute top-12 left-1/2 -translate-x-1/2 z-50 text-white px-3 py-1.5 rounded-lg text-xs font-medium shadow-sm transition-opacity ${
+						copyFeedback ? "opacity-100" : "opacity-0 pointer-events-none"
+					} ${copyFeedback?.copied === false ? "bg-rose-500" : "bg-miku-teal"}`}
+				>
+					{copyFeedback && (copyFeedback.copied ? "Copied to clipboard!" : "Copy failed")}
+				</output>
 
 				{/* Filter indicator */}
 				{filterLevel !== "all" && (

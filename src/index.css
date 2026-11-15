@@ -256,8 +256,48 @@ dialog select {
 	--metric-color: var(--miku-lavender);
 }
 
+/* One owner for the themed range slider; engines expose separate pseudo-elements, so no rule mixes them. */
 .soft-range {
-	accent-color: var(--miku-teal);
+	--slider-track-size: --spacing(2);
+	--slider-thumb-size: --spacing(4);
+	--slider-track-color: color-mix(in oklab, var(--miku-teal) 15%, transparent);
+
+	appearance: none;
+	margin: 0;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+}
+
+.soft-range::-webkit-slider-runnable-track {
+	block-size: var(--slider-track-size);
+	border-radius: 999px;
+	background: var(--slider-track-color);
+}
+
+.soft-range::-webkit-slider-thumb {
+	appearance: none;
+	inline-size: var(--slider-thumb-size);
+	block-size: var(--slider-thumb-size);
+	margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+	border-radius: 50%;
+	background: var(--miku-teal);
+	box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+
+.soft-range::-moz-range-track {
+	block-size: var(--slider-track-size);
+	border-radius: 999px;
+	background: var(--slider-track-color);
+}
+
+.soft-range::-moz-range-thumb {
+	inline-size: var(--slider-thumb-size);
+	block-size: var(--slider-thumb-size);
+	border: 0;
+	border-radius: 50%;
+	background: var(--miku-teal);
+	box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
 }
 
 .crawl-readouts .cute-badge {
