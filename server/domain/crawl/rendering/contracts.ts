@@ -51,14 +51,16 @@ interface DynamicUnsupported {
 	statusCode: number;
 }
 
-export type DynamicRenderAttempt =
+/** Every render outcome that settles the document, as opposed to falling back to a static fetch. */
+export type DynamicDocumentAttempt =
 	| DynamicRenderSuccess
 	| DynamicRenderConsentBlocked
-	| DynamicStaticFallback
 	| DynamicTransportFailure
 	| DynamicPolicyBlocked
 	| DynamicTooLarge
 	| DynamicUnsupported;
+
+export type DynamicRenderAttempt = DynamicDocumentAttempt | DynamicStaticFallback;
 
 // The pipeline authorizes crawl destinations; transports invoke this capability.
 export type DestinationAuthorizer = (url: string, signal?: AbortSignal) => Promise<void> | void;

@@ -5,8 +5,11 @@ import { withBrowserProbe } from "../../__tests__/browserFixture.js";
 const TIMEOUT_MS = 3000;
 
 // Renders ToastRegion from window state so each test drives toasts and visibility directly.
+// Each render commits synchronously, so its effects (countdowns, pauses) run before the test's
+// next step advances the fake clock.
 const entry = `
 import React from 'react';
+import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {ToastRegion} from ${JSON.stringify(new URL("../ToastNotification.tsx", import.meta.url).pathname)};
 const h = React.createElement;
@@ -14,12 +17,12 @@ const root = createRoot(document.getElementById('root'));
 window.toasts = [];
 window.visible = true;
 window.announced = [];
-window.render = () => root.render(h(React.Fragment, null,
+window.render = () => flushSync(() => root.render(h(React.Fragment, null,
   h('button', {id: 'before'}, 'before'),
   h(ToastRegion, {toasts: window.toasts, visible: window.visible, onDismiss: (id) => {
     window.toasts = window.toasts.filter((t) => t.id !== id);
     window.render();
-  }})));
+  }}))));
 window.add = (id, message) => {
   window.toasts = [...window.toasts, {id, type: 'info', message, timeout: ${TIMEOUT_MS}}];
   window.render();

@@ -24,6 +24,7 @@ import {
 import type {
 	DestinationAuthorizer,
 	DocumentRenderer,
+	DynamicDocumentAttempt,
 	DynamicRenderAttempt,
 } from "./rendering/contracts.js";
 
@@ -316,10 +317,7 @@ export class FetchService {
 		};
 	}
 
-	private dynamicFetchResult(
-		item: QueueItem,
-		attempt: Exclude<DynamicRenderAttempt, { type: "staticFallback" }>,
-	): FetchResult {
+	private dynamicFetchResult(item: QueueItem, attempt: DynamicDocumentAttempt): FetchResult {
 		switch (attempt.type) {
 			case "consentBlocked":
 				this.deps.logger.warn(attempt.message);
