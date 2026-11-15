@@ -2,12 +2,10 @@
 
 :root {
 	--miku-teal: #69c9e5;
-	--miku-teal-dark: #4b9fc7;
 	/* The teal for non-text marks (form controls, scrollbar thumb): at least 3:1 on white and the page. */
 	--miku-teal-deep: #3b8db5;
 
 	--miku-pink: #e98ab7;
-	--miku-pink-dark: #bd6e9a;
 
 	--miku-accent: #776ddf;
 	--miku-lavender: #a2a4eb;
@@ -28,9 +26,11 @@
 	--miku-pink-ink: #a64e7a;
 	--miku-accent-ink: #685ccc;
 
-	/* Labels on teal and pink fills: 4.5:1 on both the fill and its darker hover shade. */
-	--miku-on-teal: #062c38;
-	--miku-on-pink: #380f24;
+	/* Fills of buttons with white labels: 4.5:1 against white, hover shade included. */
+	--miku-teal-button: #1a7fa6;
+	--miku-teal-button-hover: #146b8c;
+	--miku-pink-button: #a64e7a;
+	--miku-pink-button-hover: #8f4269;
 
 	--shadow-cute: 0 8px 28px rgba(105, 117, 170, 0.055);
 	--shadow-hover: 0 10px 32px rgba(105, 117, 170, 0.075);
@@ -99,10 +99,8 @@
 	--radius-3xl: calc(1.5rem * var(--ui-scale));
 	--radius-4xl: calc(2rem * var(--ui-scale));
 	--color-miku-teal: var(--miku-teal);
-	--color-miku-teal-dark: var(--miku-teal-dark);
 	--color-miku-teal-deep: var(--miku-teal-deep);
 	--color-miku-pink: var(--miku-pink);
-	--color-miku-pink-dark: var(--miku-pink-dark);
 	--color-miku-accent: var(--miku-accent);
 	--color-miku-lavender: var(--miku-lavender);
 	--color-miku-border: var(--miku-border);
@@ -111,8 +109,10 @@
 	--color-miku-teal-ink: var(--miku-teal-ink);
 	--color-miku-pink-ink: var(--miku-pink-ink);
 	--color-miku-accent-ink: var(--miku-accent-ink);
-	--color-miku-on-teal: var(--miku-on-teal);
-	--color-miku-on-pink: var(--miku-on-pink);
+	--color-miku-teal-button: var(--miku-teal-button);
+	--color-miku-teal-button-hover: var(--miku-teal-button-hover);
+	--color-miku-pink-button: var(--miku-pink-button);
+	--color-miku-pink-button-hover: var(--miku-pink-button-hover);
 	--animate-bounce-slow: bounce-slow 2s ease-in-out infinite;
 	--animate-pop: pop 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
 	--animate-heart-beat: heart-beat 1s ease-in-out infinite;

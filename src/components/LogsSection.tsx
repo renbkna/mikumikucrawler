@@ -220,7 +220,7 @@ export const LogsSection = memo(function LogsSection({
 									onClick={() => setFilterLevel(option.value)}
 									className={`px-2 py-1 rounded-md text-[0.625rem] font-medium transition-all ${
 										filterLevel === option.value
-											? "bg-miku-teal text-miku-on-teal shadow-sm"
+											? "bg-miku-teal-button text-white shadow-sm"
 											: "text-miku-muted hover:text-miku-text hover:bg-miku-text/10"
 									}`}
 								>
@@ -247,7 +247,7 @@ export const LogsSection = memo(function LogsSection({
 				<output
 					className={`absolute top-12 left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-lg text-xs font-medium shadow-sm transition-opacity ${
 						copyFeedback ? "opacity-100" : "opacity-0 pointer-events-none"
-					} ${copyFeedback?.copied === false ? "bg-rose-600 text-white" : "bg-miku-teal text-miku-on-teal"}`}
+					} ${copyFeedback?.copied === false ? "bg-rose-600 text-white" : "bg-miku-teal-button text-white"}`}
 				>
 					{/* A new node per copy, so a repeated message is announced again. */}
 					{copyFeedback && (

@@ -162,10 +162,10 @@ export const CrawlerForm = memo(function CrawlerForm({
 						<button
 							type="submit"
 							disabled={isAttacking ? !canPause : !canAttemptStart}
-							className={`relative px-7 py-3.5 rounded-xl font-bold transition-all duration-300 active:scale-[0.98] flex items-center gap-3 text-base disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden ${
+							className={`relative px-7 py-3.5 rounded-xl font-bold text-white transition-all duration-300 active:scale-[0.98] flex items-center gap-3 text-base disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden ${
 								isAttacking
-									? "bg-miku-pink hover:bg-miku-pink-dark text-miku-on-pink"
-									: "bg-miku-teal hover:bg-miku-teal-dark text-miku-on-teal shadow-[0_8px_20px_rgba(105,201,229,0.18)]"
+									? "bg-miku-pink-button hover:bg-miku-pink-button-hover"
+									: "bg-miku-teal-button hover:bg-miku-teal-button-hover shadow-[0_8px_20px_rgba(105,201,229,0.18)]"
 							}`}
 							aria-label={isAttacking ? "Pause Crawl" : "Start Miku Beam Crawl"}
 						>

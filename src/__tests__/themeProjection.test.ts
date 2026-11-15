@@ -67,16 +67,14 @@ test("text tokens meet 4.5:1 on the page and on white panels", () => {
 		}
 });
 
-test("button labels meet 4.5:1 on their fill and its hover shade", () => {
-	for (const [label, fills] of [
-		["miku-on-teal", ["miku-teal", "miku-teal-dark"]],
-		["miku-on-pink", ["miku-pink", "miku-pink-dark"]],
-	] as const)
-		for (const fill of fills)
-			expect(
-				contrast(cssToken(label), cssToken(fill)),
-				`${label} on ${fill}`,
-			).toBeGreaterThanOrEqual(4.5);
+test("white button labels meet 4.5:1 on their fill and its hover shade", () => {
+	for (const fill of [
+		"miku-teal-button",
+		"miku-teal-button-hover",
+		"miku-pink-button",
+		"miku-pink-button-hover",
+	])
+		expect(contrast("#ffffff", cssToken(fill)), fill).toBeGreaterThanOrEqual(4.5);
 });
 
 test("the non-text teal meets 3:1 on the page and on white", () => {
