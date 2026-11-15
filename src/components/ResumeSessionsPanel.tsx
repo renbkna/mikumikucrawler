@@ -93,7 +93,7 @@ export function ResumeSessionsPanel({
 						type="button"
 						onClick={onRefresh}
 						disabled={isLoading || isActionPending}
-						className="p-2 rounded-full hover:bg-miku-teal/10 text-miku-text/40 hover:text-miku-teal transition-colors disabled:opacity-40"
+						className="p-2 rounded-full hover:bg-miku-teal/10 text-miku-muted hover:text-miku-teal-ink transition-colors disabled:opacity-40"
 						aria-label="Refresh session list"
 						title="Refresh"
 					>
@@ -102,7 +102,7 @@ export function ResumeSessionsPanel({
 					<button
 						type="button"
 						onClick={onClose}
-						className="p-2 rounded-full hover:bg-miku-pink/10 text-miku-text/40 hover:text-miku-pink transition-colors"
+						className="p-2 rounded-full hover:bg-miku-pink/10 text-miku-muted hover:text-miku-pink-ink transition-colors"
 						aria-label="Close dialog"
 					>
 						✕
@@ -132,8 +132,8 @@ export function ResumeSessionsPanel({
 				{!isLoading && sessions.length === 0 && !fetchError && (
 					<div className="py-12 text-center">
 						<Heart className="text-miku-pink/30 mx-auto mb-3" size={40} fill="currentColor" />
-						<p className="text-miku-text/40 font-medium text-sm">No resumable crawls found.</p>
-						<p className="text-miku-text/30 text-xs mt-1">
+						<p className="text-miku-muted font-medium text-sm">No resumable crawls found.</p>
+						<p className="text-miku-muted text-xs mt-1">
 							Paused and interrupted crawls appear here.
 						</p>
 					</div>
@@ -152,12 +152,12 @@ export function ResumeSessionsPanel({
 									{shortenUrl(session.target)}
 								</p>
 								<div className="flex items-center gap-3 mt-1 flex-wrap">
-									<span className="text-xs text-miku-text/50 font-medium">
+									<span className="text-xs text-miku-muted font-medium">
 										{session.pagesScanned} page
 										{session.pagesScanned !== 1 ? "s" : ""} crawled
 									</span>
-									<span className="text-xs text-miku-text/40">·</span>
-									<span className="text-xs text-miku-text/50 font-medium">
+									<span className="text-xs text-miku-muted">·</span>
+									<span className="text-xs text-miku-muted font-medium">
 										{session.status === "paused" ? "Paused" : "Interrupted"}{" "}
 										{formatRelativeTime(session.updatedAt)}
 									</span>
@@ -170,7 +170,7 @@ export function ResumeSessionsPanel({
 									type="button"
 									onClick={() => setPendingDelete(session)}
 									disabled={isActionPending}
-									className="p-2 rounded-xl text-miku-text/30 hover:text-rose-500 hover:bg-rose-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+									className="p-2 rounded-xl text-miku-muted hover:text-rose-700 hover:bg-rose-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
 									aria-label={`Delete session for ${session.target}`}
 									title="Delete session"
 								>
@@ -182,7 +182,7 @@ export function ResumeSessionsPanel({
 										void handleResume(session);
 									}}
 									disabled={isActionPending}
-									className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-miku-teal hover:bg-miku-teal-dark text-white text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+									className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-miku-teal hover:bg-miku-teal-dark text-miku-on-teal text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
 									aria-label={`Resume session for ${session.target}`}
 								>
 									<RotateCcw className="w-3.5 h-3.5" />
@@ -196,7 +196,7 @@ export function ResumeSessionsPanel({
 
 			{/* ── Footer note ────────────────────────────────────────────────── */}
 			{sessions.length > 0 && (
-				<p className="mt-4 text-xs text-miku-text/30 text-center font-medium">
+				<p className="mt-4 text-xs text-miku-muted text-center font-medium">
 					Resume continues from the saved queue and restores the saved crawl settings for that
 					session.
 				</p>

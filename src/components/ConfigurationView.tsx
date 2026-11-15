@@ -51,7 +51,7 @@ function IntegerOptionField({
 	const bounds = CRAWL_OPTION_BOUNDS[option];
 	return (
 		<div>
-			<label htmlFor={id} className="block mb-2 text-sm font-bold text-miku-text/70">
+			<label htmlFor={id} className="block mb-2 text-sm font-bold text-miku-muted">
 				{label}
 			</label>
 			<input
@@ -64,7 +64,7 @@ function IntegerOptionField({
 				max={bounds.max}
 				step={1}
 			/>
-			<p className="mt-2 text-xs text-miku-text/50 font-medium">{hint}</p>
+			<p className="mt-2 text-xs text-miku-muted font-medium">{hint}</p>
 			{children}
 		</div>
 	);
@@ -106,14 +106,14 @@ export function ConfigurationView({
 				<button
 					type="button"
 					onClick={onClose}
-					className="p-2 rounded-full hover:bg-miku-pink/10 text-miku-text/40 hover:text-miku-pink transition-colors"
+					className="p-2 rounded-full hover:bg-miku-pink/10 text-miku-muted hover:text-miku-pink-ink transition-colors"
 					aria-label="Close configuration dialog"
 				>
 					✕
 				</button>
 			</div>
 			{editingNextRun && (
-				<p className="mb-4 rounded-lg border border-miku-accent/20 bg-miku-accent/5 p-3 text-sm text-miku-text/70">
+				<p className="mb-4 rounded-lg border border-miku-accent/20 bg-miku-accent/5 p-3 text-sm text-miku-muted">
 					These settings apply to the next crawl. The active crawl keeps its accepted settings.
 				</p>
 			)}
@@ -121,7 +121,7 @@ export function ConfigurationView({
 			<div className="space-y-6">
 				{/* ── Performance Settings ─────────────────────────────── */}
 				<div className="p-5 border border-miku-border rounded-xl bg-white/65">
-					<h3 className="flex items-center mb-4 text-lg font-bold text-miku-teal">
+					<h3 className="flex items-center mb-4 text-lg font-bold text-miku-teal-ink">
 						<Coffee className="w-5 h-5 mr-2" />
 						Performance Settings
 					</h3>
@@ -131,7 +131,7 @@ export function ConfigurationView({
 						<div>
 							<label
 								htmlFor="config-crawl-method"
-								className="block mb-2 text-sm font-bold text-miku-text/70"
+								className="block mb-2 text-sm font-bold text-miku-muted"
 							>
 								Crawl Method
 							</label>
@@ -152,7 +152,7 @@ export function ConfigurationView({
 								<option value="media">Media — internal links, optional media count</option>
 								<option value="full">Full — external links, optional media count</option>
 							</select>
-							<p className="mt-2 text-xs text-miku-text/50 font-medium">{crawlMethodDesc}</p>
+							<p className="mt-2 text-xs text-miku-muted font-medium">{crawlMethodDesc}</p>
 						</div>
 
 						{/* Crawl Depth — full-width with deep-crawl warning */}
@@ -163,7 +163,7 @@ export function ConfigurationView({
 							{...integerField("crawlDepth")}
 						>
 							{draftOptions.crawlDepth >= CRAWL_OPTION_BOUNDS.crawlDepth.max && (
-								<p className="mt-1.5 flex items-center gap-1.5 text-xs font-bold text-amber-600">
+								<p className="mt-1.5 flex items-center gap-1.5 text-xs font-bold text-amber-700">
 									<TriangleAlert className="w-3.5 h-3.5 shrink-0" />
 									Deep crawls may take a while ✨
 								</p>
@@ -190,10 +190,10 @@ export function ConfigurationView({
 						<div>
 							<label
 								htmlFor="config-crawl-delay"
-								className="block mb-2 text-sm font-bold text-miku-text/70"
+								className="block mb-2 text-sm font-bold text-miku-muted"
 							>
 								Page Crawl Delay
-								<span className="ml-2 text-miku-teal font-black">
+								<span className="ml-2 text-miku-teal-ink font-black">
 									{formatCrawlDelay(draftOptions.crawlDelay)}
 								</span>
 							</label>
@@ -211,11 +211,11 @@ export function ConfigurationView({
 								}
 								className="soft-range w-full"
 							/>
-							<div className="flex justify-between mt-1 text-xs text-miku-text/40 font-medium">
+							<div className="flex justify-between mt-1 text-xs text-miku-muted font-medium">
 								<span>{formatCrawlDelay(CRAWL_OPTION_BOUNDS.crawlDelay.min)} (fast)</span>
 								<span>{formatCrawlDelay(CRAWL_OPTION_BOUNDS.crawlDelay.max)} (polite)</span>
 							</div>
-							<p className="mt-1 text-xs text-miku-text/50 font-medium">
+							<p className="mt-1 text-xs text-miku-muted font-medium">
 								Minimum wait between page jobs for the same hostname
 							</p>
 						</div>
@@ -240,7 +240,7 @@ export function ConfigurationView({
 
 				{/* ── Content & Behavior ────────────────────────────────── */}
 				<div className="p-5 border border-miku-border rounded-xl bg-white/65">
-					<h3 className="flex items-center mb-4 text-lg font-bold text-miku-pink">
+					<h3 className="flex items-center mb-4 text-lg font-bold text-miku-pink-ink">
 						<Database className="w-5 h-5 mr-2" />
 						Content & Behavior
 					</h3>
@@ -293,7 +293,7 @@ export function ConfigurationView({
 									<label htmlFor={item.id} className="font-bold text-miku-text cursor-pointer">
 										{item.label}
 									</label>
-									<p className="text-miku-text/50 font-medium text-xs mt-0.5">{item.desc}</p>
+									<p className="text-miku-muted font-medium text-xs mt-0.5">{item.desc}</p>
 								</div>
 							</div>
 						))}
@@ -304,7 +304,7 @@ export function ConfigurationView({
 					<button
 						type="button"
 						onClick={onClose}
-						className="px-6 py-2.5 text-miku-text/60 font-bold hover:bg-miku-pink/10 rounded-xl transition-colors"
+						className="px-6 py-2.5 text-miku-muted font-bold hover:bg-miku-pink/10 rounded-xl transition-colors"
 					>
 						Cancel
 					</button>
@@ -314,10 +314,10 @@ export function ConfigurationView({
 							onSave(draftOptions);
 							onClose();
 						}}
-						className="px-6 py-2.5 text-white font-bold bg-miku-teal hover:bg-miku-teal-dark rounded-xl shadow-sm transition-colors flex items-center gap-2"
+						className="px-6 py-2.5 text-miku-on-teal font-bold bg-miku-teal hover:bg-miku-teal-dark rounded-xl shadow-sm transition-colors flex items-center gap-2"
 					>
 						Save Configuration
-						<Sparkles className="text-white/80" size={14} />
+						<Sparkles className="text-miku-on-teal/80" size={14} />
 					</button>
 				</div>
 			</div>

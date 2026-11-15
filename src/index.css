@@ -17,7 +17,20 @@
 	--kawaii-bg: #f6f8fd;
 	--kawaii-card: rgba(255, 255, 255, 0.82);
 
-	--miku-text: #71779f;
+	--miku-text: #575c83;
+
+	/*
+	 * Text shades of the palette hues: the lightest each hue can be while keeping 4.5:1 contrast
+	 * (WCAG 1.4.3) on the page and its tinted panels. The light hues stay for fills, borders and icons.
+	 */
+	--miku-muted: #636990;
+	--miku-teal-ink: #007690;
+	--miku-pink-ink: #a64e7a;
+	--miku-accent-ink: #685ccc;
+
+	/* Labels on teal and pink fills: 4.5:1 on both the fill and its darker hover shade. */
+	--miku-on-teal: #062c38;
+	--miku-on-pink: #380f24;
 
 	--shadow-cute: 0 8px 28px rgba(105, 117, 170, 0.055);
 	--shadow-hover: 0 10px 32px rgba(105, 117, 170, 0.075);
@@ -94,6 +107,12 @@
 	--color-miku-lavender: var(--miku-lavender);
 	--color-miku-border: var(--miku-border);
 	--color-miku-text: var(--miku-text);
+	--color-miku-muted: var(--miku-muted);
+	--color-miku-teal-ink: var(--miku-teal-ink);
+	--color-miku-pink-ink: var(--miku-pink-ink);
+	--color-miku-accent-ink: var(--miku-accent-ink);
+	--color-miku-on-teal: var(--miku-on-teal);
+	--color-miku-on-pink: var(--miku-on-pink);
 	--animate-bounce-slow: bounce-slow 2s ease-in-out infinite;
 	--animate-pop: pop 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
 	--animate-heart-beat: heart-beat 1s ease-in-out infinite;
@@ -234,7 +253,7 @@
 	}
 
 	.gradient-text {
-		color: var(--miku-accent);
+		color: var(--miku-accent-ink);
 	}
 
 	.cute-badge {

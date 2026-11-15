@@ -122,7 +122,7 @@ const CrawledPageCard = memo(function CrawledPageCard({
 	const renderSourceContent = () => {
 		if (isLoadingContent) {
 			return (
-				<div className="h-40 flex items-center justify-center text-slate-500 gap-2">
+				<div className="h-40 flex items-center justify-center text-slate-400 gap-2">
 					<Sparkles className="animate-spin text-miku-teal" size={24} />
 					<span className="text-sm font-bold">Fetching content...</span>
 				</div>
@@ -165,10 +165,10 @@ const CrawledPageCard = memo(function CrawledPageCard({
 				onClick={() => setIsExpanded(!isExpanded)}
 				aria-expanded={isExpanded}
 			>
-				<h4 className="flex-1 min-w-0 pr-4 font-bold text-miku-text truncate group-hover:text-miku-pink transition-colors text-lg">
+				<h4 className="flex-1 min-w-0 pr-4 font-bold text-miku-text truncate group-hover:text-miku-pink-ink transition-colors text-lg">
 					{page.title || page.url}
 				</h4>
-				<span className="p-2 rounded-full bg-miku-pink/10 text-miku-pink/50 group-hover:text-miku-pink transition-colors">
+				<span className="p-2 rounded-full bg-miku-pink/10 text-miku-pink-ink transition-colors">
 					{isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
 				</span>
 			</button>
@@ -176,7 +176,7 @@ const CrawledPageCard = memo(function CrawledPageCard({
 				href={page.url}
 				target="_blank"
 				rel="noopener noreferrer"
-				className="text-xs text-miku-text/50 hover:text-miku-teal flex items-center gap-1 mt-1 truncate font-medium"
+				className="text-xs text-miku-muted hover:text-miku-teal-ink flex items-center gap-1 mt-1 truncate font-medium"
 			>
 				{page.url}
 				<ExternalLink className="w-3 h-3" />
@@ -208,7 +208,7 @@ const CrawledPageCard = memo(function CrawledPageCard({
 			{isExpanded && (
 				<div className="mt-4 pt-4 border-t-2 border-miku-pink/10 space-y-4 animate-pop">
 					{page.description && (
-						<p className="text-sm text-miku-text/70 italic bg-miku-teal/5 p-4 rounded-xl border border-miku-teal/10">
+						<p className="text-sm text-miku-muted italic bg-miku-teal/5 p-4 rounded-xl border border-miku-teal/10">
 							"{page.description}"
 						</p>
 					)}
@@ -219,7 +219,7 @@ const CrawledPageCard = memo(function CrawledPageCard({
 							onClick={(event) => {
 								void handleToggleSource(event);
 							}}
-							className="px-3 py-1.5 rounded-xl bg-miku-teal/10 text-miku-teal text-xs font-bold hover:bg-miku-teal/20 transition-colors flex items-center gap-1.5 border border-miku-teal/20"
+							className="px-3 py-1.5 rounded-xl bg-miku-teal/10 text-miku-teal-ink text-xs font-bold hover:bg-miku-teal/20 transition-colors flex items-center gap-1.5 border border-miku-teal/20"
 							disabled={isLoadingContent}
 						>
 							<Code className="w-3 h-3" />
@@ -231,7 +231,7 @@ const CrawledPageCard = memo(function CrawledPageCard({
 						<div className="bg-slate-800 rounded-xl p-4 overflow-hidden relative">
 							<div className="flex items-center justify-between mb-2">
 								<span className="text-xs font-bold text-slate-400">HTML Source</span>
-								<span className="text-xs text-slate-500">
+								<span className="text-xs text-slate-400">
 									{contentState.type === "loaded" && contentState.content !== null
 										? `${contentState.content.length} chars`
 										: "0 chars"}
@@ -296,7 +296,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 	const listContent = (() => {
 		if (isSearching && displayedPages.length === 0) {
 			return (
-				<div className="h-full flex items-center justify-center text-miku-text/40">
+				<div className="h-full flex items-center justify-center text-miku-muted">
 					<Sparkles className="animate-spin text-miku-teal mr-2" size={20} />
 					<p className="font-bold">Searching stored page content...</p>
 				</div>
@@ -305,7 +305,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 
 		if (searchError) {
 			return (
-				<div className="h-full flex flex-col items-center justify-center text-rose-400 gap-2 p-4 text-center">
+				<div className="h-full flex flex-col items-center justify-center text-rose-700 gap-2 p-4 text-center">
 					<AlertCircle size={24} />
 					<p className="font-bold">Stored-page search failed</p>
 					<p className="text-xs opacity-75">{searchError}</p>
@@ -315,7 +315,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 
 		if (!hasSearchQuery && crawledPages.length === 0) {
 			return (
-				<div className="h-full flex flex-col items-center justify-center text-miku-text/40">
+				<div className="h-full flex flex-col items-center justify-center text-miku-muted">
 					<Music2 className="text-miku-pink/45 mb-3" size={34} />
 					<p className="font-semibold text-base">No pages crawled yet...</p>
 					<p className="text-xs mt-1 font-medium flex items-center gap-1">
@@ -331,7 +331,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 			return (
 				<div className="h-full flex flex-col">
 					{hasSearchQuery && (
-						<p className="px-2 pb-2 text-xs font-bold text-miku-text/40">
+						<p className="px-2 pb-2 text-xs font-bold text-miku-muted">
 							Showing {displayedPages.length} of {searchResultCount} stored-page match
 							{searchResultCount === 1 ? "" : "es"}
 						</p>
@@ -341,7 +341,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 							<CrawledPageCard key={page.id} crawlId={crawlId} page={page} />
 						))}
 						{showFooter && (
-							<div className="text-center text-xs font-bold text-miku-text/30 py-4 uppercase tracking-widest flex items-center justify-center gap-2">
+							<div className="text-center text-xs font-bold text-miku-muted py-4 uppercase tracking-widest flex items-center justify-center gap-2">
 								<Music2 className="text-miku-teal/50" size={10} />
 								Showing latest {pageLimit} pages
 								<Music2 className="text-miku-pink/50" size={10} />
@@ -353,7 +353,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 		}
 
 		return (
-			<div className="text-center py-12 text-miku-text/40">
+			<div className="text-center py-12 text-miku-muted">
 				<p className="font-medium">No stored pages match this search</p>
 			</div>
 		);
@@ -372,7 +372,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 					onChange={(event) => setLocalQuery(event.target.value)}
 					maxLength={MAX_SEARCH_QUERY_LENGTH}
 					placeholder="Search stored page content..."
-					className="flex-1 bg-transparent border-none text-miku-text placeholder-miku-text/30 font-medium"
+					className="flex-1 bg-transparent border-none text-miku-text placeholder:text-miku-muted font-medium"
 				/>
 				{localQuery && (
 					<button
@@ -383,7 +383,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 						}}
 						aria-label="Clear page search"
 						title="Clear search"
-						className="p-2 rounded-full hover:bg-rose-50 text-miku-text/30 hover:text-rose-400 transition-colors"
+						className="p-2 rounded-full hover:bg-rose-50 text-miku-muted hover:text-rose-700 transition-colors"
 					>
 						<X className="w-4 h-4" />
 					</button>

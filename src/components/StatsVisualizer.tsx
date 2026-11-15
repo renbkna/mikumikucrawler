@@ -14,7 +14,7 @@ export function StatsVisualizer({ stats, queueStats }: Readonly<StatsVisualizerP
 	const elapsedSeconds = queueStats?.elapsedTime ?? 0;
 	return (
 		<div className="glass-panel p-5 mt-1">
-			<h3 className="flex items-center mb-4 font-bold text-miku-teal">
+			<h3 className="flex items-center mb-4 font-bold text-miku-teal-ink">
 				<PieChart className="w-5 h-5 mr-2" /> Crawl Statistics
 			</h3>
 
@@ -22,7 +22,7 @@ export function StatsVisualizer({ stats, queueStats }: Readonly<StatsVisualizerP
 				<div>
 					<div className="flex justify-between mb-2 text-sm text-miku-text font-medium">
 						<span>Success Rate ✧</span>
-						<span className="text-emerald-500 font-bold">{successRate}</span>
+						<span className="text-emerald-700 font-bold">{successRate}</span>
 					</div>
 					<div className="h-2.5 bg-miku-pink/8 rounded-full overflow-hidden border border-miku-pink/15">
 						<div
@@ -36,7 +36,7 @@ export function StatsVisualizer({ stats, queueStats }: Readonly<StatsVisualizerP
 					<div>
 						<div className="flex justify-between mb-2 text-sm text-miku-text font-medium">
 							<span>Speed ♥</span>
-							<span className="text-miku-teal font-bold">
+							<span className="text-miku-teal-ink font-bold">
 								{queueStats.pagesPerSecond.toFixed(2)} pages/sec
 							</span>
 						</div>
@@ -57,7 +57,7 @@ export function StatsVisualizer({ stats, queueStats }: Readonly<StatsVisualizerP
 				<div className="mt-6 text-center">
 					<div className="cute-badge">
 						⏱ Time elapsed:{" "}
-						<span className="text-miku-teal font-bold">
+						<span className="text-miku-teal-ink font-bold">
 							{Math.floor(elapsedSeconds / 3600)}h {Math.floor((elapsedSeconds % 3600) / 60)}m{" "}
 							{elapsedSeconds % 60}s
 						</span>

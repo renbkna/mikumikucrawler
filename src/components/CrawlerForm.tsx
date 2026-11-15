@@ -77,11 +77,11 @@ export const CrawlerForm = memo(function CrawlerForm({
 	const connectionStyles = (() => {
 		switch (connectionState) {
 			case "connected":
-				return "bg-miku-teal/8 text-miku-teal-dark border-miku-teal/35 font-medium";
+				return "bg-miku-teal/8 text-miku-teal-ink border-miku-teal/35 font-medium";
 			case "connecting":
-				return "bg-miku-accent/5 text-miku-accent border-miku-accent/20 animate-pulse font-medium";
+				return "bg-miku-accent/5 text-miku-accent-ink border-miku-accent/20 animate-pulse font-medium";
 			default:
-				return "bg-miku-pink/8 text-miku-pink-dark border-miku-pink/30 font-medium";
+				return "bg-miku-pink/8 text-miku-pink-ink border-miku-pink/30 font-medium";
 		}
 	})();
 
@@ -100,7 +100,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 					<div className="space-y-2">
 						<label
 							htmlFor="target-url"
-							className="text-xs font-bold uppercase tracking-[0.08em] text-miku-accent/65 ml-1 flex items-center gap-2"
+							className="text-xs font-bold uppercase tracking-[0.08em] text-miku-accent-ink ml-1 flex items-center gap-2"
 						>
 							TARGET URL
 						</label>
@@ -114,7 +114,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 								aria-invalid={shownValidationError ? true : undefined}
 								aria-describedby={shownValidationError ? "target-url-error" : undefined}
 								placeholder="https://example.com"
-								className={`w-full px-5 py-3.5 rounded-xl bg-white/75 border focus:ring-3 transition-all duration-300 text-miku-text placeholder:text-miku-text/35 font-medium text-base shadow-none ${
+								className={`w-full px-5 py-3.5 rounded-xl bg-white/75 border focus:ring-3 transition-all duration-300 text-miku-text placeholder:text-miku-muted font-medium text-base shadow-none ${
 									shownValidationError
 										? "border-rose-300 focus:border-rose-400 focus:ring-rose-300/10"
 										: "border-miku-accent/20 focus:border-miku-teal focus:ring-miku-teal/10"
@@ -125,7 +125,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 						{shownValidationError && (
 							<p
 								id="target-url-error"
-								className="text-rose-500 text-xs font-bold ml-4 animate-pulse flex items-center gap-1"
+								className="text-rose-700 text-xs font-bold ml-4 animate-pulse flex items-center gap-1"
 							>
 								<WifiOff className="w-3 h-3" aria-hidden="true" />
 								<span className="sr-only">Error:</span>
@@ -151,7 +151,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 								type="button"
 								onClick={() => attemptStart(true)}
 								disabled={!canAttemptStart}
-								className="relative p-3.5 rounded-xl bg-white/75 text-miku-pink hover:bg-miku-pink/8 border border-miku-accent/20 hover:border-miku-pink/40 transition-all duration-300 flex items-center justify-center group/zap disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden"
+								className="relative p-3.5 rounded-xl bg-white/75 text-miku-pink-ink hover:bg-miku-pink/8 border border-miku-accent/20 hover:border-miku-pink/40 transition-all duration-300 flex items-center justify-center group/zap disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden"
 								title="Lightning Strike! (Skip Animation)"
 								aria-label="Lightning Strike Attack (Skip Animation)"
 							>
@@ -162,10 +162,10 @@ export const CrawlerForm = memo(function CrawlerForm({
 						<button
 							type="submit"
 							disabled={isAttacking ? !canPause : !canAttemptStart}
-							className={`relative px-7 py-3.5 rounded-xl font-bold text-white transition-all duration-300 active:scale-[0.98] flex items-center gap-3 text-base disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden ${
+							className={`relative px-7 py-3.5 rounded-xl font-bold transition-all duration-300 active:scale-[0.98] flex items-center gap-3 text-base disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden ${
 								isAttacking
-									? "bg-miku-pink hover:bg-miku-pink-dark"
-									: "bg-miku-teal hover:bg-miku-teal-dark shadow-[0_8px_20px_rgba(105,201,229,0.18)]"
+									? "bg-miku-pink hover:bg-miku-pink-dark text-miku-on-pink"
+									: "bg-miku-teal hover:bg-miku-teal-dark text-miku-on-teal shadow-[0_8px_20px_rgba(105,201,229,0.18)]"
 							}`}
 							aria-label={isAttacking ? "Pause Crawl" : "Start Miku Beam Crawl"}
 						>
@@ -178,7 +178,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 							<button
 								type="button"
 								onClick={forceStopAttack}
-								className="relative px-4 py-3.5 rounded-xl font-bold text-white transition-all duration-300 active:scale-[0.98] flex items-center gap-2 text-sm bg-rose-500 hover:bg-rose-600"
+								className="relative px-4 py-3.5 rounded-xl font-bold text-white transition-all duration-300 active:scale-[0.98] flex items-center gap-2 text-sm bg-rose-600 hover:bg-rose-700"
 								aria-label="Force Stop Crawl"
 								title="Force stop and clear pending queue"
 							>
@@ -190,7 +190,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 						<button
 							type="button"
 							onClick={() => setOpenedConfig(true)}
-							className="p-3.5 rounded-xl bg-white/75 text-miku-accent/60 hover:text-miku-accent border border-miku-accent/20 hover:border-miku-accent/35 transition-all duration-300"
+							className="p-3.5 rounded-xl bg-white/75 text-miku-accent-ink hover:text-miku-accent-ink border border-miku-accent/20 hover:border-miku-accent/35 transition-all duration-300"
 							title="Settings"
 							aria-label="Open Configuration"
 						>
@@ -209,17 +209,17 @@ export const CrawlerForm = memo(function CrawlerForm({
 				</div>
 				<div className="cute-badge">
 					Method:{" "}
-					<span className="text-miku-teal-dark font-bold capitalize">
+					<span className="text-miku-teal-ink font-bold capitalize">
 						{crawlOptions.crawlMethod}
 					</span>
 				</div>
-				<div className={`cute-badge ${crawlOptions.dynamic ? "" : "opacity-50"}`}>
+				<div className="cute-badge">
 					<Sparkles
-						className={`w-4 h-4 ${crawlOptions.dynamic ? "text-miku-teal" : "text-miku-text/40"}`}
+						className={`w-4 h-4 ${crawlOptions.dynamic ? "text-miku-teal" : "text-miku-muted"}`}
 					/>
 					JS:{" "}
 					<span
-						className={`font-bold ${crawlOptions.dynamic ? "text-teal-700" : "text-miku-text/40"}`}
+						className={`font-bold ${crawlOptions.dynamic ? "text-teal-700" : "text-miku-muted"}`}
 					>
 						{crawlOptions.dynamic ? "on" : "off"}
 					</span>

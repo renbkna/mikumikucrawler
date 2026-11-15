@@ -12,8 +12,8 @@ import type { CrawlCounters } from "../../shared/contracts/index.js";
 import type { QueueStats } from "../../shared/contracts/pageData.js";
 
 const METRIC_TONES = {
-	teal: { icon: "text-miku-teal", title: "text-miku-teal-dark" },
-	pink: { icon: "text-miku-pink", title: "text-miku-pink-dark" },
+	teal: { icon: "text-miku-teal", title: "text-miku-teal-ink" },
+	pink: { icon: "text-miku-pink", title: "text-miku-pink-ink" },
 } as const;
 
 function MetricCard({
@@ -45,7 +45,7 @@ function MetricCard({
 					</h3>
 				</div>
 
-				<div className="text-4xl font-semibold text-miku-accent/80 mb-3 tracking-tight">
+				<div className="text-4xl font-semibold text-miku-accent-ink mb-3 tracking-tight">
 					{value}
 				</div>
 
@@ -76,7 +76,7 @@ export const StatsGrid = memo(function StatsGrid({
 				value={stats.pagesScanned.toLocaleString()}
 			>
 				{queueStats && isAttacking && (
-					<div className="flex items-center gap-2 text-xs font-semibold text-miku-teal-dark px-1 py-1 w-fit">
+					<div className="flex items-center gap-2 text-xs font-semibold text-miku-teal-ink px-1 py-1 w-fit">
 						<Activity className="w-3 h-3 animate-pulse" />
 						<span>{queueStats.pagesPerSecond.toFixed(1)} / sec</span>
 					</div>
@@ -91,11 +91,11 @@ export const StatsGrid = memo(function StatsGrid({
 				value={stats.linksFound.toLocaleString()}
 			>
 				<div className="flex gap-2">
-					<div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-500 px-1 py-1">
+					<div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 px-1 py-1">
 						<CheckCircle className="w-3 h-3" />
 						{stats.successCount}
 					</div>
-					<div className="flex items-center gap-1.5 text-xs font-semibold text-rose-400 px-1 py-1">
+					<div className="flex items-center gap-1.5 text-xs font-semibold text-rose-700 px-1 py-1">
 						<XCircle className="w-3 h-3" />
 						{stats.failureCount}
 					</div>
@@ -110,11 +110,11 @@ export const StatsGrid = memo(function StatsGrid({
 				value={
 					<>
 						{stats.totalDataKb.toLocaleString()}{" "}
-						<span className="text-lg text-miku-text/50 font-medium">KB</span>
+						<span className="text-lg text-miku-muted font-medium">KB</span>
 					</>
 				}
 			>
-				<div className="text-xs font-semibold text-miku-accent/70 px-1 py-1 w-fit">
+				<div className="text-xs font-semibold text-miku-accent-ink px-1 py-1 w-fit">
 					{stats.mediaFiles} media files
 				</div>
 			</MetricCard>

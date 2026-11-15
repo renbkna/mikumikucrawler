@@ -54,12 +54,12 @@ const TheatreOverlay = lazyComponent(
 const PANEL_TONES = {
 	teal: {
 		header: "border-miku-teal/15",
-		title: "text-miku-teal-dark",
+		title: "text-miku-teal-ink",
 		dot: "bg-miku-teal",
 	},
 	pink: {
 		header: "border-miku-pink/15",
-		title: "text-miku-pink-dark",
+		title: "text-miku-pink-ink",
 		dot: "bg-miku-pink",
 	},
 } as const;
@@ -226,7 +226,7 @@ function App() {
 					<header className="flex items-center justify-center py-4">
 						<div className="px-4 py-2 inline-flex items-center gap-3">
 							<div>
-								<h1 className="text-lg font-bold uppercase tracking-[0.12em] flex items-center gap-2 text-miku-accent">
+								<h1 className="text-lg font-bold uppercase tracking-[0.12em] flex items-center gap-2 text-miku-accent-ink">
 									<Sparkles className="text-miku-accent/40" size={15} />
 									<span>Miku</span>
 									<span>Miku</span>
@@ -274,7 +274,7 @@ function App() {
 								<button
 									type="button"
 									onClick={() => setOpenResumePanel(true)}
-									className="px-4 py-1.5 rounded-lg bg-miku-teal hover:bg-miku-teal-dark text-white text-xs font-bold transition-colors"
+									className="px-4 py-1.5 rounded-lg bg-miku-teal hover:bg-miku-teal-dark text-miku-on-teal text-xs font-bold transition-colors"
 								>
 									View &amp; Resume
 								</button>
@@ -310,7 +310,7 @@ function App() {
 									<LogsSection logs={logs} clearLogs={clearLogs} />
 								</Suspense>
 							) : (
-								<div className="h-full flex flex-col items-center justify-center text-miku-text/40">
+								<div className="h-full flex flex-col items-center justify-center text-miku-muted">
 									<Music2 className="text-miku-teal/35 mb-3" size={34} />
 									<p className="font-medium">Waiting for Miku to start writing...</p>
 									<p className="text-xs mt-1 opacity-60">
@@ -341,7 +341,7 @@ function App() {
 									/>
 								</Suspense>
 							) : (
-								<div className="h-full flex flex-col items-center justify-center text-miku-text/40">
+								<div className="h-full flex flex-col items-center justify-center text-miku-muted">
 									<p className="font-semibold text-base">No pages crawled yet...</p>
 									<p className="text-xs mt-1 font-medium">Start the Miku Beam to begin!</p>
 								</div>
@@ -355,7 +355,7 @@ function App() {
 						<div className="flex items-center gap-4">
 							<div className="flex items-center gap-2">
 								<Music2 className="text-miku-accent/50" size={13} />
-								<span className="text-xs text-miku-teal-dark font-bold">VOL</span>
+								<span className="text-xs text-miku-teal-ink font-bold">VOL</span>
 								<input
 									type="range"
 									min="0"
@@ -366,7 +366,7 @@ function App() {
 									title={`Volume: ${audioVol}%`}
 									className="soft-range w-48 [--slider-track-size:--spacing(1.5)] [--slider-track-color:color-mix(in_oklab,var(--miku-teal)_20%,transparent)]"
 								/>
-								<span className="text-xs text-miku-accent font-bold w-8">{audioVol}%</span>
+								<span className="text-xs text-miku-accent-ink font-bold w-8">{audioVol}%</span>
 							</div>
 						</div>
 					</div>
