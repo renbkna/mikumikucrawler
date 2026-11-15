@@ -16,7 +16,7 @@ import { MikuBanner } from "./components/MikuBanner";
 import { ProgressBar } from "./components/ProgressBar";
 import { StatsGrid } from "./components/StatsGrid";
 import type { TheatreStatus } from "./components/TheatreOverlay";
-import { ToastNotification } from "./components/ToastNotification";
+import { ToastRegion } from "./components/ToastNotification";
 import { UI_LIMITS } from "./constants";
 import { isTerminalRunPhase } from "./hooks/crawlControllerState";
 import { useCrawlController } from "./hooks/useCrawlController";
@@ -190,6 +190,7 @@ function App() {
 	}, []);
 
 	const isUIHidden = theatreStatus === "blackout";
+	const isModalOpen = openedConfig || openExportDialog || openResumePanel || confirmingForceStop;
 
 	return (
 		<div className="relative w-screen h-dvh overflow-hidden text-miku-text font-sans">
@@ -209,11 +210,11 @@ function App() {
 			<div
 				className={`relative w-full h-full px-4 pb-12 transition-all duration-1000 ${isUIHidden ? "opacity-0 scale-95 blur-xl pointer-events-none" : "opacity-100 scale-100 blur-0"} overflow-y-auto`}
 			>
-				<div className="fixed top-4 right-4 z-50 space-y-2">
-					{toasts.map((toast: (typeof toasts)[number]) => (
-						<ToastNotification key={toast.id} toast={toast} onDismiss={dismissToast} />
-					))}
-				</div>
+				<ToastRegion
+					toasts={toasts}
+					visible={!isUIHidden && !isModalOpen}
+					onDismiss={dismissToast}
+				/>
 
 				<main className="relative z-10 max-w-7xl mx-auto space-y-3">
 					<header className="flex items-center justify-center py-4">
