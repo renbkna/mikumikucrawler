@@ -101,7 +101,8 @@ function App() {
 	const [openExportDialog, setOpenExportDialog] = useState(false);
 	const [openResumePanel, setOpenResumePanel] = useState(false);
 	const [showDetails, setShowDetails] = useState(false);
-	const [confirmingForceStop, setConfirmingForceStop] = useState(false);
+	/** The crawl a force-stop confirmation was opened for; it lapses when that crawl can no longer be stopped. */
+	const [forceStopCandidate, setForceStopCandidate] = useState<string | null>(null);
 	const [audioVol, setAudioVol] = useState(100);
 
 	const { toasts, addToast, dismissToast } = useToast();
@@ -164,8 +165,8 @@ function App() {
 	);
 
 	const forceStopAttack = useCallback(() => {
-		setConfirmingForceStop(true);
-	}, []);
+		setForceStopCandidate(activeCrawlId);
+	}, [activeCrawlId]);
 
 	useEffect(() => {
 		if (theatreStatus !== "idle" && !isAttacking) {
@@ -190,7 +191,9 @@ function App() {
 	}, []);
 
 	const isUIHidden = theatreStatus === "blackout";
-	const isModalOpen = openedConfig || openExportDialog || openResumePanel || confirmingForceStop;
+	const isConfirmingForceStop =
+		forceStopCandidate !== null && forceStopCandidate === activeCrawlId && canForceStop;
+	const isModalOpen = openedConfig || openExportDialog || openResumePanel || isConfirmingForceStop;
 
 	return (
 		<div className="relative w-screen h-dvh overflow-hidden text-miku-text font-sans">
@@ -381,16 +384,16 @@ function App() {
 						}}
 					/>
 				)}
-				{confirmingForceStop && (
+				{isConfirmingForceStop && (
 					<ConfirmDialog
 						title="Force stop?"
 						message="Force stop this crawl and clear its pending queue?"
 						confirmLabel="Force Stop"
 						onConfirm={() => {
-							setConfirmingForceStop(false);
+							setForceStopCandidate(null);
 							void forceStopCrawl();
 						}}
-						onCancel={() => setConfirmingForceStop(false)}
+						onCancel={() => setForceStopCandidate(null)}
 					/>
 				)}
 				{openExportDialog && (

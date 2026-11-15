@@ -56,6 +56,9 @@ export async function withBrowserProbe(
 	try {
 		const page = await browser.newPage();
 		page.setDefaultTimeout(5_000);
+		// An exception in mounted code fails the test instead of surfacing as a timeout or not at all.
+		const pageErrors: Error[] = [];
+		page.on("pageerror", (error) => pageErrors.push(error));
 		await page.route("http://localhost/**", (route) =>
 			route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }),
 		);
@@ -63,6 +66,7 @@ export async function withBrowserProbe(
 		await page.addScriptTag({ content: await build.outputs[0].text(), type: "module" });
 		await page.waitForFunction(ready);
 		await run(page);
+		if (pageErrors.length > 0) throw new AggregateError(pageErrors, "Uncaught errors in the page");
 	} finally {
 		await browser.close();
 	}

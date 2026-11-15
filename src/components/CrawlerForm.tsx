@@ -50,6 +50,14 @@ export const CrawlerForm = memo(function CrawlerForm({
 		targetValidation && "error" in targetValidation ? targetValidation.error : null;
 	const shownValidationError = targetCommitted ? validationError : null;
 	const hasRunnableTarget = target.trim().length > 0;
+	// Validation errors don't disable the buttons: a start attempt reveals the error instead.
+	const canAttemptStart = canStart && hasRunnableTarget;
+
+	/** Shows any target error, then starts only a valid target. */
+	const attemptStart = (isQuick: boolean) => {
+		setTargetCommitted(true);
+		if (canAttemptStart && !validationError) startAttack(isQuick);
+	};
 
 	const handleTargetChange = (e: ChangeEvent<HTMLInputElement>) => {
 		const val = e.target.value;
@@ -58,12 +66,11 @@ export const CrawlerForm = memo(function CrawlerForm({
 
 	const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
-		setTargetCommitted(true);
 		if (isAttacking) {
 			if (canPause) pauseAttack();
 			return;
 		}
-		if (canStart && !validationError && hasRunnableTarget) startAttack();
+		attemptStart(false);
 	};
 
 	const connectionStyles = (() => {
@@ -141,8 +148,8 @@ export const CrawlerForm = memo(function CrawlerForm({
 						{!isAttacking && (
 							<button
 								type="button"
-								onClick={() => startAttack(true)}
-								disabled={!canStart || !!validationError || !hasRunnableTarget}
+								onClick={() => attemptStart(true)}
+								disabled={!canAttemptStart}
 								className="relative p-3.5 rounded-xl bg-white/75 text-miku-pink hover:bg-miku-pink/8 border border-miku-accent/20 hover:border-miku-pink/40 transition-all duration-300 flex items-center justify-center group/zap disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden"
 								title="Lightning Strike! (Skip Animation)"
 								aria-label="Lightning Strike Attack (Skip Animation)"
@@ -153,9 +160,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 
 						<button
 							type="submit"
-							disabled={
-								isAttacking ? !canPause : !canStart || !!validationError || !hasRunnableTarget
-							}
+							disabled={isAttacking ? !canPause : !canAttemptStart}
 							className={`relative px-7 py-3.5 rounded-xl font-bold text-white transition-all duration-300 active:scale-[0.98] flex items-center gap-3 text-base disabled:opacity-50 disabled:cursor-not-allowed overflow-hidden ${
 								isAttacking
 									? "bg-miku-pink hover:bg-miku-pink-dark"

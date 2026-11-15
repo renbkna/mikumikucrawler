@@ -26,6 +26,8 @@ const EMOJIS = {
 
 interface ToastNotificationProps {
 	toast: Toast;
+	/** Hidden toasts stay mounted, so their countdown and exit keep their state. */
+	hidden: boolean;
 	/** Moves focus out of a toast the user is closing while focused on it. */
 	onCloseFocused: (toastElement: HTMLElement) => void;
 	onDismiss: (id: number) => void;
@@ -33,6 +35,7 @@ interface ToastNotificationProps {
 
 const ToastNotification = memo(function ToastNotification({
 	toast,
+	hidden,
 	onCloseFocused,
 	onDismiss,
 }: ToastNotificationProps) {
@@ -42,6 +45,7 @@ const ToastNotification = memo(function ToastNotification({
 	const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const elementRef = useRef<HTMLLIElement>(null);
 	const { id, timeout } = toast;
+	const remainingMsRef = useRef(Math.max(timeout - TOAST_DEFAULTS.EXIT_ANIMATION_MS, 0));
 
 	/** Starts the exit animation once, then removes the toast. */
 	const dismiss = useCallback(() => {
@@ -53,12 +57,17 @@ const ToastNotification = memo(function ToastNotification({
 		}, TOAST_DEFAULTS.EXIT_ANIMATION_MS);
 	}, [id, onDismiss]);
 
-	// The countdown restarts after focus leaves, so a toast never closes under the user's focus.
+	// The countdown pauses while the toast holds focus or is hidden, and resumes with the time left.
+	const isPaused = hasFocus || hidden;
 	useEffect(() => {
-		if (hasFocus) return undefined;
-		const timer = setTimeout(dismiss, Math.max(timeout - TOAST_DEFAULTS.EXIT_ANIMATION_MS, 0));
-		return () => clearTimeout(timer);
-	}, [dismiss, hasFocus, timeout]);
+		if (isPaused) return undefined;
+		const startedAt = Date.now();
+		const timer = setTimeout(dismiss, remainingMsRef.current);
+		return () => {
+			clearTimeout(timer);
+			remainingMsRef.current = Math.max(remainingMsRef.current - (Date.now() - startedAt), 0);
+		};
+	}, [dismiss, isPaused]);
 
 	useEffect(
 		() => () => {
@@ -70,6 +79,7 @@ const ToastNotification = memo(function ToastNotification({
 	return (
 		<li
 			ref={elementRef}
+			hidden={hidden}
 			inert={isLeaving}
 			onFocus={() => setHasFocus(true)}
 			onBlur={(event) => {
@@ -104,7 +114,7 @@ const ToastNotification = memo(function ToastNotification({
 
 interface ToastRegionProps {
 	toasts: readonly Toast[];
-	/** False while a modal dialog or the blackout covers the page; toasts wait until it is shown. */
+	/** False while a modal dialog or the blackout covers the page; toasts wait, paused, until it is shown. */
 	visible: boolean;
 	onDismiss: (id: number) => void;
 }
@@ -112,19 +122,30 @@ interface ToastRegionProps {
 /** The one place notifications appear: a named region screen-reader users can find and revisit. */
 export function ToastRegion({ toasts, visible, onDismiss }: Readonly<ToastRegionProps>) {
 	const returnFocusRef = useRef<HTMLElement | null>(null);
+	// The ref decides what is announced; the state mirrors it for the fallback live region.
 	const announcedRef = useRef(new Set<number>());
-	const shownToasts = visible ? toasts : [];
+	const [announcedIds, setAnnouncedIds] = useState<ReadonlySet<number>>(announcedRef.current);
 	const canNotify = typeof document.ariaNotify === "function";
 
 	useEffect(() => {
 		const current = new Set(toasts.map((toast) => toast.id));
-		for (const id of announcedRef.current) if (!current.has(id)) announcedRef.current.delete(id);
-		for (const toast of shownToasts) {
-			if (announcedRef.current.has(toast.id)) continue;
-			announcedRef.current.add(toast.id);
-			document.ariaNotify?.(toast.message);
+		let changed = false;
+		for (const id of announcedRef.current) {
+			if (!current.has(id)) {
+				announcedRef.current.delete(id);
+				changed = true;
+			}
 		}
-	}, [shownToasts, toasts]);
+		if (visible) {
+			for (const toast of toasts) {
+				if (announcedRef.current.has(toast.id)) continue;
+				announcedRef.current.add(toast.id);
+				document.ariaNotify?.(toast.message);
+				changed = true;
+			}
+		}
+		if (changed) setAnnouncedIds(new Set(announcedRef.current));
+	}, [toasts, visible]);
 
 	const closeFocused = useCallback((toastElement: HTMLElement) => {
 		if (!toastElement.contains(document.activeElement)) return;
@@ -150,21 +171,25 @@ export function ToastRegion({ toasts, visible, onDismiss }: Readonly<ToastRegion
 			}}
 		>
 			<ul className="space-y-2">
-				{shownToasts.map((toast) => (
+				{toasts.map((toast) => (
 					<ToastNotification
 						key={toast.id}
 						toast={toast}
+						hidden={!visible}
 						onCloseFocused={closeFocused}
 						onDismiss={onDismiss}
 					/>
 				))}
 			</ul>
-			{/* Present from page load, so additions are announced where ariaNotify() is missing. */}
+			{/* Present from page load and only ever appended to, so each toast is announced once
+			    where ariaNotify() is missing. */}
 			{!canNotify && (
 				<ul aria-live="polite" className="sr-only">
-					{shownToasts.map((toast) => (
-						<li key={toast.id}>{toast.message}</li>
-					))}
+					{toasts
+						.filter((toast) => announcedIds.has(toast.id))
+						.map((toast) => (
+							<li key={toast.id}>{toast.message}</li>
+						))}
 				</ul>
 			)}
 		</section>

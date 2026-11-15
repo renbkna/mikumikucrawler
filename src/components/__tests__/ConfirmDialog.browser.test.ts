@@ -69,22 +69,36 @@ test("ConfirmDialog confirms only through its confirm button", async () => {
 		expect(await outcomes(page)).toEqual(["cancel"]);
 
 		await open(page);
+		expect(await page.evaluate("document.querySelector('dialog').matches(':modal')")).toBe(true);
+		await page.getByRole("heading", { name: "Delete?" }).click();
+		expect(await isOpen(page), "clicks inside keep it open").toBe(true);
 		await page.mouse.click(2, 2);
 		expect(await outcomes(page), "a click outside the dialog cancels").toEqual(["cancel"]);
 	});
 });
 
+/** Reproduces a browser without closedby (Safari): no IDL property and no attribute effect. */
+async function withoutClosedBy(page: Page): Promise<void> {
+	await page.evaluate(() => {
+		Reflect.deleteProperty(HTMLDialogElement.prototype, "closedBy");
+		const setAttribute = Element.prototype.setAttribute;
+		Element.prototype.setAttribute = function (name: string, value: string) {
+			if (name !== "closedby") setAttribute.call(this, name, value);
+		};
+	});
+}
+
 test("Modal closes on a click outside where closedby is unsupported, not on its padding", async () => {
 	await withDialog(async (page) => {
-		// Reproduce a browser without closedby (Safari): no IDL property and no attribute effect.
-		await page.evaluate(() => {
-			Reflect.deleteProperty(HTMLDialogElement.prototype, "closedBy");
-			const setAttribute = Element.prototype.setAttribute;
-			Element.prototype.setAttribute = function (name: string, value: string) {
-				if (name !== "closedby") setAttribute.call(this, name, value);
-			};
-		});
+		await withoutClosedBy(page);
 		await open(page);
+		const field = await page.getByRole("heading", { name: "Delete?" }).boundingBox();
+		if (!field) throw new Error("Heading has no layout box");
+		await page.mouse.move(field.x + 2, field.y + 2);
+		await page.mouse.down();
+		await page.mouse.move(2, 2);
+		await page.mouse.up();
+		expect(await isOpen(page), "a press inside released outside keeps it open").toBe(true);
 		const bounds = await page.getByRole("dialog", { name: "Delete?" }).boundingBox();
 		if (!bounds) throw new Error("Dialog has no layout box");
 		await page.mouse.click(bounds.x + 2, bounds.y + 2);
@@ -101,6 +115,18 @@ test("closing a nested ConfirmDialog leaves the outer Modal open", async () => {
 		await page.evaluate("mount(true, true)");
 		await page.getByRole("dialog", { name: "Delete?" }).waitFor();
 		await page.getByRole("button", { name: "Cancel" }).click();
+		expect(await outcomes(page)).toEqual(["cancel"]);
+		expect(await page.evaluate("document.querySelectorAll('dialog[open]').length")).toBe(1);
+	});
+});
+
+test("without closedby, a click outside a nested confirmation closes only the confirmation", async () => {
+	await withDialog(async (page) => {
+		await withoutClosedBy(page);
+		await page.evaluate("mount(true, false)");
+		await page.evaluate("mount(true, true)");
+		await page.getByRole("dialog", { name: "Delete?" }).waitFor();
+		await page.mouse.click(2, 2);
 		expect(await outcomes(page)).toEqual(["cancel"]);
 		expect(await page.evaluate("document.querySelectorAll('dialog[open]').length")).toBe(1);
 	});

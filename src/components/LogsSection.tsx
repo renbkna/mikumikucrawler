@@ -108,7 +108,7 @@ function LogItem({ log, stableIndex, onCopy }: LogItemProps) {
 		<div className="group relative py-3 px-3 border-b border-miku-border/60 hover:bg-white/55 transition-colors duration-200">
 			<div className="flex items-start gap-3">
 				{/* Index number */}
-				<span className="text-miku-teal/30 font-mono text-xs mt-1 select-none font-bold min-w-[calc(1.5rem*var(--ui-scale))]">
+				<span className="text-miku-teal/30 font-mono text-xs mt-1 select-none font-bold min-w-6">
 					{String(stableIndex).padStart(2, "0")}
 				</span>
 
@@ -136,7 +136,7 @@ function LogItem({ log, stableIndex, onCopy }: LogItemProps) {
 							type="button"
 							onClick={() => onCopy(log.message)}
 							className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity p-1 rounded hover:bg-miku-text/10 text-miku-text/40 hover:text-miku-text/60"
-							title="Copy log"
+							title="Copy log message"
 							aria-label="Copy log message"
 						>
 							<Copy className="w-3 h-3" aria-hidden="true" />
@@ -170,17 +170,20 @@ export const LogsSection = memo(function LogsSection({
 		return logs.filter((log) => log.level === filterLevel);
 	}, [logs, filterLevel]);
 
-	/** Reports both outcomes; clipboard access is refused outside secure contexts or by permission. */
+	/** Reports both outcomes; the write is rejected when clipboard permission is denied. */
 	const handleCopy = (text: string) => {
 		const report = (copied: boolean) => {
 			const id = Date.now();
 			setCopyFeedback({ id, copied });
 			setTimeout(() => setCopyFeedback((prev) => (prev?.id === id ? null : prev)), 2000);
 		};
-		navigator.clipboard.writeText(text).then(
-			() => report(true),
-			() => report(false),
-		);
+		// navigator.clipboard is absent outside secure contexts; the promise turns that into a failure.
+		Promise.resolve()
+			.then(() => navigator.clipboard.writeText(text))
+			.then(
+				() => report(true),
+				() => report(false),
+			);
 	};
 
 	const clearFilter = () => {
@@ -229,7 +232,7 @@ export const LogsSection = memo(function LogsSection({
 							onClick={clearLogs}
 							className="p-2 rounded-lg hover:bg-rose-50 text-miku-text/30 hover:text-rose-400 transition-colors"
 							title="Clear Logs"
-							aria-label="Clear logs"
+							aria-label="Clear Logs"
 						>
 							<Trash2 className="w-4 h-4" />
 						</button>
@@ -242,7 +245,12 @@ export const LogsSection = memo(function LogsSection({
 						copyFeedback ? "opacity-100" : "opacity-0 pointer-events-none"
 					} ${copyFeedback?.copied === false ? "bg-rose-500" : "bg-miku-teal"}`}
 				>
-					{copyFeedback && (copyFeedback.copied ? "Copied to clipboard!" : "Copy failed")}
+					{/* A new node per copy, so a repeated message is announced again. */}
+					{copyFeedback && (
+						<span key={copyFeedback.id}>
+							{copyFeedback.copied ? "Copied to clipboard!" : "Copy failed"}
+						</span>
+					)}
 				</output>
 
 				{/* Filter indicator */}

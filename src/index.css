@@ -48,10 +48,20 @@
 }
 
 @theme {
+	/* Every Tailwind default rem size token, scaled; breakpoints stay unscaled as they always were. */
 	--spacing: calc(0.25rem * var(--ui-scale));
+	--container-3xs: calc(16rem * var(--ui-scale));
+	--container-2xs: calc(18rem * var(--ui-scale));
 	--container-xs: calc(20rem * var(--ui-scale));
+	--container-sm: calc(24rem * var(--ui-scale));
 	--container-md: calc(28rem * var(--ui-scale));
+	--container-lg: calc(32rem * var(--ui-scale));
 	--container-xl: calc(36rem * var(--ui-scale));
+	--container-2xl: calc(42rem * var(--ui-scale));
+	--container-3xl: calc(48rem * var(--ui-scale));
+	--container-4xl: calc(56rem * var(--ui-scale));
+	--container-5xl: calc(64rem * var(--ui-scale));
+	--container-6xl: calc(72rem * var(--ui-scale));
 	--container-7xl: calc(80rem * var(--ui-scale));
 	--text-xs: calc(0.75rem * var(--ui-scale));
 	--text-sm: calc(0.875rem * var(--ui-scale));
@@ -61,12 +71,20 @@
 	--text-2xl: calc(1.5rem * var(--ui-scale));
 	--text-3xl: calc(1.875rem * var(--ui-scale));
 	--text-4xl: calc(2.25rem * var(--ui-scale));
+	--text-5xl: calc(3rem * var(--ui-scale));
 	--text-6xl: calc(3.75rem * var(--ui-scale));
+	--text-7xl: calc(4.5rem * var(--ui-scale));
+	--text-8xl: calc(6rem * var(--ui-scale));
 	--text-9xl: calc(8rem * var(--ui-scale));
 	--radius: calc(0.25rem * var(--ui-scale));
+	--radius-xs: calc(0.125rem * var(--ui-scale));
+	--radius-sm: calc(0.25rem * var(--ui-scale));
 	--radius-md: calc(0.375rem * var(--ui-scale));
 	--radius-lg: calc(0.5rem * var(--ui-scale));
 	--radius-xl: calc(0.75rem * var(--ui-scale));
+	--radius-2xl: calc(1rem * var(--ui-scale));
+	--radius-3xl: calc(1.5rem * var(--ui-scale));
+	--radius-4xl: calc(2rem * var(--ui-scale));
 	--color-miku-teal: var(--miku-teal);
 	--color-miku-teal-dark: var(--miku-teal-dark);
 	--color-miku-pink: var(--miku-pink);
@@ -256,48 +274,51 @@ dialog select {
 	--metric-color: var(--miku-lavender);
 }
 
-/* One owner for the themed range slider; engines expose separate pseudo-elements, so no rule mixes them. */
-.soft-range {
-	--slider-track-size: --spacing(2);
-	--slider-thumb-size: --spacing(4);
-	--slider-track-color: color-mix(in oklab, var(--miku-teal) 15%, transparent);
+/* In the components layer, so per-slider utility classes can override these custom properties. */
+@layer components {
+	/* One owner for the themed range slider; engines expose separate pseudo-elements, so no rule mixes them. */
+	.soft-range {
+		--slider-track-size: --spacing(2);
+		--slider-thumb-size: --spacing(4);
+		--slider-track-color: color-mix(in oklab, var(--miku-teal) 15%, transparent);
 
-	appearance: none;
-	margin: 0;
-	border: 0;
-	background: transparent;
-	cursor: pointer;
-}
+		appearance: none;
+		margin: 0;
+		border: 0;
+		background: transparent;
+		cursor: pointer;
+	}
 
-.soft-range::-webkit-slider-runnable-track {
-	block-size: var(--slider-track-size);
-	border-radius: 999px;
-	background: var(--slider-track-color);
-}
+	.soft-range::-webkit-slider-runnable-track {
+		block-size: var(--slider-track-size);
+		border-radius: 999px;
+		background: var(--slider-track-color);
+	}
 
-.soft-range::-webkit-slider-thumb {
-	appearance: none;
-	inline-size: var(--slider-thumb-size);
-	block-size: var(--slider-thumb-size);
-	margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
-	border-radius: 50%;
-	background: var(--miku-teal);
-	box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
-}
+	.soft-range::-webkit-slider-thumb {
+		appearance: none;
+		inline-size: var(--slider-thumb-size);
+		block-size: var(--slider-thumb-size);
+		margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+		border-radius: 50%;
+		background: var(--miku-teal);
+		box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+	}
 
-.soft-range::-moz-range-track {
-	block-size: var(--slider-track-size);
-	border-radius: 999px;
-	background: var(--slider-track-color);
-}
+	.soft-range::-moz-range-track {
+		block-size: var(--slider-track-size);
+		border-radius: 999px;
+		background: var(--slider-track-color);
+	}
 
-.soft-range::-moz-range-thumb {
-	inline-size: var(--slider-thumb-size);
-	block-size: var(--slider-thumb-size);
-	border: 0;
-	border-radius: 50%;
-	background: var(--miku-teal);
-	box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+	.soft-range::-moz-range-thumb {
+		inline-size: var(--slider-thumb-size);
+		block-size: var(--slider-thumb-size);
+		border: 0;
+		border-radius: 50%;
+		background: var(--miku-teal);
+		box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+	}
 }
 
 .crawl-readouts .cute-badge {

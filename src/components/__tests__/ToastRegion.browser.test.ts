@@ -48,46 +48,93 @@ async function withToasts(
 declare global {
 	interface Window {
 		announced: string[];
+		liveAdditions: number;
 		render: () => void;
 	}
 }
 
 /** Visible toast texts; each starts with its type glyph (♥ for info). */
 const shownMessages = (page: Page) =>
-	page.locator("section[aria-label=Notifications] > ul:not([aria-live]) > li").allTextContents();
+	page
+		.locator("section[aria-label=Notifications] > ul:not([aria-live]) > li:visible")
+		.allTextContents();
+
+const setVisible = (page: Page, visible: boolean) =>
+	page.evaluate(`visible = ${visible}; render()`);
 
 test("toasts wait while hidden, then show and are announced once", async () => {
 	await withToasts({ ariaNotify: true }, async (page) => {
-		await page.evaluate("visible = false; add(1, 'Saved')");
+		expect(await page.getByRole("region", { name: "Notifications" }).count()).toBe(1);
+		await setVisible(page, false);
+		await page.evaluate("add(1, 'Saved')");
 		expect(await shownMessages(page)).toEqual([]);
 		expect(await page.evaluate("announced")).toEqual([]);
 
-		await page.evaluate("visible = true; render()");
+		await setVisible(page, true);
 		expect(await shownMessages(page)).toEqual(["♥Saved"]);
-		await page.evaluate("visible = false; render(); visible = true; render()");
-		expect(await page.evaluate("announced"), "re-showing does not repeat").toEqual(["Saved"]);
+		await setVisible(page, false);
+		await setVisible(page, true);
+		await page.evaluate("add(2, 'Exported')");
+		// A repeat of "Saved" would be announced before "Exported", in the same effect run.
+		await page.waitForFunction("announced.length >= 2");
+		expect(await page.evaluate("announced"), "each toast once, in order").toEqual([
+			"Saved",
+			"Exported",
+		]);
 	});
 });
 
-test("without ariaNotify the page-load live region receives the message", async () => {
+test("without ariaNotify the page-load live region receives each message once", async () => {
 	await withToasts({ ariaNotify: false }, async (page) => {
 		const live = page.locator("section[aria-label=Notifications] [aria-live=polite]");
 		expect(await live.count(), "the live region exists before any toast").toBe(1);
+		await page.evaluate(() => {
+			window.liveAdditions = 0;
+			new MutationObserver((records) => {
+				for (const record of records) window.liveAdditions += record.addedNodes.length;
+			}).observe(document.querySelector("[aria-live=polite]") as Node, { childList: true });
+		});
 		await page.evaluate("add(1, 'Saved')");
+		await setVisible(page, false);
+		await setVisible(page, true);
 		expect(await live.textContent()).toBe("Saved");
+		expect(await page.evaluate("liveAdditions"), "hiding does not re-insert it").toBe(1);
 	});
 });
 
-test("a focused toast outlives its timeout and closes after focus leaves", async () => {
+test("a focused toast pauses and resumes with the time it had left", async () => {
 	await withToasts({ ariaNotify: true }, async (page) => {
 		await page.evaluate("add(1, 'Saved')");
+		await page.clock.runFor(2000);
 		await page.getByRole("button", { name: "Dismiss notification" }).focus();
-		await page.clock.runFor(TIMEOUT_MS * 2);
+		await page.clock.runFor(TIMEOUT_MS * 3);
 		expect(await shownMessages(page)).toEqual(["♥Saved"]);
 
 		await page.locator("#before").focus();
-		await page.clock.runFor(TIMEOUT_MS + 100);
+		await page.clock.runFor(500);
+		expect(await shownMessages(page), "700 ms were left, not a new timeout").toEqual(["♥Saved"]);
+		await page.clock.runFor(800);
 		expect(await shownMessages(page)).toEqual([]);
+	});
+});
+
+test("a hidden toast pauses, and one hidden while leaving still leaves", async () => {
+	await withToasts({ ariaNotify: true }, async (page) => {
+		await page.evaluate("add(1, 'Paused')");
+		await page.clock.runFor(2000);
+		await setVisible(page, false);
+		await page.clock.runFor(TIMEOUT_MS * 3);
+		await setVisible(page, true);
+		expect(await shownMessages(page)).toEqual(["♥Paused"]);
+		await page.clock.runFor(1300);
+		expect(await shownMessages(page)).toEqual([]);
+
+		await page.evaluate("add(2, 'Dismissed')");
+		await page.getByRole("button", { name: "Dismiss notification" }).click();
+		await setVisible(page, false);
+		await page.clock.runFor(400);
+		await setVisible(page, true);
+		expect(await page.evaluate("toasts.length"), "the dismissal completed while hidden").toBe(0);
 	});
 });
 
