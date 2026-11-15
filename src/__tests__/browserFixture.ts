@@ -1,5 +1,10 @@
+import { setDefaultTimeout } from "bun:test";
 import { chromium, type Page } from "playwright";
 import { resolveChromiumExecutable } from "../../server/config/browser.js";
+
+// Each test launches Chromium and bundles its probe, which alone can pass Bun's 5 s default on a
+// loaded machine. The tests' own timing runs on Playwright's fake clock; this bounds only the launch.
+setDefaultTimeout(30_000);
 
 interface BrowserProbe {
 	/** Module source bundled as the page script; imports resolve from `resolveDir`. */
