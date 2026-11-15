@@ -182,7 +182,7 @@ export function ResumeSessionsPanel({
 										void handleResume(session);
 									}}
 									disabled={isActionPending}
-									className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-miku-teal-button hover:bg-miku-teal-button-hover text-white text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+									className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-miku-teal hover:bg-miku-teal-dark text-white text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
 									aria-label={`Resume session for ${session.target}`}
 								>
 									<RotateCcw className="w-3.5 h-3.5" />

@@ -314,7 +314,7 @@ export function ConfigurationView({
 							onSave(draftOptions);
 							onClose();
 						}}
-						className="px-6 py-2.5 text-white font-bold bg-miku-teal-button hover:bg-miku-teal-button-hover rounded-xl shadow-sm transition-colors flex items-center gap-2"
+						className="px-6 py-2.5 text-white font-bold bg-miku-teal hover:bg-miku-teal-dark rounded-xl shadow-sm transition-colors flex items-center gap-2"
 					>
 						Save Configuration
 						<Sparkles className="text-white/80" size={14} />

@@ -274,7 +274,7 @@ function App() {
 								<button
 									type="button"
 									onClick={() => setOpenResumePanel(true)}
-									className="px-4 py-1.5 rounded-lg bg-miku-teal-button hover:bg-miku-teal-button-hover text-white text-xs font-bold transition-colors"
+									className="px-4 py-1.5 rounded-lg bg-miku-teal hover:bg-miku-teal-dark text-white text-xs font-bold transition-colors"
 								>
 									View &amp; Resume
 								</button>

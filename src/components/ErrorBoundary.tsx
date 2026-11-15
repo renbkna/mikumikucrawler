@@ -50,7 +50,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 							<button
 								type="button"
 								onClick={this.handleRetry}
-								className="px-6 py-3 rounded-xl bg-miku-teal-button hover:bg-miku-teal-button-hover text-white font-bold transition-colors"
+								className="px-6 py-3 rounded-xl bg-miku-teal hover:bg-miku-teal-dark text-white font-bold transition-colors"
 							>
 								Try Again
 							</button>
