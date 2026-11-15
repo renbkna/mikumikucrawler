@@ -151,7 +151,7 @@ const CrawledPageCard = memo(function CrawledPageCard({
 		}
 
 		return (
-			<pre className="text-xs text-emerald-400 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-60 custom-scrollbar">
+			<pre className="text-xs text-emerald-400 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-60">
 				{sourceContent}
 			</pre>
 		);
@@ -336,7 +336,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 							{searchResultCount === 1 ? "" : "es"}
 						</p>
 					)}
-					<div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+					<div className="flex-1 min-h-0 overflow-y-auto">
 						{displayedPages.map((page) => (
 							<CrawledPageCard key={page.id} crawlId={crawlId} page={page} />
 						))}

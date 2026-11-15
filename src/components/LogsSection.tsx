@@ -257,7 +257,7 @@ export const LogsSection = memo(function LogsSection({
 				)}
 
 				{/* Logs list */}
-				<div className="flex-1 overflow-y-auto custom-scrollbar">
+				<div className="flex-1 overflow-y-auto">
 					{filteredLogs.length > 0 ? (
 						filteredLogs.map((log, index) => (
 							<LogItem

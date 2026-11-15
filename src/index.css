@@ -8,6 +8,7 @@ html {
 	--miku-teal: #69c9e5;
 	--miku-teal-soft: #acd5f5;
 	--miku-teal-dark: #4b9fc7;
+	--miku-teal-deep: #3b8db5;
 
 	--miku-pink: #e98ab7;
 	--miku-pink-dark: #bd6e9a;
@@ -26,6 +27,20 @@ html {
 	--shadow-hover: 0 10px 32px rgba(105, 117, 170, 0.075);
 
 	--font-sans: "M PLUS Rounded 1c", "Varela Round", system-ui, sans-serif;
+
+	/* The thumb keeps at least 3:1 contrast against the track and the page background (WCAG 1.4.11). */
+	--scrollbar-thumb: var(--miku-teal-deep);
+	--scrollbar-track: #f0f2fa;
+
+	/* Inherited, so every scroll container uses the theme colours. */
+	scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@media (prefers-contrast: more) {
+	:root {
+		--scrollbar-thumb: #1b4a63;
+		--scrollbar-track: #ffffff;
+	}
 }
 
 @theme {
@@ -181,25 +196,6 @@ dialog select {
 
 .cute-badge:hover {
 	border-color: var(--miku-border-strong);
-}
-
-::-webkit-scrollbar {
-	width: 10px;
-}
-
-::-webkit-scrollbar-track {
-	background: #f0f2fa;
-	border-radius: 10px;
-}
-
-::-webkit-scrollbar-thumb {
-	background: var(--miku-teal-soft);
-	border-radius: 10px;
-	border: 2px solid #f0f2fa;
-}
-
-::-webkit-scrollbar-thumb:hover {
-	background: var(--miku-teal);
 }
 
 .metric-card::after {
