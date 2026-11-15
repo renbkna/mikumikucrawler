@@ -1,6 +1,7 @@
 import { Heart, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import type { ResumableSessionSummary } from "../../shared/contracts/index.js";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 
 interface ResumeSessionsPanelProps {
@@ -55,6 +56,7 @@ export function ResumeSessionsPanel({
 }: Readonly<ResumeSessionsPanelProps>) {
 	const isActionPending = deletingId !== null || resumingId !== null;
 	const refreshOnOpen = useEffectEvent(onRefresh);
+	const [pendingDelete, setPendingDelete] = useState<ResumableSessionSummary | null>(null);
 
 	// The panel is mounted only while open, so opening it refreshes the list.
 	useEffect(() => {
@@ -166,11 +168,7 @@ export function ResumeSessionsPanel({
 							<div className="flex items-center gap-2 shrink-0">
 								<button
 									type="button"
-									onClick={() => {
-										if (window.confirm(`Delete the saved crawl for ${session.target}?`)) {
-											onDelete(session.id);
-										}
-									}}
+									onClick={() => setPendingDelete(session)}
 									disabled={isActionPending}
 									className="p-2 rounded-xl text-miku-text/30 hover:text-rose-500 hover:bg-rose-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
 									aria-label={`Delete session for ${session.target}`}
@@ -202,6 +200,18 @@ export function ResumeSessionsPanel({
 					Resume continues from the saved queue and restores the saved crawl settings for that
 					session.
 				</p>
+			)}
+			{pendingDelete && (
+				<ConfirmDialog
+					title="Delete saved crawl?"
+					message={`Delete the saved crawl for ${pendingDelete.target}?`}
+					confirmLabel="Delete"
+					onConfirm={() => {
+						setPendingDelete(null);
+						onDelete(pendingDelete.id);
+					}}
+					onCancel={() => setPendingDelete(null)}
+				/>
 			)}
 		</Modal>
 	);

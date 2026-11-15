@@ -10,6 +10,7 @@ import {
 	useState,
 } from "react";
 import { ActionButtons } from "./components/ActionButtons";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { CrawlerForm } from "./components/CrawlerForm";
 import { MikuBanner } from "./components/MikuBanner";
 import { ProgressBar } from "./components/ProgressBar";
@@ -100,6 +101,7 @@ function App() {
 	const [openExportDialog, setOpenExportDialog] = useState(false);
 	const [openResumePanel, setOpenResumePanel] = useState(false);
 	const [showDetails, setShowDetails] = useState(false);
+	const [confirmingForceStop, setConfirmingForceStop] = useState(false);
 	const [audioVol, setAudioVol] = useState(100);
 
 	const { toasts, addToast, dismissToast } = useToast();
@@ -162,11 +164,8 @@ function App() {
 	);
 
 	const forceStopAttack = useCallback(() => {
-		if (!window.confirm("Force stop this crawl and clear its pending queue?")) {
-			return;
-		}
-		void forceStopCrawl();
-	}, [forceStopCrawl]);
+		setConfirmingForceStop(true);
+	}, []);
 
 	useEffect(() => {
 		if (theatreStatus !== "idle" && !isAttacking) {
@@ -191,10 +190,9 @@ function App() {
 	}, []);
 
 	const isUIHidden = theatreStatus === "blackout";
-	const isModalOpen = openedConfig || openExportDialog || openResumePanel;
 
 	return (
-		<div className="relative w-screen h-screen overflow-hidden text-miku-text font-sans">
+		<div className="relative w-screen h-dvh overflow-hidden text-miku-text font-sans">
 			{theatreStatus !== "idle" && (
 				<Suspense fallback={<div className="fixed inset-0 z-[100] bg-black" />}>
 					<TheatreOverlay
@@ -209,7 +207,7 @@ function App() {
 			)}
 
 			<div
-				className={`relative w-full h-full px-4 pb-12 transition-all duration-1000 ${isUIHidden ? "opacity-0 scale-95 blur-xl pointer-events-none" : "opacity-100 scale-100 blur-0"} ${isModalOpen ? "overflow-hidden" : "overflow-y-auto"}`}
+				className={`relative w-full h-full px-4 pb-12 transition-all duration-1000 ${isUIHidden ? "opacity-0 scale-95 blur-xl pointer-events-none" : "opacity-100 scale-100 blur-0"} overflow-y-auto`}
 			>
 				<div className="fixed top-4 right-4 z-50 space-y-2">
 					{toasts.map((toast: (typeof toasts)[number]) => (
@@ -380,6 +378,18 @@ function App() {
 							setCrawlOptions(options);
 							addToast("success", "Configuration saved! ✨");
 						}}
+					/>
+				)}
+				{confirmingForceStop && (
+					<ConfirmDialog
+						title="Force stop?"
+						message="Force stop this crawl and clear its pending queue?"
+						confirmLabel="Force Stop"
+						onConfirm={() => {
+							setConfirmingForceStop(false);
+							void forceStopCrawl();
+						}}
+						onCancel={() => setConfirmingForceStop(false)}
 					/>
 				)}
 				{openExportDialog && (

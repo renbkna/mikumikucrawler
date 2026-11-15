@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { chromium, type Page } from "playwright";
-import { resolveChromiumExecutable } from "../../../server/config/browser.js";
+import type { Page } from "playwright";
+import { withBrowserProbe } from "../../__tests__/browserFixture.js";
 
 // Mount real React effects; only the controller's network boundary is replaced.
 const entry = `
@@ -74,58 +74,16 @@ export async function searchStoredPages(id, query, signal) {
 `;
 
 async function withController(run: (page: Page) => Promise<void>): Promise<void> {
-	const build = await Bun.build({
-		entrypoints: ["controller-probe"],
-		target: "browser",
-		plugins: [
-			{
-				name: "controller-probe",
-				setup(builder) {
-					builder.onResolve({ filter: /^controller-probe$/ }, () => ({
-						path: "entry",
-						namespace: "probe",
-					}));
-					builder.onLoad({ filter: /^entry$/, namespace: "probe" }, () => ({
-						contents: entry,
-						loader: "js",
-						resolveDir: new URL("..", import.meta.url).pathname,
-					}));
-					// Replace the API modules regardless of which hook requests the capability.
-					builder.onLoad({ filter: /\/src\/api\/(crawls|search)\.ts$/ }, () => ({
-						contents: network,
-						loader: "js",
-					}));
-				},
-			},
-		],
-	});
-	if (!build.success) throw new AggregateError(build.logs, "Browser probe build failed");
-	const executable = resolveChromiumExecutable(
-		process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-		chromium.executablePath(),
+	await withBrowserProbe(
+		{
+			entry,
+			resolveDir: new URL("..", import.meta.url).pathname,
+			// Replace the API modules regardless of which hook requests the capability.
+			replacements: [{ filter: /\/src\/api\/(crawls|search)\.ts$/, contents: network }],
+			ready: "!!window.c",
+		},
+		run,
 	);
-	if (executable.source === "missing" || executable.source === "invalid-configured") {
-		throw new Error(
-			"Controller browser proof requires Chromium; run bunx playwright install chromium or configure PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH",
-		);
-	}
-	const browser = await chromium.launch({
-		headless: true,
-		...(executable.source === "playwright" ? {} : { executablePath: executable.executablePath }),
-	});
-	try {
-		const page = await browser.newPage();
-		page.setDefaultTimeout(5_000);
-		await page.route("http://localhost/**", (route) =>
-			route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }),
-		);
-		await page.goto("http://localhost/");
-		await page.addScriptTag({ content: await build.outputs[0].text(), type: "module" });
-		await page.waitForFunction("!!window.c");
-		await run(page);
-	} finally {
-		await browser.close();
-	}
 }
 
 test("mounted search follows durable revisions and isolates superseded requests", async () => {

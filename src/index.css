@@ -140,7 +140,7 @@ body {
 	color: var(--miku-text);
 	font-family: var(--font-sans);
 	font-size: calc(1rem * var(--ui-scale));
-	min-height: 100vh;
+	min-height: 100dvh;
 	position: relative;
 	overflow-x: hidden;
 }
@@ -154,6 +154,16 @@ input:focus-visible,
 select:focus-visible {
 	outline: 2px solid rgba(105, 201, 229, 0.45);
 	outline-offset: 2px;
+}
+
+/* Without both rules, scrolling over the backdrop or inside a modal scrolls the page behind it. */
+dialog:modal {
+	overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+	overflow: hidden;
+	overscroll-behavior: contain;
 }
 
 dialog input:not([type="checkbox"]):not([type="range"]),

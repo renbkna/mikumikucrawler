@@ -1,0 +1,69 @@
+import { chromium, type Page } from "playwright";
+import { resolveChromiumExecutable } from "../../server/config/browser.js";
+
+interface BrowserProbe {
+	/** Module source bundled as the page script; imports resolve from `resolveDir`. */
+	entry: string;
+	resolveDir: string;
+	/** Modules whose source is replaced, such as a network boundary. */
+	replacements?: { filter: RegExp; contents: string }[];
+	/** Expression the page must make truthy before `run` starts. */
+	ready: string;
+}
+
+/** Bundles a probe module, mounts it in headless Chromium and hands the page to `run`. */
+export async function withBrowserProbe(
+	{ entry, resolveDir, replacements = [], ready }: BrowserProbe,
+	run: (page: Page) => Promise<void>,
+): Promise<void> {
+	const build = await Bun.build({
+		entrypoints: ["browser-probe"],
+		target: "browser",
+		plugins: [
+			{
+				name: "browser-probe",
+				setup(builder) {
+					builder.onResolve({ filter: /^browser-probe$/ }, () => ({
+						path: "entry",
+						namespace: "probe",
+					}));
+					builder.onLoad({ filter: /^entry$/, namespace: "probe" }, () => ({
+						contents: entry,
+						loader: "js",
+						resolveDir,
+					}));
+					for (const { filter, contents } of replacements) {
+						builder.onLoad({ filter }, () => ({ contents, loader: "js" }));
+					}
+				},
+			},
+		],
+	});
+	if (!build.success) throw new AggregateError(build.logs, "Browser probe build failed");
+	const executable = resolveChromiumExecutable(
+		process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+		chromium.executablePath(),
+	);
+	if (executable.source === "missing" || executable.source === "invalid-configured") {
+		throw new Error(
+			"Browser proof requires Chromium; run bunx playwright install chromium or configure PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH",
+		);
+	}
+	const browser = await chromium.launch({
+		headless: true,
+		...(executable.source === "playwright" ? {} : { executablePath: executable.executablePath }),
+	});
+	try {
+		const page = await browser.newPage();
+		page.setDefaultTimeout(5_000);
+		await page.route("http://localhost/**", (route) =>
+			route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }),
+		);
+		await page.goto("http://localhost/");
+		await page.addScriptTag({ content: await build.outputs[0].text(), type: "module" });
+		await page.waitForFunction(ready);
+		await run(page);
+	} finally {
+		await browser.close();
+	}
+}
