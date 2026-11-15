@@ -38,7 +38,7 @@ export const ProgressBar = memo(function ProgressBar({ progress, runPhase }: Pro
 				value={progress}
 				max={100}
 				aria-label="Crawl progress"
-				className="w-full h-5 accent-miku-teal"
+				className="w-full h-5 accent-miku-teal-deep"
 			/>
 
 			<div className="mt-3 text-center h-5">

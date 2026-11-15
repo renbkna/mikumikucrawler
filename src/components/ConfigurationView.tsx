@@ -29,7 +29,7 @@ function formatCrawlDelay(milliseconds: number): string {
 }
 
 const FIELD_INPUT_CLASS =
-	"w-full px-4 py-2 border-2 border-miku-pink/20 rounded-xl bg-white text-miku-text focus:border-miku-teal focus:outline-none shadow-sm";
+	"w-full px-4 py-2 border border-[var(--miku-border-strong)] rounded-xl bg-white text-miku-text";
 
 function IntegerOptionField({
 	id,
@@ -286,7 +286,7 @@ export function ConfigurationView({
 										checked={item.checked}
 										disabled={item.disabled}
 										onChange={(e) => updateOptions({ [item.id]: e.target.checked })}
-										className="w-5 h-5 text-miku-teal border-2 border-miku-pink/30 rounded focus:ring-miku-teal focus:ring-offset-0 cursor-pointer accent-miku-teal"
+										className="w-5 h-5 cursor-pointer accent-miku-teal-deep"
 									/>
 								</div>
 								<div className="ml-3 text-sm">

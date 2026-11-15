@@ -3,6 +3,7 @@
 :root {
 	--miku-teal: #69c9e5;
 	--miku-teal-dark: #4b9fc7;
+	/* The teal for non-text marks (form controls, scrollbar thumb): at least 3:1 on white and the page. */
 	--miku-teal-deep: #3b8db5;
 
 	--miku-pink: #e98ab7;
@@ -86,6 +87,7 @@
 	--radius-4xl: calc(2rem * var(--ui-scale));
 	--color-miku-teal: var(--miku-teal);
 	--color-miku-teal-dark: var(--miku-teal-dark);
+	--color-miku-teal-deep: var(--miku-teal-deep);
 	--color-miku-pink: var(--miku-pink);
 	--color-miku-pink-dark: var(--miku-pink-dark);
 	--color-miku-accent: var(--miku-accent);
@@ -151,129 +153,144 @@
 	}
 }
 
-body {
-	background: var(--kawaii-bg);
-	background-image: radial-gradient(circle at 50% -15%, rgba(172, 213, 245, 0.2), transparent 42%);
-	color: var(--miku-text);
-	font-family: var(--font-sans);
-	font-size: calc(1rem * var(--ui-scale));
-	min-height: 100dvh;
-	position: relative;
-	overflow-x: hidden;
+/*
+ * Element defaults and the theme's component classes live in Tailwind's base and components layers,
+ * so a utility class on the same element always wins and each style has one owner.
+ */
+@layer base {
+	body {
+		background: var(--kawaii-bg);
+		background-image: radial-gradient(
+			circle at 50% -15%,
+			rgba(172, 213, 245, 0.2),
+			transparent 42%
+		);
+		color: var(--miku-text);
+		font-family: var(--font-sans);
+		font-size: calc(1rem * var(--ui-scale));
+		min-height: 100dvh;
+		position: relative;
+		overflow-x: hidden;
+	}
+
+	button {
+		cursor: pointer;
+	}
+
+	button:focus-visible,
+	input:focus-visible,
+	select:focus-visible {
+		outline: 2px solid rgba(105, 201, 229, 0.45);
+		outline-offset: 2px;
+	}
+
+	/* Without both rules, scrolling over the backdrop or inside a modal scrolls the page behind it. */
+	dialog:modal {
+		overscroll-behavior: contain;
+	}
+
+	dialog::backdrop {
+		overflow: hidden;
+		overscroll-behavior: contain;
+	}
 }
 
-button {
-	cursor: pointer;
+@layer components {
+	.glass-panel {
+		background: var(--kawaii-card);
+		border: 1px solid var(--miku-border);
+		border-radius: 18px;
+		box-shadow: var(--shadow-cute);
+		transition:
+			border-color 0.2s ease,
+			box-shadow 0.2s ease;
+		position: relative;
+		overflow: hidden;
+	}
+
+	.glass-panel:hover {
+		box-shadow: var(--shadow-hover);
+		border-color: var(--miku-border-strong);
+	}
+
+	.cute-card {
+		background: rgba(255, 255, 255, 0.74);
+		border-radius: 14px;
+		border: 1px solid var(--miku-border);
+		box-shadow: none;
+		transition:
+			border-color 0.2s ease,
+			background-color 0.2s ease;
+		position: relative;
+	}
+
+	.cute-card:hover {
+		background: rgba(255, 255, 255, 0.9);
+		border-color: var(--miku-border-strong);
+	}
+
+	.sparkle {
+		animation: sparkle 1.5s ease-in-out infinite;
+	}
+
+	.gradient-text {
+		color: var(--miku-accent);
+	}
+
+	.cute-badge {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px 10px;
+		border-radius: 9px;
+		font-size: 0.75rem;
+		font-weight: 600;
+		background: rgba(255, 255, 255, 0.5);
+		border: 1px solid var(--miku-border);
+		color: var(--miku-text);
+		transition: border-color 0.2s ease;
+	}
+
+	.cute-badge:hover {
+		border-color: var(--miku-border-strong);
+	}
+
+	.metric-card::after {
+		content: "";
+		position: absolute;
+		left: calc(1.25rem * var(--ui-scale));
+		right: calc(1.25rem * var(--ui-scale));
+		bottom: calc(1.1rem * var(--ui-scale));
+		height: 2px;
+		border-radius: 999px;
+		background: var(--metric-color, var(--miku-teal));
+		opacity: 0.82;
+	}
+
+	.metric-pages {
+		--metric-color: var(--miku-teal);
+	}
+
+	.metric-links {
+		--metric-color: var(--miku-pink);
+	}
+
+	.metric-data {
+		--metric-color: var(--miku-lavender);
+	}
+
+	.crawl-readouts .cute-badge {
+		background: transparent;
+		border: 0;
+		border-radius: 0;
+		padding: calc(0.25rem * var(--ui-scale)) calc(1rem * var(--ui-scale));
+	}
+
+	.crawl-readouts .cute-badge + .cute-badge {
+		border-left: 1px solid var(--miku-border);
+	}
 }
 
-button:focus-visible,
-input:focus-visible,
-select:focus-visible {
-	outline: 2px solid rgba(105, 201, 229, 0.45);
-	outline-offset: 2px;
-}
-
-/* Without both rules, scrolling over the backdrop or inside a modal scrolls the page behind it. */
-dialog:modal {
-	overscroll-behavior: contain;
-}
-
-dialog::backdrop {
-	overflow: hidden;
-	overscroll-behavior: contain;
-}
-
-dialog input:not([type="checkbox"]):not([type="range"]),
-dialog select {
-	border-width: 1px;
-	border-color: var(--miku-border-strong);
-	box-shadow: none;
-}
-
-.glass-panel {
-	background: var(--kawaii-card);
-	border: 1px solid var(--miku-border);
-	border-radius: 18px;
-	box-shadow: var(--shadow-cute);
-	transition:
-		border-color 0.2s ease,
-		box-shadow 0.2s ease;
-	position: relative;
-	overflow: hidden;
-}
-
-.glass-panel:hover {
-	box-shadow: var(--shadow-hover);
-	border-color: var(--miku-border-strong);
-}
-
-.cute-card {
-	background: rgba(255, 255, 255, 0.74);
-	border-radius: 14px;
-	border: 1px solid var(--miku-border);
-	box-shadow: none;
-	transition:
-		border-color 0.2s ease,
-		background-color 0.2s ease;
-	position: relative;
-}
-
-.cute-card:hover {
-	background: rgba(255, 255, 255, 0.9);
-	border-color: var(--miku-border-strong);
-}
-
-.sparkle {
-	animation: sparkle 1.5s ease-in-out infinite;
-}
-
-.gradient-text {
-	color: var(--miku-accent);
-}
-
-.cute-badge {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	padding: 5px 10px;
-	border-radius: 9px;
-	font-size: 0.75rem;
-	font-weight: 600;
-	background: rgba(255, 255, 255, 0.5);
-	border: 1px solid var(--miku-border);
-	color: var(--miku-text);
-	transition: border-color 0.2s ease;
-}
-
-.cute-badge:hover {
-	border-color: var(--miku-border-strong);
-}
-
-.metric-card::after {
-	content: "";
-	position: absolute;
-	left: calc(1.25rem * var(--ui-scale));
-	right: calc(1.25rem * var(--ui-scale));
-	bottom: calc(1.1rem * var(--ui-scale));
-	height: 2px;
-	border-radius: 999px;
-	background: var(--metric-color, var(--miku-teal));
-	opacity: 0.82;
-}
-
-.metric-pages {
-	--metric-color: var(--miku-teal);
-}
-
-.metric-links {
-	--metric-color: var(--miku-pink);
-}
-
-.metric-data {
-	--metric-color: var(--miku-lavender);
-}
-
-/* In the components layer, so per-slider utility classes can override these custom properties. */
 @layer components {
 	/* One owner for the themed range slider; engines expose separate pseudo-elements, so no rule mixes them. */
 	.soft-range {
@@ -300,7 +317,7 @@ dialog select {
 		block-size: var(--slider-thumb-size);
 		margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
 		border-radius: 50%;
-		background: var(--miku-teal);
+		background: var(--miku-teal-deep);
 		box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
 	}
 
@@ -315,18 +332,7 @@ dialog select {
 		block-size: var(--slider-thumb-size);
 		border: 0;
 		border-radius: 50%;
-		background: var(--miku-teal);
+		background: var(--miku-teal-deep);
 		box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
 	}
-}
-
-.crawl-readouts .cute-badge {
-	background: transparent;
-	border: 0;
-	border-radius: 0;
-	padding: calc(0.25rem * var(--ui-scale)) calc(1rem * var(--ui-scale));
-}
-
-.crawl-readouts .cute-badge + .cute-badge {
-	border-left: 1px solid var(--miku-border);
 }

@@ -25,7 +25,7 @@ export function ExportDialog({ onClose, onExport }: Readonly<ExportDialogProps>)
 						onExport("json");
 						onClose();
 					}}
-					className="flex items-center justify-between w-full p-4 border border-miku-teal/25 rounded-xl bg-white/65 hover:bg-miku-teal/5 hover:border-miku-teal/40 focus:ring-2 focus:ring-miku-teal/20 focus:outline-none transition-colors group"
+					className="flex items-center justify-between w-full p-4 border border-miku-teal/25 rounded-xl bg-white/65 hover:bg-miku-teal/5 hover:border-miku-teal/40 focus:ring-2 focus:ring-miku-teal/20 transition-colors group"
 				>
 					<span className="font-bold text-miku-text flex items-center gap-2">JSON Format</span>
 					<Download className="w-5 h-5 text-miku-teal group-hover:scale-110 transition-transform" />
@@ -37,7 +37,7 @@ export function ExportDialog({ onClose, onExport }: Readonly<ExportDialogProps>)
 						onExport("csv");
 						onClose();
 					}}
-					className="flex items-center justify-between w-full p-4 border border-miku-pink/25 rounded-xl bg-white/65 hover:bg-miku-pink/5 hover:border-miku-pink/40 focus:ring-2 focus:ring-miku-pink/20 focus:outline-none transition-colors group"
+					className="flex items-center justify-between w-full p-4 border border-miku-pink/25 rounded-xl bg-white/65 hover:bg-miku-pink/5 hover:border-miku-pink/40 focus:ring-2 focus:ring-miku-pink/20 transition-colors group"
 				>
 					<span className="font-bold text-miku-text flex items-center gap-2">CSV Format</span>
 					<Download className="w-5 h-5 text-miku-pink group-hover:scale-110 transition-transform" />

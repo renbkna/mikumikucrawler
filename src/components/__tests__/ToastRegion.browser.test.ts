@@ -143,6 +143,23 @@ test("a hidden toast pauses, and one hidden while leaving still leaves", async (
 	});
 });
 
+test("toasts beyond the visible stack wait their turn instead of being dropped", async () => {
+	await withToasts({ ariaNotify: true }, async (page) => {
+		await page.evaluate("for (let id = 1; id <= 7; id += 1) add(id, 'Toast ' + id)");
+		expect(await shownMessages(page)).toEqual(
+			["Toast 1", "Toast 2", "Toast 3", "Toast 4", "Toast 5"].map((message) => `♥${message}`),
+		);
+		await page.waitForFunction("announced.length >= 5");
+		expect(await page.evaluate("announced.length"), "waiting toasts are not announced yet").toBe(5);
+
+		await page.clock.runFor(TIMEOUT_MS + 100);
+		expect(await shownMessages(page)).toEqual(["♥Toast 6", "♥Toast 7"]);
+		await page.waitForFunction("announced.length >= 7");
+		await page.clock.runFor(TIMEOUT_MS + 100);
+		expect(await shownMessages(page)).toEqual([]);
+	});
+});
+
 test("closing the focused toast moves focus to the next toast, then back", async () => {
 	await withToasts({ ariaNotify: true }, async (page) => {
 		await page.evaluate("add(1, 'First'); add(2, 'Second')");

@@ -147,7 +147,7 @@ export const TheatreOverlay = memo(function TheatreOverlay({
 						event.stopPropagation();
 						onStop();
 					}}
-					className="fixed top-4 right-4 z-[110] inline-flex h-11 items-center gap-2 rounded-lg border border-white/25 bg-red-500 px-4 text-sm font-bold text-white shadow-lg shadow-red-950/30 transition-colors hover:bg-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+					className="fixed top-4 right-4 z-[110] inline-flex h-11 items-center gap-2 rounded-lg border border-white/25 bg-red-500 px-4 text-sm font-bold text-white shadow-lg shadow-red-950/30 transition-colors hover:bg-red-600 focus-visible:ring-2 focus-visible:ring-white/80"
 				>
 					<CircleStop className="h-5 w-5" aria-hidden="true" />
 					<span>{stopLabel}</span>

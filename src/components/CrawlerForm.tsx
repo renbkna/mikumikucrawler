@@ -95,7 +95,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 
 	return (
 		<form onSubmit={handleSubmit} className="relative mb-0 space-y-0">
-			<div className="glass-panel rounded-t-[18px] rounded-b-none p-5 relative overflow-hidden group">
+			<div className="glass-panel p-5 group">
 				<div className="relative z-10 grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-end">
 					<div className="space-y-2">
 						<label
@@ -114,7 +114,7 @@ export const CrawlerForm = memo(function CrawlerForm({
 								aria-invalid={shownValidationError ? true : undefined}
 								aria-describedby={shownValidationError ? "target-url-error" : undefined}
 								placeholder="https://example.com"
-								className={`w-full px-5 py-3.5 rounded-xl bg-white/75 border focus:ring-3 transition-all duration-300 outline-none text-miku-text placeholder:text-miku-text/35 font-medium text-base shadow-none ${
+								className={`w-full px-5 py-3.5 rounded-xl bg-white/75 border focus:ring-3 transition-all duration-300 text-miku-text placeholder:text-miku-text/35 font-medium text-base shadow-none ${
 									shownValidationError
 										? "border-rose-300 focus:border-rose-400 focus:ring-rose-300/10"
 										: "border-miku-accent/20 focus:border-miku-teal focus:ring-miku-teal/10"

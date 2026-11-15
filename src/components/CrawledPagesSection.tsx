@@ -158,7 +158,7 @@ const CrawledPageCard = memo(function CrawledPageCard({
 	};
 
 	return (
-		<div className="cute-card p-4 transition-all duration-300 group mb-4 mx-2">
+		<div className="cute-card p-4 group mb-4 mx-2">
 			<button
 				type="button"
 				className="flex items-start justify-between cursor-pointer w-full text-left bg-transparent border-none p-0"
@@ -185,19 +185,19 @@ const CrawledPageCard = memo(function CrawledPageCard({
 			{hasSummaryMetrics && !isExpanded && (
 				<div className="flex flex-wrap gap-2 mt-4">
 					{typeof details.wordCount === "number" && (
-						<span className="cute-badge text-blue-500 border-blue-100 flex items-center gap-1">
+						<span className="cute-badge">
 							<Music2 className="text-blue-400" size={10} />
 							{details.wordCount} words
 						</span>
 					)}
 					{typeof details.readingTime === "number" && (
-						<span className="cute-badge text-emerald-500 border-emerald-100 flex items-center gap-1">
+						<span className="cute-badge">
 							<Sparkles className="text-emerald-400" size={10} />
 							{details.readingTime} min
 						</span>
 					)}
 					{typeof details.language === "string" && (
-						<span className="cute-badge text-purple-500 border-purple-100 flex items-center gap-1">
+						<span className="cute-badge">
 							<Heart className="text-purple-400" size={10} fill="currentColor" />
 							{details.language}
 						</span>
@@ -372,7 +372,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 					onChange={(event) => setLocalQuery(event.target.value)}
 					maxLength={MAX_SEARCH_QUERY_LENGTH}
 					placeholder="Search stored page content..."
-					className="flex-1 bg-transparent border-none outline-none text-miku-text placeholder-miku-text/30 font-medium"
+					className="flex-1 bg-transparent border-none text-miku-text placeholder-miku-text/30 font-medium"
 				/>
 				{localQuery && (
 					<button

@@ -117,6 +117,11 @@ const ToastNotification = memo(function ToastNotification({
 	);
 });
 
+/** At most this many toasts show at once; later ones wait, paused, for an earlier one to close. */
+export const MAX_VISIBLE_TOASTS = 5;
+
+const visibleStack = (toasts: readonly Toast[]) => toasts.slice(0, MAX_VISIBLE_TOASTS);
+
 interface ToastRegionProps {
 	toasts: readonly Toast[];
 	/** False while a modal dialog or the blackout covers the page; toasts wait, paused, until it is shown. */
@@ -131,6 +136,7 @@ export function ToastRegion({ toasts, visible, onDismiss }: Readonly<ToastRegion
 	const announcedRef = useRef(new Set<number>());
 	const [announcedIds, setAnnouncedIds] = useState<ReadonlySet<number>>(announcedRef.current);
 	const canNotify = typeof document.ariaNotify === "function";
+	const stack = visibleStack(toasts);
 
 	useEffect(() => {
 		const current = new Set(toasts.map((toast) => toast.id));
@@ -142,7 +148,7 @@ export function ToastRegion({ toasts, visible, onDismiss }: Readonly<ToastRegion
 			}
 		}
 		if (visible) {
-			for (const toast of toasts) {
+			for (const toast of visibleStack(toasts)) {
 				if (announcedRef.current.has(toast.id)) continue;
 				announcedRef.current.add(toast.id);
 				document.ariaNotify?.(toast.message);
@@ -176,7 +182,7 @@ export function ToastRegion({ toasts, visible, onDismiss }: Readonly<ToastRegion
 			}}
 		>
 			<ul className="space-y-2">
-				{toasts.map((toast) => (
+				{stack.map((toast) => (
 					<ToastNotification
 						key={toast.id}
 						toast={toast}

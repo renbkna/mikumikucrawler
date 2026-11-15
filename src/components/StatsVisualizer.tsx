@@ -55,7 +55,7 @@ export function StatsVisualizer({ stats, queueStats }: Readonly<StatsVisualizerP
 
 			{queueStats && (
 				<div className="mt-6 text-center">
-					<div className="inline-block cute-badge">
+					<div className="cute-badge">
 						⏱ Time elapsed:{" "}
 						<span className="text-miku-teal font-bold">
 							{Math.floor(elapsedSeconds / 3600)}h {Math.floor((elapsedSeconds % 3600) / 60)}m{" "}

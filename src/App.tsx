@@ -323,9 +323,7 @@ function App() {
 							id="data-heading"
 							title="Captured Data"
 							tone="pink"
-							headerAside={
-								<span className="cute-badge flex items-center gap-1">{storedPageCount} stored</span>
-							}
+							headerAside={<span className="cute-badge">{storedPageCount} stored</span>}
 						>
 							{activeCrawlId ? (
 								<Suspense fallback={null}>
@@ -353,7 +351,7 @@ function App() {
 				</main>
 
 				<footer className="mt-4 pb-6 text-center">
-					<div className="inline-block glass-panel px-6 py-3 rounded-full">
+					<div className="inline-block glass-panel px-6 py-3">
 						<div className="flex items-center gap-4">
 							<div className="flex items-center gap-2">
 								<Music2 className="text-miku-accent/50" size={13} />

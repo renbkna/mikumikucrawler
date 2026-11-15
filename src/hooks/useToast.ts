@@ -2,8 +2,6 @@ import { useCallback, useRef, useState } from "react";
 import { TOAST_DEFAULTS } from "../constants";
 import type { Toast } from "../types";
 
-const MAX_TOASTS = 5;
-
 interface UseToastReturn {
 	toasts: Toast[];
 	addToast: (type: Toast["type"], message: string, timeout?: number) => void;
@@ -18,10 +16,8 @@ export function useToast(): UseToastReturn {
 		(type: Toast["type"], message: string, timeout: number = TOAST_DEFAULTS.DEFAULT_TIMEOUT) => {
 			idCounterRef.current += 1;
 			const id = idCounterRef.current;
-			setToasts((prevToasts) => {
-				const newToasts = [...prevToasts, { id, type, message, timeout }];
-				return newToasts.length > MAX_TOASTS ? newToasts.slice(-MAX_TOASTS) : newToasts;
-			});
+			// Every toast is kept until dismissed; ToastRegion decides how many show at once.
+			setToasts((prevToasts) => [...prevToasts, { id, type, message, timeout }]);
 		},
 		[],
 	);
