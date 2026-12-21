@@ -13,7 +13,6 @@ import {
 	isCrawlSummary,
 	isDeleteCrawlResponse,
 	isResumableCrawlListResponse,
-	toResumableSessionSummary,
 } from "../../shared/contracts/index.js";
 import { parseCrawlEventEnvelope } from "../../shared/contracts/validation.js";
 import { api, createCrawlEventSource, getCrawlExportUrl } from "./client";
@@ -66,40 +65,42 @@ export async function createCrawl(
 	return unwrapApiResponse(response, crawlSummaryContract(crawlId));
 }
 
-export async function getCrawlRecoverySnapshot(
+async function requestSnapshot(
 	crawlId: string,
+	action: "snapshot" | "resume" | StopCrawlMode,
 	lifetimeSignal?: AbortSignal,
 ): Promise<ApiResult<CrawlRecoverySnapshot>> {
-	const signal = createRequestSignal(lifetimeSignal);
-	const response = await api.api.crawls({ id: crawlId }).snapshot.get({ fetch: { signal } });
+	const crawl = api.api.crawls({ id: crawlId });
+	const options = { fetch: { signal: createRequestSignal(lifetimeSignal) } };
+	const response =
+		action === "snapshot"
+			? await crawl.snapshot.get(options)
+			: action === "resume"
+				? await crawl.resume.post(undefined, options)
+				: await crawl.stop.post({ mode: action }, options);
 	return unwrapApiResponse(
 		response,
-		crawlRecoverySnapshotContract(crawlId, CRAWL_RECOVERY_RESPONSE_MESSAGES),
+		crawlRecoverySnapshotContract(
+			crawlId,
+			action === "snapshot" ? CRAWL_RECOVERY_RESPONSE_MESSAGES : CRAWL_RESPONSE_MESSAGES,
+		),
 	);
 }
 
-export async function stopCrawl(
+export function getCrawlRecoverySnapshot(crawlId: string, lifetimeSignal?: AbortSignal) {
+	return requestSnapshot(crawlId, "snapshot", lifetimeSignal);
+}
+
+export function stopCrawl(
 	crawlId: string,
 	mode: StopCrawlMode = "pause",
 	lifetimeSignal?: AbortSignal,
-): Promise<ApiResult<CrawlSummary>> {
-	const signal = createRequestSignal(lifetimeSignal);
-	const response = await api.api.crawls({ id: crawlId }).stop.post({ mode }, { fetch: { signal } });
-	return unwrapApiResponse(response, crawlSummaryContract(crawlId));
+) {
+	return requestSnapshot(crawlId, mode, lifetimeSignal);
 }
 
-export async function resumeCrawl(
-	crawlId: string,
-	lifetimeSignal?: AbortSignal,
-): Promise<ApiResult<CrawlRecoverySnapshot>> {
-	const signal = createRequestSignal(lifetimeSignal);
-	const response = await api.api.crawls({ id: crawlId }).resume.post(undefined, {
-		fetch: { signal },
-	});
-	return unwrapApiResponse(
-		response,
-		crawlRecoverySnapshotContract(crawlId, CRAWL_RESPONSE_MESSAGES),
-	);
+export function resumeCrawl(crawlId: string, lifetimeSignal?: AbortSignal) {
+	return requestSnapshot(crawlId, "resume", lifetimeSignal);
 }
 
 export async function listResumableCrawls(
@@ -112,7 +113,7 @@ export async function listResumableCrawls(
 			isValid: isResumableCrawlListResponse,
 			invalidMessage: "Unexpected crawl list response",
 		}),
-		(list) => list.crawls.map(toResumableSessionSummary),
+		(list) => list.crawls,
 	);
 }
 
@@ -121,7 +122,7 @@ export async function deleteCrawl(
 	lifetimeSignal?: AbortSignal,
 ): Promise<ApiResult<void>> {
 	const signal = createRequestSignal(lifetimeSignal);
-	const response = await api.api.crawls({ id: crawlId }).delete({ fetch: { signal } });
+	const response = await api.api.crawls({ id: crawlId }).delete(undefined, { fetch: { signal } });
 	return mapApiResult(
 		unwrapApiResponse(response, {
 			isValid: isDeleteCrawlResponse,
@@ -136,7 +137,7 @@ export async function downloadCrawlExport(
 	format: CrawlExportFormat,
 	signal?: AbortSignal,
 ): Promise<ApiResult<{ blob: Blob; filename: string }>> {
-	const response = await fetch(getCrawlExportUrl(crawlId, format), { signal });
+	const response = await fetch(getCrawlExportUrl(crawlId, format), { signal: signal ?? null });
 	if (!response.ok) {
 		let body: unknown;
 		try {

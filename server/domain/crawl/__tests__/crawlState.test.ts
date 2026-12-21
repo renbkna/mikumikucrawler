@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, vi } from "bun:test";
 import type { CrawlOptions } from "../../../../shared/contracts/index.js";
+import { createCrawlOptionsFixture } from "../../../__tests__/runtimeFixture.js";
 import { CrawlState } from "../CrawlState.js";
 import {
 	deriveTerminalCounters,
@@ -19,21 +20,12 @@ import {
  */
 
 function makeOptions(overrides: Partial<CrawlOptions> = {}): CrawlOptions {
-	return {
+	return createCrawlOptionsFixture({
 		target: "https://example.com",
-		crawlMethod: "links",
 		crawlDepth: 2,
-		crawlDelay: 200,
 		maxPages: 10,
-		maxPagesPerDomain: 0,
-		maxConcurrentRequests: 1,
-		retryLimit: 0,
-		dynamic: false,
-		respectRobots: false,
-		contentOnly: false,
-		saveMedia: false,
 		...overrides,
-	};
+	});
 }
 
 function makeCounters(successCount = 0, failureCount = 0, skippedCount = 0) {
@@ -59,7 +51,9 @@ function complete(
 	if (state.canAdmit(url, new URL(url).hostname)) {
 		state.recordAdmission(url, new URL(url).hostname);
 	}
-	state.applyCommittedTerminal(url, outcome, {
+	state.applyCommittedTerminal({
+		url,
+		outcome,
 		counters: deriveTerminalCounters(state.snapshotCounters(), outcome, effects),
 		effects,
 		chargedDomain,
@@ -127,8 +121,8 @@ describe("CrawlState", () => {
 
 			expect(() =>
 				state.restoreTerminals([
-					{ url: "https://a.example/1", outcome: "success" },
-					{ url: "https://a.example/1", outcome: "failure" },
+					{ url: "https://a.example/1", outcome: "success", chargedDomain: "a.example" },
+					{ url: "https://a.example/1", outcome: "failure", chargedDomain: "a.example" },
 				]),
 			).toThrow("Cannot restore duplicate terminal URL: https://a.example/1");
 			expect(state.hasVisited("https://a.example/1")).toBe(false);
@@ -139,8 +133,8 @@ describe("CrawlState", () => {
 
 			expect(() =>
 				state.restoreTerminals([
-					{ url: "https://a.example/valid", outcome: "success" },
-					{ url: "not a URL", outcome: "failure", domainBudgetCharged: true },
+					{ url: "https://a.example/valid", outcome: "success", chargedDomain: "a.example" },
+					{ url: "not a URL", outcome: "failure", chargedDomain: "example.com" },
 				]),
 			).toThrow("Cannot restore invalid terminal URL: not a URL");
 			expect(state.hasVisited("https://a.example/valid")).toBe(false);
@@ -198,8 +192,9 @@ describe("CrawlState", () => {
 				...Array.from({ length: 19 }, (_, index) => ({
 					url: `https://a.example/restored-fail-${index}`,
 					outcome: "failure" as const,
+					chargedDomain: "a.example",
 				})),
-				{ url: "https://a.example/restored-skip", outcome: "skip" },
+				{ url: "https://a.example/restored-skip", outcome: "skip", chargedDomain: "a.example" },
 			]);
 			complete(state, "https://a.example/fail-after-restored-skip", "failure");
 
@@ -215,6 +210,7 @@ describe("CrawlState", () => {
 				Array.from({ length: 19 }, (_, index) => ({
 					url: `https://a.example/restored-fail-${index}`,
 					outcome: "failure" as const,
+					chargedDomain: "a.example",
 				})),
 			);
 			expect(state.isStopRequested).toBe(false);
@@ -233,6 +229,7 @@ describe("CrawlState", () => {
 				Array.from({ length: 20 }, (_, index) => ({
 					url: `https://a.example/restored-threshold-${index}`,
 					outcome: "failure" as const,
+					chargedDomain: "a.example",
 				})),
 			);
 
@@ -262,6 +259,27 @@ describe("CrawlState", () => {
 			expect(domainState.canAdmit("https://a.example/1", "a.example")).toBe(true);
 		});
 
+		test("restoration rejects mismatched outcomes before charging budgets or replaying failures", () => {
+			const state = new CrawlState(makeOptions({ maxPages: 21, maxPagesPerDomain: 20 }), {
+				initialCounters: makeCounters(0, 19, 1),
+			});
+			const failures = Array.from({ length: 20 }, (_, i) => ({
+				url: `https://example.com/${i}`,
+				outcome: "failure" as const,
+				chargedDomain: "example.com",
+			}));
+			expect(() => state.restoreTerminals(failures)).toThrow("outcomes");
+			expect(state.isStopRequested).toBe(false);
+			expect(state.isDomainBudgetExceeded("example.com")).toBe(false);
+			expect(state.hasVisited("https://example.com/0")).toBe(false);
+			state.restoreTerminals([
+				...failures.slice(0, 19),
+				{ url: "https://example.com/19", outcome: "skip", chargedDomain: null },
+			]);
+			expect(state.remainingAdmissionCapacity()).toBe(1);
+			expect(state.canAdmit("https://example.com/19", "example.com")).toBe(false);
+		});
+
 		test("restored terminal rows must exactly match the durable terminal counter", () => {
 			const state = new CrawlState(makeOptions({ maxPages: 3 }), {
 				initialCounters: {
@@ -286,26 +304,26 @@ describe("CrawlState", () => {
 			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
 			const url = "https://source.example/page";
 			const commit = {
+				url,
+				outcome: "success" as const,
 				counters: makeCounters(1),
 				effects: {},
 				chargedDomain: "destination.example",
 			};
-			expect(() => state.applyCommittedTerminal(url, "success", commit)).toThrow(
-				"Missing crawl admission",
-			);
+			expect(() => state.applyCommittedTerminal(commit)).toThrow("Missing crawl admission");
 			expect(state.snapshotCounters()).toEqual(makeCounters());
 			state.recordAdmission(url, "source.example");
-			expect(state.tryReserveRedirectDomain(url, "destination.example")).toBe(true);
-			expect(() =>
-				state.applyCommittedTerminal(url, "success", { ...commit, counters: makeCounters(2) }),
-			).toThrow("diverged");
+			expect(state.tryDispatchRedirect(url, "destination.example")).toEqual({ type: "ready" });
+			expect(() => state.applyCommittedTerminal({ ...commit, counters: makeCounters(2) })).toThrow(
+				"diverged",
+			);
 			expect(state.hasVisited(url)).toBe(false);
 			expect(state.snapshotCounters()).toEqual(makeCounters());
 			expect(state.canAdmit("https://source.example/other", "source.example")).toBe(false);
 			expect(state.canAdmit("https://destination.example/other", "destination.example")).toBe(
 				false,
 			);
-			state.applyCommittedTerminal(url, "success", commit);
+			state.applyCommittedTerminal(commit);
 			expect(state.hasVisited(url)).toBe(true);
 			expect(state.snapshotCounters()).toEqual(makeCounters(1));
 			expect(state.canAdmit("https://source.example/other", "source.example")).toBe(true);
@@ -325,7 +343,9 @@ describe("CrawlState", () => {
 			complete(state, "https://full.example/page", "success");
 			for (const chargedDomain of ["full.example", "invalid/domain"]) {
 				expect(() =>
-					state.applyCommittedTerminal(url, "success", {
+					state.applyCommittedTerminal({
+						url,
+						outcome: "success",
 						counters: makeCounters(2),
 						effects: {},
 						chargedDomain,
@@ -395,13 +415,29 @@ describe("CrawlState", () => {
 	});
 
 	describe("domain budget", () => {
+		test("waiting on a second hop keeps the last dispatched budget until transfer or timeout", () => {
+			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
+			const url = "https://source.example/";
+			state.recordAdmission(url, "source.example");
+			state.setDomainDelay("slow.example", 2000, 0);
+			expect(state.tryDispatchRedirect(url, "middle.example", 0)).toEqual({ type: "ready" });
+			expect(state.tryDispatchRedirect(url, "slow.example", 300)).toEqual({
+				type: "wait",
+				waitMs: 1700,
+			});
+			expect(state.canAdmit("https://middle.example/other", "middle.example")).toBe(false);
+			state.recordAdmission("https://slow.example/sibling", "slow.example");
+			expect(state.tryDispatchRedirect(url, "slow.example", 2000)).toEqual({ type: "full" });
+			complete(state, url, "failure", {}, "middle.example");
+			expect(state.isDomainBudgetExceeded("middle.example")).toBe(true);
+		});
 		test("redirect reservations exclude concurrent admissions to the destination domain", () => {
 			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
 			state.recordAdmission("https://source.example/start", "source.example");
 
 			expect(
-				state.tryReserveRedirectDomain("https://source.example/start", "destination.example"),
-			).toBe(true);
+				state.tryDispatchRedirect("https://source.example/start", "destination.example"),
+			).toEqual({ type: "ready" });
 			expect(state.canAdmit("https://destination.example/other", "destination.example")).toBe(
 				false,
 			);
@@ -460,7 +496,7 @@ describe("CrawlState", () => {
 				{
 					url: "https://example.com/noindex",
 					outcome: "skip",
-					domainBudgetCharged: true,
+					chargedDomain: "example.com",
 				},
 			]);
 
@@ -476,7 +512,7 @@ describe("CrawlState", () => {
 				{
 					url: "https://example.com/prefetch-skip",
 					outcome: "skip",
-					domainBudgetCharged: false,
+					chargedDomain: null,
 				},
 			]);
 
@@ -498,22 +534,195 @@ describe("CrawlState", () => {
 			expect(state.timeUntilDomainReady("example.com", now + 500)).toBe(0);
 		});
 
+		test("cached robots delays cannot postpone work repeatedly or undo adaptive backoff", () => {
+			const changes: unknown[] = [];
+			const state = new CrawlState(makeOptions(), {
+				onDomainStateChanged: (record) => changes.push(record),
+			});
+			state.setDomainDelay("example.com", 700.1, 1000);
+			state.setDomainDelay("example.com", 700.1, 1500);
+			expect(state.timeUntilDomainReady("example.com", 1700)).toBe(1);
+			expect(changes).toHaveLength(1);
+			state.adaptDomainDelay("example.com", 429, 5000);
+			state.setDomainDelay("example.com", 700);
+			expect(state.getDomainDelay("example.com")).toBe(5000);
+		});
+
 		test("setDomainDelay seeds a durable next-ready watermark", () => {
 			const changes: unknown[] = [];
 			const state = new CrawlState(makeOptions({ crawlDelay: 100 }), {
 				onDomainStateChanged: (record) => changes.push(record),
 			});
 
-			state.setDomainDelay("https://example.com", 750, 2000);
+			state.setDomainDelay("example.com", 750, 2000);
 
-			expect(state.timeUntilDomainReady("https://example.com", 2500)).toBe(250);
+			expect(state.timeUntilDomainReady("example.com", 2500)).toBe(250);
 			expect(changes).toEqual([
 				{
-					delayKey: "https://example.com",
+					delayKey: "example.com",
 					delayMs: 750,
 					nextAllowedAt: 2750,
 				},
 			]);
 		});
 	});
+});
+
+test("restored domain clocks preserve server deadlines and the local delay floor", () => {
+	const entry = { delayKey: "example.com", delayMs: 100, nextAllowedAt: 5000 };
+	const options = makeOptions({ crawlDelay: 400 });
+	for (const initialDomainStates of [
+		[entry, entry],
+		[{ ...entry, nextAllowedAt: -1 }],
+		[{ ...entry, nextAllowedAt: 1.2 }],
+		[{ ...entry, delayKey: "EXAMPLE.com" }],
+		[{ ...entry, delayMs: -1 }],
+	]) {
+		expect(() => new CrawlState(options, { initialDomainStates })).toThrow();
+	}
+	const state = new CrawlState(options, { initialDomainStates: [entry] });
+	expect(state.getDomainDelay(entry.delayKey)).toBe(400);
+	state.setDomainDelay(entry.delayKey, 678.1, 1000);
+	expect(state.getDomainDelay(entry.delayKey)).toBe(679);
+	expect(state.timeUntilDomainReady(entry.delayKey, 4999)).toBe(1);
+	expect(state.timeUntilDomainReady(entry.delayKey, 5000)).toBe(0);
+	state.reserveDomain(entry.delayKey, 5000);
+	expect(state.timeUntilDomainReady(entry.delayKey, 5000)).toBe(679);
+});
+
+test("a failed scheduler write leaves the previous clock intact", () => {
+	const state = new CrawlState(makeOptions(), {
+		onDomainStateChanged: () => {
+			throw new Error("storage full");
+		},
+	});
+	expect(() => state.setDomainDelay("example.com", 350, 100)).toThrow("storage full");
+	expect(state.timeUntilDomainReady("example.com", 100)).toBe(0);
+	expect(state.getDomainDelay("example.com")).toBe(200);
+});
+
+test("invalid terminal increments never mutate progress", () => {
+	const initial = makeCounters(1, 2, 3);
+	for (const key of ["dataBytes", "mediaFiles", "discoveredLinks"]) {
+		for (const n of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+			expect(() => deriveTerminalCounters(initial, "success", { [key]: n })).toThrow(
+				"non-negative safe integer",
+			);
+		}
+	}
+	expect(initial).toEqual(makeCounters(1, 2, 3));
+});
+
+test.serial(
+	"progress uses whole elapsed seconds, handles clock rollback and rounds throughput",
+	() => {
+		vi.useFakeTimers({ now: 10000 });
+		try {
+			const state = new CrawlState(makeOptions({ maxPages: 2 }), {
+				startedAtMs: 10001,
+				initialCounters: makeCounters(2),
+			});
+			const queue = { queueLength: 0, activeRequests: 0 };
+			expect(state.hasPageCapacity()).toBe(false);
+			expect(state.buildProgress(queue).queue).toEqual({
+				...queue,
+				elapsedTime: 0,
+				pagesPerSecond: 0,
+			});
+			vi.advanceTimersByTime(3500);
+			expect(state.buildProgress(queue).queue).toEqual({
+				...queue,
+				elapsedTime: 3,
+				pagesPerSecond: 0.67,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	},
+);
+
+test("redirects reuse their own slot and transfer it without leaking a domain reservation", () => {
+	const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
+	const url = "https://a.example/";
+	state.recordAdmission(url, "a.example");
+	expect(() => state.recordAdmission(url, "a.example")).toThrow();
+	for (const [index, domain] of [
+		"a.example",
+		"b.example",
+		"b.example",
+		"c.example",
+		"a.example",
+	].entries()) {
+		expect(state.tryDispatchRedirect(url, domain, index * 500)).toEqual({ type: "ready" });
+		for (const host of ["a.example", "b.example", "c.example"]) {
+			expect(state.canAdmit(`https://${host}/other`, host)).toBe(
+				host !== "a.example" && host !== domain,
+			);
+		}
+	}
+	state.tryDispatchRedirect(url, "b.example", 3000);
+	complete(state, url, "skip", {}, null);
+	expect(state.canAdmit("https://b.example/other", "b.example")).toBe(true);
+});
+
+test("inconsistent checkpoints cannot consume a restored crawl's last slot", () => {
+	const options = makeOptions({ maxPages: 2, maxPagesPerDomain: 1 });
+	expect(() => new CrawlState(options, { initialCounters: makeCounters(3) })).toThrow(
+		"page budget",
+	);
+	expect(
+		() => new CrawlState(options, { initialCounters: { ...makeCounters(1), pagesScanned: 0 } }),
+	).toThrow("invalid counters");
+	const state = new CrawlState(options, { initialCounters: makeCounters(1) });
+	const row = {
+		url: "https://a.example/",
+		outcome: "success" as const,
+		chargedDomain: "b.example",
+	};
+	expect(() => state.restoreTerminals([{ ...row, chargedDomain: "B.example" }])).toThrow(
+		"charged domain",
+	);
+	expect(() => state.restoreTerminals([{ ...row, url: `${row.url}#fragment` }])).toThrow(
+		"invalid terminal",
+	);
+	state.restoreTerminals([row]);
+	expect(state.canAdmit("https://b.example/other", "b.example")).toBe(false);
+	expect(state.canAdmit("https://a.example/next", "a.example")).toBe(true);
+});
+
+test("restoring the exact remaining capacity rejects repeated or terminal URLs before charging the queue", () => {
+	const state = new CrawlState(makeOptions({ maxPages: 3 }), { initialCounters: makeCounters(1) });
+	const url = "https://example.com/";
+	const terminal = { url, outcome: "success" as const, chargedDomain: "example.com" };
+	state.restoreTerminals([terminal]);
+	expect(() => state.restoreTerminals([terminal])).toThrow("duplicate terminal URL");
+	expect(() => state.restoreQueueAdmissions([{ url, domain: "example.com" }])).toThrow(
+		"duplicate admitted URL",
+	);
+	const a = { url: `${url}a`, domain: "example.com" };
+	const b = { url: `${url}b`, domain: "example.com" };
+	state.restoreQueueAdmissions([a]);
+	expect(() => state.restoreQueueAdmissions([a])).toThrow("duplicate admitted URL");
+	state.restoreQueueAdmissions([b]);
+	expect(state.remainingAdmissionCapacity()).toBe(0);
+});
+
+test("the first requested stop owns its reason until explicit escalation", () => {
+	const state = new CrawlState(makeOptions());
+	state.requestStop("pause");
+	state.requestStop("limit");
+	expect(state.stopReason).toBe("pause");
+	state.requestStop("force", { overrideReason: true });
+	expect(state.stopReason).toBe("force");
+});
+
+test("redirect reservations move from transient to durable capacity exactly once", () => {
+	const state = new CrawlState(makeOptions({ maxPagesPerDomain: 2 }));
+	const url = "https://first.example/item";
+	state.recordAdmission(url, "first.example");
+	state.tryDispatchRedirect(url, "other.example", 0);
+	complete(state, url, "success", {}, "other.example");
+	expect(state.canAdmit("https://other.example/new", "other.example")).toBe(true);
+	state.recordAdmission("https://other.example/new", "other.example");
+	expect(state.canAdmit("https://other.example/extra", "other.example")).toBe(false);
 });

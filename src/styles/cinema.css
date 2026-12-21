@@ -1,0 +1,219 @@
+.theatre {
+	width: 100%;
+	max-width: none;
+	height: 100dvh;
+	max-height: none;
+	isolation: isolate;
+	position: fixed;
+	inset: 0;
+	background: black;
+	color: var(--ink);
+	overflow: hidden;
+}
+.theatre::backdrop {
+	background: transparent;
+}
+.cinema-controls {
+	position: absolute;
+	z-index: 4;
+	left: max(1.5rem, env(safe-area-inset-left));
+	right: max(1.5rem, env(safe-area-inset-right));
+	gap: 0.7rem;
+}
+:where(.theatre[data-cue="Charging"]) .cinema-controls {
+	inset: 0;
+}
+.black-skip {
+	position: absolute;
+	inset: 0;
+	background: black;
+	width: 100%;
+	height: 100%;
+	border: 0;
+}
+.cinema-controls {
+	top: max(1.25rem, env(safe-area-inset-top));
+}
+.cinema-controls .sound,
+.cinema-controls .secondary {
+	background: var(--kawaii-bg);
+	border: 2px solid var(--ink);
+	border-radius: 2rem;
+	box-shadow: 1px 3px var(--ink);
+}
+.cinema-controls .sound {
+	margin-right: auto;
+}
+.cinema-controls .secondary {
+	padding: 0.52rem 0.96rem;
+	font-size: 0.88rem;
+}
+.beam-clip,
+.comic,
+.ready-pose,
+.count-stage,
+.beam-loop {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+.beam-clip,
+.beam-strip {
+	background: url("../beam-strip.webp") center / cover;
+	overflow: hidden;
+}
+.beam-clip,
+.ready-pose,
+.beam-loop {
+	opacity: 0;
+}
+.beam-loop {
+	object-fit: cover;
+}
+.comic {
+	overflow: hidden;
+}
+.count-stage {
+	display: grid;
+	place-items: center;
+}
+.count-stage .count {
+	font:
+		900 min(53dvh, 68vw) / 1 Inter,
+		sans-serif;
+	letter-spacing: 0;
+	color: var(--mint);
+	-webkit-text-stroke: 0;
+	filter: none;
+	animation: hit 0.14s ease-out both;
+}
+.theatre[data-cue="2"] .count {
+	color: #ff70a9;
+}
+.theatre[data-cue="3"] .count {
+	color: var(--lemon);
+}
+@keyframes hit {
+	from {
+		scale: 1.15;
+	}
+	to {
+		scale: 1;
+	}
+}
+.ready-pose {
+	background: center 49% / cover no-repeat;
+}
+.still {
+	background-image: url("../stare.webp");
+}
+.half {
+	background-image: url("../first-hand.webp");
+}
+.full {
+	background-image: url("../ready.webp");
+}
+.theatre[data-cue="Ready?"] .still,
+.theatre[data-cue="Miku"] .half,
+.theatre[data-cue="Miku Miku"] .full {
+	opacity: 1;
+}
+
+.theatre[data-cue="Ready?"] .count-stage {
+	top: auto;
+	bottom: 14%;
+	height: auto;
+}
+.theatre[data-cue="Ready?"] .count {
+	font:
+		600 clamp(1.7rem, 6.2vmin, 4rem) / 1 Inter,
+		sans-serif;
+	letter-spacing: 0.03em;
+	color: white;
+	text-shadow: 0 0 0.22em #567beb;
+	animation: none;
+}
+.theatre[data-cue="Miku"] .ready-pose {
+	scale: 1.11;
+	filter: brightness(1.45);
+}
+.theatre[data-cue="Miku Miku"] .ready-pose {
+	scale: 1.22;
+	filter: brightness(2);
+}
+.theatre[data-cue="Beam!"] .beam-clip {
+	opacity: 1;
+	animation: recoil 0.4s ease-out both;
+}
+
+@media (orientation: portrait) {
+	.theatre .ready-pose {
+		background-size: auto min(86dvh, 134vw);
+		mask-image: linear-gradient(transparent, black 25% 63%, transparent 80%);
+	}
+	.theatre .beam-clip {
+		height: min(78dvh, 119vw);
+		top: 50%;
+		translate: 0 -50%;
+	}
+}
+@media (max-width: 640px), (max-height: 490px) {
+	.cinema-controls {
+		top: max(0.72rem, env(safe-area-inset-top));
+		left: 0.75rem;
+		right: 0.75rem;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+	}
+	.cinema-controls .secondary {
+		padding: 0.4rem 0.6rem;
+		font-size: 0.76rem;
+		gap: 0.32rem;
+	}
+	.cinema-controls .sound input,
+	.cinema-controls .level-hint {
+		display: none;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.beam-loop {
+		display: none;
+	}
+}
+
+@keyframes recoil {
+	0% {
+		scale: 1.11;
+	}
+	18% {
+		scale: 1.07;
+		transform: translate(1.1%, -.9%);
+	}
+	36% {
+		scale: 1.05;
+		transform: translate(-.6%, .65%);
+	}
+	60% {
+		scale: 1.026;
+		transform: translate(.5%, -.25%);
+	}
+	100% {
+		scale: 1;
+		transform: none;
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	.theatre[data-cue="Charging"] {
+		animation: fade-to-black 650ms ease-in-out both;
+	}
+}
+@keyframes fade-to-black {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}

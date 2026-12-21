@@ -1,0 +1,242 @@
+@keyframes pop {
+	from {
+		opacity: 0;
+		transform: translateY(0.45rem) scale(0.99);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+@keyframes fade {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	.popup {
+		animation: pop 0.16s ease-out both;
+	}
+	.popup::backdrop {
+		animation: fade 0.16s ease-out both;
+	}
+	.popup[inert] {
+		animation: close-panel 0.13s ease-in both;
+	}
+	.popup[inert]::backdrop {
+		animation: fade-out 0.13s ease-in both;
+	}
+	.inspector {
+		animation: arrive 0.16s ease-out both;
+	}
+	.page-reader,
+	.link-view,
+	.source {
+		animation: fade 0.14s ease-out both;
+	}
+}
+@keyframes close-panel {
+	to {
+		opacity: 0;
+		transform: translateY(0.35rem) scale(0.99);
+	}
+}
+@keyframes fade-out {
+	to {
+		opacity: 0;
+	}
+}
+@keyframes arrive {
+	from {
+		opacity: 0.55;
+		transform: translateY(4px);
+	}
+}
+@layer base {
+	body {
+		background: var(--kawaii-bg);
+		color: var(--miku-text);
+		font-family: var(--font-sans);
+		margin: 0;
+		scrollbar-color: var(--soft) transparent;
+	}
+	input,
+	select {
+		min-width: 0;
+		accent-color: var(--miku-pink);
+	}
+	button:where(:disabled:not(.launch-actions button)) {
+		opacity: 0.52;
+	}
+	button {
+		cursor: pointer;
+		transition:
+			background 0.18s,
+			color 0.18s,
+			border-color 0.18s;
+	}
+	button:disabled {
+		cursor: not-allowed;
+	}
+	button:focus-visible,
+	a:focus-visible,
+	input:focus-visible,
+	select:focus-visible {
+		outline: 3px solid var(--miku-teal-deep);
+		outline-offset: 3px;
+	}
+	[hidden] {
+		display: none;
+	}
+	dialog:modal,
+	dialog::backdrop {
+		overscroll-behavior: contain;
+	}
+	body:has(dialog:modal) {
+		overflow: hidden;
+	}
+
+	svg {
+		flex-shrink: 0;
+	}
+}
+.app,
+.dashboard,
+.library,
+.logs,
+.inspector-panel,
+.inspector {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.app {
+	min-height: 100svh;
+}
+.topbar,
+.topbar nav,
+.brand,
+.credit,
+.readouts,
+.sound,
+.launch-actions,
+.target-field,
+.actions,
+.summary,
+.cinema-controls,
+.breakdown,
+.progress-row,
+.panel-title,
+.panel h2,
+.search-field,
+.filters,
+.inspector-tools,
+.view-switch,
+.meta,
+.hearts {
+	display: flex;
+	align-items: center;
+}
+.topbar,
+.summary,
+.panel-title,
+.inspector-tools,
+.filters {
+	justify-content: space-between;
+}
+.topbar,
+.credit,
+.summary {
+	padding: 0.8rem var(--gutter);
+	gap: 1rem;
+	background: var(--kawaii-bg);
+	z-index: 1;
+}
+.topbar {
+	border-bottom: var(--line);
+}
+.brand {
+	font-size: clamp(1rem, 1.7vw, 1.6rem);
+	font-weight: 900;
+	letter-spacing: -0.06em;
+	white-space: nowrap;
+}
+.brand img {
+	aspect-ratio: 1;
+	object-fit: contain;
+	width: clamp(2.5rem, 3.8vw, 3.9rem);
+	margin-right: 0.72rem;
+}
+.brand span {
+	margin-left: 0.23em;
+	isolation: isolate;
+	position: relative;
+}
+.brand span:before {
+	content: "";
+	position: absolute;
+	inset: 62% -0.08em 10%;
+	background: var(--mint);
+	rotate: -3deg;
+	border-radius: 0.14em;
+	z-index: -1;
+}
+.topbar nav,
+.cinema-controls,
+.actions {
+	gap: 0.65rem;
+}
+.icon-btn,
+.sound button,
+.saved,
+.secondary,
+.primary,
+.config-trigger,
+.return,
+.panel button,
+.logs button,
+.inspector-tools a {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.55rem;
+}
+.icon-btn,
+.saved,
+.sound,
+.sound button,
+.config-trigger,
+.panel-title button,
+.inspector-tools a {
+	min-height: 2.75rem;
+	min-width: 2.75rem;
+}
+.topbar button,
+.saved,
+.return {
+	font-weight: 720;
+	font-size: 0.95rem;
+}
+.saved {
+	padding-inline: 0.8rem;
+}
+.saved b,
+.panel-title b {
+	padding: 0.12rem 0.45rem;
+	border-radius: 0.42rem;
+	background: var(--mint);
+	color: var(--ink);
+}
+.saved strong,
+.danger {
+	color: var(--miku-pink-dark);
+}
+.topbar button:where(:hover),
+.config-trigger:where(:hover),
+.readouts:where(:hover),
+.return:where(:hover) {
+	color: var(--miku-pink);
+}

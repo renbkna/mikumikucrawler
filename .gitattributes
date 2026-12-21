@@ -1,2 +1,1 @@
-# Unified patch context prefixes indentation with one literal space by design.
-*.patch -whitespace
+* text=auto eol=lf

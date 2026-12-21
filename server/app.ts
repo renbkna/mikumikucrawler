@@ -2,7 +2,6 @@ import { lookup } from "node:dns/promises";
 import path from "node:path";
 import { cors } from "@elysia/cors";
 import { Elysia } from "elysia";
-import type { Static } from "typebox";
 import { API_PATHS } from "../shared/contracts/index.js";
 import { routeServicesPlugin } from "./api/context.js";
 import { crawlsApi } from "./api/crawls.js";
@@ -13,10 +12,9 @@ import { isCorsOriginAllowed } from "./config/cors.js";
 import { config } from "./config/env.js";
 import type { AppLogger } from "./config/logging.js";
 import { createClientKeyResolver, type RequestTransport } from "./config/rateLimit.js";
-import type { ApiErrorSchema } from "./contracts/errors.js";
 import { handleAppError } from "./errorHandling.js";
 import { DefaultResolver, PinnedHttpClient } from "./outbound/HttpClient.js";
-import { openapiModels, openapiPlugin } from "./plugins/openapi.js";
+import { openapiPlugin } from "./plugins/openapi.js";
 import { rateLimitPlugin } from "./plugins/rateLimit.js";
 import { spaStaticPlugin } from "./plugins/spaStatic.js";
 import { CrawlManager } from "./runtime/CrawlManager.js";
@@ -71,20 +69,14 @@ export function createDefaultAppDependencies(
 	}
 }
 
-type SpaRoutes = Awaited<ReturnType<typeof spaStaticPlugin>>;
-
 interface AppOptions {
-	spaRoutes?: SpaRoutes | Promise<SpaRoutes>;
 	/** Serves `/openapi` and `/openapi/json`; the API is documented for development only. */
 	exposeApiDocumentation?: boolean;
 }
 
 export function createApp(
 	deps: AppDependencies,
-	{
-		spaRoutes = spaStaticPlugin({ distPath }),
-		exposeApiDocumentation = config.isDevelopment,
-	}: AppOptions = {},
+	{ exposeApiDocumentation = config.isDevelopment }: AppOptions = {},
 ) {
 	const resolveClientKey = createClientKeyResolver(config.isRender, deps.transport);
 	const routeServices = routeServicesPlugin({
@@ -95,7 +87,8 @@ export function createApp(
 		keepOpen: deps.transport.keepOpen,
 	});
 
-	const app = new Elysia()
+	// Validate closed request schemas before unknown fields can be stripped.
+	const app = new Elysia({ normalize: false })
 		.decorate("logger", deps.logger)
 		// Registered before any route or plugin: Elysia applies a hook only to routes added after it.
 		.onError("global", ({ error, logger: requestLogger, status }) => {
@@ -104,7 +97,7 @@ export function createApp(
 				logger: requestLogger,
 			});
 
-			return status(response.status, response.body satisfies Static<typeof ApiErrorSchema>);
+			return status(response.status, response.body);
 		})
 		.use(
 			cors({
@@ -121,15 +114,15 @@ export function createApp(
 				isExempt: isRateLimitExempt,
 			}),
 		)
-		.model(openapiModels)
-		.use(openapiPlugin({ enabled: exposeApiDocumentation }));
-
-	return app
 		.use(crawlsApi(routeServices))
 		.use(sseApi(routeServices))
 		.use(searchApi(routeServices))
-		.use(healthApi(routeServices))
-		.use(spaRoutes);
+		.use(healthApi(routeServices));
+
+	if (exposeApiDocumentation) app.use(openapiPlugin(app));
+	// Vite serves the frontend during development. A clean checkout has no dist yet.
+	if (config.isProduction) app.use(spaStaticPlugin({ distPath }));
+	return app;
 }
 
 export type App = ReturnType<typeof createApp>;

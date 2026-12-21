@@ -5,6 +5,7 @@ import {
 	CRAWL_ROUTE_SEGMENTS,
 	type CrawlRecoverySnapshot,
 	type CrawlSummary,
+	DEFAULT_EXPORT_FORMAT,
 	isCrawlOptions,
 } from "../../shared/contracts/index.js";
 import {
@@ -12,24 +13,19 @@ import {
 	CrawlListResponseSchema,
 	CrawlPagesResponseSchema,
 	CrawlRecoverySnapshotSchema,
+	CrawlStatusSchema,
 	CreateCrawlBodySchema,
 	CreateCrawlResponseSchema,
 	ExportQuerySchema,
 	GetCrawlResponseSchema,
 	PageContentResponseSchema,
 	ResumableCrawlListResponseSchema,
+	STORED_PAGE_ID_CONSTRAINTS,
 	StopCrawlBodySchema,
-	StopCrawlResponseSchema,
 } from "../../shared/contracts/schemas.js";
 import { validatePublicHttpUrl } from "../../shared/url.js";
 import { config } from "../config/env.js";
-import {
-	CrawlListQuerySchema,
-	DEFAULT_CRAWL_LIST_LIMIT,
-	ResumableCrawlListQuerySchema,
-} from "../contracts/crawls.js";
-import { type ApiError, ApiErrorSchema } from "../contracts/errors.js";
-import { PositiveIntegerIdSchema } from "../contracts/http.js";
+import { type ApiError, ApiErrorSchema, optionalListLimitSchema } from "../contracts/http.js";
 import { createCrawlExportResponse } from "../domain/export/CrawlExportService.js";
 import {
 	CrawlIdentityConflictError,
@@ -41,11 +37,24 @@ import { DurableStorageCapacityError } from "../storage/DurableStorageBudget.js"
 import type { StorageRepos } from "../storage/db.js";
 import type { RouteServicesPlugin } from "./context.js";
 
+const DEFAULT_CRAWL_LIST_LIMIT = 25;
+
+const CrawlListQuerySchema = t.Object({
+	status: t.Optional(CrawlStatusSchema),
+	from: t.Optional(t.String({ format: "date-time" })),
+	to: t.Optional(t.String({ format: "date-time" })),
+	limit: optionalListLimitSchema(DEFAULT_CRAWL_LIST_LIMIT),
+});
+
+const ResumableCrawlListQuerySchema = t.Object({
+	limit: optionalListLimitSchema(DEFAULT_CRAWL_LIST_LIMIT),
+});
+
 const CRAWL_NOT_FOUND = { error: "Crawl not found" } as const;
 
 const CrawlPageContentParamsSchema = t.Object({
 	id: CrawlIdParamsSchema.properties.id,
-	pageId: PositiveIntegerIdSchema,
+	pageId: t.Numeric(STORED_PAGE_ID_CONSTRAINTS),
 });
 
 /** The HTTP contract for failures to admit a crawl runtime; other errors are not admission outcomes. */
@@ -70,10 +79,15 @@ function admissionFailure(error: unknown) {
 
 function createCrawlRecoverySnapshot(
 	crawl: CrawlSummary,
-	repos: Pick<StorageRepos, "pages">,
+	repos: Pick<StorageRepos, "pages" | "crawlItems">,
 ): CrawlRecoverySnapshot {
 	const pageSnapshot = repos.pages.listSnapshot(crawl.id);
-	return { crawl, pages: pageSnapshot.pages, pageCount: pageSnapshot.count };
+	return {
+		crawl,
+		results: repos.crawlItems.listResults(crawl.id),
+		pages: pageSnapshot.pages,
+		pageCount: pageSnapshot.count,
+	};
 }
 
 const crawlsTag = (summary: string) => ({ tags: ["Crawls"], summary });
@@ -95,11 +109,11 @@ export function crawlsApi(services: RouteServicesPlugin) {
 						detail: crawlsTag("Fetch stored page content owned by a crawl"),
 					},
 					({ crawl, params, repos, status }) => {
-						const content = repos.pages.getContentById(crawl.id, params.pageId);
-						if (content === undefined) {
+						const page = repos.pages.getContentById(crawl.id, params.pageId);
+						if (!page) {
 							return status(404, { error: "Page not found for crawl" });
 						}
-						return { status: "ok", content };
+						return { status: "ok", ...page };
 					},
 				)
 				.get(
@@ -138,7 +152,7 @@ export function crawlsApi(services: RouteServicesPlugin) {
 						detail: crawlsTag("Export crawl pages"),
 					},
 					({ crawl, query, repos }) => {
-						const format = query.format ?? "json";
+						const format = query.format ?? DEFAULT_EXPORT_FORMAT;
 						const pages = repos.pages.iterateForExport(crawl.id, {
 							includeContent: format === "json",
 						});
@@ -156,20 +170,20 @@ export function crawlsApi(services: RouteServicesPlugin) {
 					{
 						body: StopCrawlBodySchema,
 						response: {
-							200: StopCrawlResponseSchema,
+							200: CrawlRecoverySnapshotSchema,
 							404: ApiErrorSchema,
 							409: ApiErrorSchema,
 							422: ApiErrorSchema,
 						},
 						detail: crawlsTag("Request crawl pause or force stop"),
 					},
-					async ({ body, crawlManager, params, status }) => {
+					async ({ body, crawlManager, params, repos, status }) => {
 						const result = await crawlManager.stop(params.id, body?.mode);
 						if (result.type === "not-found") return status(404, CRAWL_NOT_FOUND);
 						if (result.type === "not-active") {
 							return status(409, { error: "Only active crawls can be stopped" });
 						}
-						return result.crawl;
+						return createCrawlRecoverySnapshot(result.crawl, repos);
 					},
 				)
 				.post(
@@ -251,7 +265,7 @@ export function crawlsApi(services: RouteServicesPlugin) {
 				};
 				if (!isCrawlOptions(normalizedOptions)) {
 					return status(422, {
-						error: "Crawl options contain an unsupported combination",
+						error: "Normalized crawl options are outside the supported bounds",
 						code: "INVALID_CRAWL_OPTIONS",
 					});
 				}

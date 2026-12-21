@@ -20,8 +20,4 @@ export class CountMap<K> {
 		else this.counts.set(key, current - 1);
 		return true;
 	}
-
-	clear(): void {
-		this.counts.clear();
-	}
 }

@@ -1,87 +1,80 @@
 import type { Database } from "bun:sqlite";
-import { type CrawlStatus, isActiveCrawlStatus } from "../../../shared/contracts/index.js";
+import {
+	type CrawlCounters,
+	type CrawlResult,
+	type CrawlStatus,
+	isActiveCrawlStatus,
+	isCrawlPageDetails,
+} from "../../../shared/contracts/index.js";
 import { kilobytesToBytes } from "../../../shared/text.js";
 import {
 	type CommittedTerminal,
 	type CompletedPageData,
 	deriveTerminalCounters,
+	type PageCompletion,
 	type TerminalCounterEffects,
-	type TerminalOutcome,
+	type TerminalRecord,
 } from "../../domain/crawl/completion.js";
+import { isCanonicalDomainBudgetKey } from "../../domain/crawl/UrlPolicy.js";
 import { type CrawlCounterColumns, countersFromColumns } from "./crawlRunRepo.js";
 
-interface CommitCompletedItemBase {
+type CommitCompletedItemInput = PageCompletion & {
 	crawlId: string;
 	url: string;
-	domainBudgetCharged: boolean;
-	chargedDomain?: string;
 	eventSequence: number;
-}
+};
 
-export type CommitCompletedItemInput = CommitCompletedItemBase &
-	(
-		| { outcome: "success"; page: CompletedPageData }
-		| { outcome: Exclude<TerminalOutcome, "success">; page?: never }
+type CommitCompletedItemResult = CommittedTerminal & { result: CrawlResult } & (
+		| { type: "page-persisted"; pageId: number }
+		| { type: "no-page" }
 	);
 
-export type CommitCompletedItemResult = CommittedTerminal &
-	({ type: "page-persisted"; pageId: number; pageCount: number } | { type: "no-page" });
-
-export interface TerminalUrlRecord {
-	url: string;
-	outcome: TerminalOutcome;
-	domainBudgetCharged: boolean;
-	chargedDomain: string | null;
-}
-
-interface TerminalUrlRow {
-	url: string;
-	outcome: TerminalOutcome;
-	domain_budget_charged: number;
-	charged_domain: string | null;
-}
-
-export function createCrawlItemPersistence(
-	db: Database,
-	pages: { countByCrawlId(crawlId: string): number },
-) {
+export function createCrawlItemPersistence(db: Database) {
 	const insertPage = db.prepare<
 		{ id: number },
-		[string, string, string, string, string, string, string | null, string, number, number, string]
+		CompletedPageData & { crawlId: string; url: string; domain: string }
 	>(`
 		INSERT INTO pages (
 			crawl_id, url, domain, content_type, title, description,
 			content, main_content, word_count, reading_time, language
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id
+		) VALUES (
+			$crawlId, $url, $domain, $contentType, $title, $description,
+			$content, $mainContent, $wordCount, $readingTime, $language
+		) RETURNING id
 	`);
 	const insertTerminal = db.prepare<
 		never,
-		[string, string, TerminalOutcome, number, string | null]
+		CrawlResult & { crawlId: string; chargedDomain: string | null }
 	>(`
 		INSERT INTO crawl_terminal_urls (
-			crawl_id, url, outcome, domain_budget_charged, charged_domain
-		) VALUES (?, ?, ?, ?, ?)
+			crawl_id, url, outcome, charged_domain, parent_url, depth, retries,
+			status_code, response_ms, links_found, reason, effective_url, redirect_url
+		) VALUES (
+			$crawlId, $url, $outcome, $chargedDomain, $parentUrl, $depth, $retries,
+			$statusCode, $responseMs, $linksFound, $reason, $effectiveUrl, $redirectUrl
+		)
 	`);
-	const takeQueueItem = db.prepare<{ domain: string }, [string, string]>(
-		"DELETE FROM crawl_queue_items WHERE crawl_id = ? AND url = ? RETURNING domain",
+	const takeQueueItem = db.prepare<
+		{ domain: string; parentUrl: string | null; depth: number; retries: number },
+		[string, string]
+	>(
+		"DELETE FROM crawl_queue_items WHERE crawl_id = ? AND url = ? RETURNING domain, parent_url AS parentUrl, depth, retries",
 	);
 	const updateProgress = db.prepare<
 		never,
-		[number, number, number, number, number, number, number, number, string]
+		CrawlCounters & { totalDataBytes: number; eventSequence: number; crawlId: string }
 	>(`
-		UPDATE crawl_runs
-		SET
+		UPDATE crawl_runs SET
 			updated_at = CURRENT_TIMESTAMP,
-			pages_scanned = ?,
-			success_count = ?,
-			failure_count = ?,
-			skipped_count = ?,
-			links_found = ?,
-			media_files = ?,
-			total_data_bytes = ?,
-			event_sequence = ?
-		WHERE id = ?
+			pages_scanned = $pagesScanned,
+			success_count = $successCount,
+			failure_count = $failureCount,
+			skipped_count = $skippedCount,
+			links_found = $linksFound,
+			media_files = $mediaFiles,
+			total_data_bytes = $totalDataBytes,
+			event_sequence = $eventSequence
+		WHERE id = $crawlId
 	`);
 	const getRunCounters = db.prepare<CrawlCounterColumns & { status: CrawlStatus }, [string]>(`
 		SELECT status, pages_scanned, success_count, failure_count, skipped_count,
@@ -90,13 +83,16 @@ export function createCrawlItemPersistence(
 		WHERE id = ?
 		LIMIT 1
 	`);
-	const listTerminal = db.prepare<TerminalUrlRow, [string]>(`
-		SELECT url, outcome, domain_budget_charged, charged_domain
-		FROM crawl_terminal_urls
-		WHERE crawl_id = ?
-		ORDER BY terminal_sequence ASC
+	const listTerminal = db.prepare<TerminalRecord, [string]>(`
+		SELECT url, outcome, charged_domain AS chargedDomain
+		FROM crawl_terminal_urls WHERE crawl_id = ? ORDER BY terminal_sequence
 	`);
-
+	const listResults = db.prepare<CrawlResult, [string]>(`
+		SELECT url, outcome, parent_url AS parentUrl, depth, retries,
+			effective_url AS effectiveUrl, redirect_url AS redirectUrl, status_code AS statusCode,
+			response_ms AS responseMs, links_found AS linksFound, reason
+		FROM crawl_terminal_urls WHERE crawl_id = ? ORDER BY terminal_sequence
+	`);
 	const commitCompletedTransaction = db.transaction(
 		(input: CommitCompletedItemInput): CommitCompletedItemResult => {
 			const run = getRunCounters.get(input.crawlId);
@@ -107,63 +103,56 @@ export function createCrawlItemPersistence(
 			if (!queueItem) {
 				throw new Error(`Cannot complete non-pending crawl URL: ${input.url}`);
 			}
-			const chargedDomain = input.domainBudgetCharged
-				? (input.chargedDomain ?? queueItem.domain)
-				: null;
-			insertTerminal.run(
-				input.crawlId,
-				input.url,
-				input.outcome,
-				input.domainBudgetCharged ? 1 : 0,
-				chargedDomain,
-			);
-			const page = input.page;
-			const pageId = page
-				? insertPage.get(
-						input.crawlId,
-						input.url,
-						queueItem.domain,
-						page.contentType,
-						page.title,
-						page.description,
-						page.content,
-						page.mainContent,
-						page.wordCount,
-						page.readingTime,
-						page.language,
-					)?.id
-				: undefined;
-			const effects: TerminalCounterEffects = page
-				? {
-						dataBytes: page.contentLength,
-						mediaFiles: page.mediaCount,
-						discoveredLinks: page.discoveredLinkCount,
-					}
-				: {};
-			const counters = deriveTerminalCounters(countersFromColumns(run), input.outcome, effects);
-			updateProgress.run(
-				counters.pagesScanned,
-				counters.successCount,
-				counters.failureCount,
-				counters.skippedCount,
-				counters.linksFound,
-				counters.mediaFiles,
-				kilobytesToBytes(counters.totalDataKb),
-				input.eventSequence,
-				input.crawlId,
-			);
-
-			if (!page) {
-				return { type: "no-page", counters, effects, chargedDomain };
+			const { url, outcome, chargedDomain } = input;
+			if (chargedDomain !== null && !isCanonicalDomainBudgetKey(chargedDomain)) {
+				throw new Error(`Invalid charged domain: ${chargedDomain}`);
 			}
+			const page = input.page;
+			if (
+				page &&
+				!isCrawlPageDetails({
+					wordCount: page.wordCount,
+					readingTime: page.readingTime,
+					language: page.language,
+				})
+			) {
+				throw new Error("Cannot persist invalid page details");
+			}
+			const linksFound = page ? page.discoveredLinkCount : (input.discoveredLinkCount ?? 0);
+			const result: CrawlResult = {
+				url,
+				outcome,
+				linksFound,
+				depth: queueItem.depth,
+				parentUrl: queueItem.parentUrl,
+				retries: queueItem.retries,
+				redirectUrl: input.redirectUrl,
+				statusCode: input.statusCode,
+				responseMs: input.responseMs,
+				reason: input.outcome === "success" ? null : input.reason,
+				effectiveUrl: page ? page.effectiveUrl : input.effectiveUrl,
+			};
+			insertTerminal.run({ ...result, crawlId: input.crawlId, chargedDomain });
+			const pageId = page
+				? insertPage.get({ ...page, crawlId: input.crawlId, url, domain: queueItem.domain })?.id
+				: undefined;
+			const effects: TerminalCounterEffects = {
+				discoveredLinks: linksFound,
+				...(page ? { dataBytes: page.contentLength, mediaFiles: page.mediaCount } : {}),
+			};
+			const counters = deriveTerminalCounters(countersFromColumns(run), input.outcome, effects);
+			updateProgress.run({
+				...counters,
+				totalDataBytes: kilobytesToBytes(counters.totalDataKb),
+				eventSequence: input.eventSequence,
+				crawlId: input.crawlId,
+			});
+			const committed = { result, url, outcome, counters, effects, chargedDomain };
+			if (!page) return { type: "no-page", ...committed };
 			if (pageId === undefined) {
 				throw new Error("Persisted page completion did not return its page id");
 			}
-			const pageCount = pages.countByCrawlId(input.crawlId);
-			if (pageCount < 1) {
-				throw new Error("Persisted page completion did not produce a positive page count");
-			}
-			return { type: "page-persisted", pageId, pageCount, counters, effects, chargedDomain };
+			return { type: "page-persisted", ...committed, pageId };
 		},
 	);
 
@@ -171,13 +160,11 @@ export function createCrawlItemPersistence(
 		commitCompletedItem(input: CommitCompletedItemInput): CommitCompletedItemResult {
 			return commitCompletedTransaction(input);
 		},
-		listTerminalUrls(crawlId: string): TerminalUrlRecord[] {
-			return listTerminal.all(crawlId).map((row) => ({
-				url: row.url,
-				outcome: row.outcome,
-				domainBudgetCharged: row.domain_budget_charged === 1,
-				chargedDomain: row.charged_domain,
-			}));
+		listResults(crawlId: string): CrawlResult[] {
+			return listResults.all(crawlId);
+		},
+		listTerminalUrls(crawlId: string): TerminalRecord[] {
+			return listTerminal.all(crawlId);
 		},
 	};
 }

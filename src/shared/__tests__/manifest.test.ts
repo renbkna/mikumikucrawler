@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { load } from "cheerio";
 
 interface WebManifest {
 	icons?: Array<{
@@ -37,6 +38,7 @@ describe("web manifest", () => {
 	test("installable icon metadata matches checked-in PNG assets", async () => {
 		const manifest = await readManifest();
 
+		expect(manifest.icons).toHaveLength(2);
 		for (const expected of [
 			{
 				src: "/icons/miku-192.png",
@@ -46,12 +48,7 @@ describe("web manifest", () => {
 			{
 				src: "/icons/miku-512.png",
 				sizes: "512x512",
-				purpose: "any",
-			},
-			{
-				src: "/icons/miku-maskable-512.png",
-				sizes: "512x512",
-				purpose: "maskable",
+				purpose: "any maskable",
 			},
 		]) {
 			const icon = manifest.icons?.find((entry) => entry.src === expected.src);
@@ -78,4 +75,20 @@ describe("web manifest", () => {
 		expect(screenshot?.type).toBe("image/png");
 		expect(screenshot?.sizes).toBe(readPngSize(await readPublicAsset("/mikumikucrawler.png")));
 	});
+});
+
+test("link previews expose the public title, description and full-size PNG without JavaScript", async () => {
+	const $ = load(await readFile(new URL("../../../index.html", import.meta.url), "utf8"));
+	const og = (name: string) => $(`meta[property="og:${name}"]`).attr("content");
+	expect(og("url")).toBe("https://mikumikucrawler.vercel.app/");
+	expect(og("type")).toBe("website");
+	expect(og("title")).toBe($("title").text());
+	expect(og("description")).toBe($('meta[name="description"]').attr("content"));
+	expect($('meta[name="twitter:card"]').attr("content")).toBe("summary_large_image");
+	expect(og("image:alt")).toContain("Miku");
+	expect(og("image:type")).toBe("image/png");
+	const image = new URL(og("image") ?? "");
+	expect(image.origin).toBe(new URL(og("url") ?? "").origin);
+	expect(readPngSize(await readPublicAsset(image.pathname))).toBe("1200x630");
+	expect(`${og("image:width")}x${og("image:height")}`).toBe("1200x630");
 });

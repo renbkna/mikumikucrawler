@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { Value } from "typebox/value";
-import { type CrawlOptions, isActiveCrawlStatus } from "../../../shared/contracts/index.js";
+import { isActiveCrawlStatus } from "../../../shared/contracts/index.js";
 import { persistPageFixture } from "../../__tests__/pageFixture.js";
 import {
+	createCrawlOptionsFixture,
 	htmlDocumentResponse,
 	htmlResponse,
 	silentLogger,
@@ -13,7 +14,7 @@ import { createInMemoryStorage, getTestDatabase } from "../../__tests__/storageF
 import { createApp } from "../../app.js";
 import type { RequestTransport } from "../../config/rateLimit.js";
 import { CRAWL_QUEUE_CONSTANTS } from "../../constants.js";
-import { ApiErrorSchema } from "../../contracts/errors.js";
+import { ApiErrorSchema } from "../../contracts/http.js";
 import type { HttpClient } from "../../outbound/HttpClient.js";
 import { CrawlManager } from "../../runtime/CrawlManager.js";
 import { EventStream } from "../../runtime/EventStream.js";
@@ -44,6 +45,7 @@ function buildApp(
 	httpClient: HttpClient = successfulHtmlHttpClient,
 	storage = createInMemoryStorage(),
 	appOptions: Parameters<typeof createApp>[1] = {},
+	transport: RequestTransport = DETACHED_TRANSPORT,
 ) {
 	const eventStream = new EventStream();
 	const logger = silentLogger;
@@ -61,7 +63,7 @@ function buildApp(
 			storage,
 			eventStream,
 			crawlManager,
-			transport: DETACHED_TRANSPORT,
+			transport,
 		},
 		appOptions,
 	);
@@ -69,34 +71,79 @@ function buildApp(
 	return { app, crawlManager, storage };
 }
 
-const crawlBody: CrawlOptions = {
+const crawlBody = createCrawlOptionsFixture({
 	target: "https://example.com",
-	crawlMethod: "links",
 	crawlDepth: 2,
-	crawlDelay: 200,
 	maxPages: 2,
-	maxPagesPerDomain: 0,
-	maxConcurrentRequests: 1,
-	retryLimit: 0,
-	dynamic: false,
-	respectRobots: false,
-	contentOnly: false,
-	saveMedia: false,
-};
+});
 
 function createCrawlRequestBody(options: unknown = crawlBody, id = crypto.randomUUID()) {
 	return { id, options };
 }
 
+function postCrawl(body: unknown) {
+	return new Request("http://localhost/api/crawls", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+	});
+}
+async function completedCrawl() {
+	const { app, storage } = buildApp({
+		fetch: async () => htmlResponse("done"),
+	});
+
+	const createResponse = await app.handle(postCrawl(createCrawlRequestBody()));
+	expect(createResponse.status).toBe(200);
+	const created = await createResponse.json();
+
+	await waitFor(
+		() => storage.repos.crawlRuns.getById(created.id),
+		(run) => run?.status === "completed",
+	);
+
+	return { app, created };
+}
+
 describe("api contract", () => {
+	test("the API initializes without a production frontend in the test environment", async () => {
+		const { app } = buildApp();
+		await app.modules;
+		const health = await app.handle(new Request("http://localhost/health"));
+		expect(health.status).toBe(200);
+		expect(await health.json()).toEqual({
+			status: "ok",
+			activeCrawls: 0,
+			uptime: expect.any(Number),
+		});
+		expect(
+			(await app.handle(new Request("http://localhost/", { headers: { accept: "text/html" } })))
+				.status,
+		).toBe(404);
+	});
+	test("rejects obsolete or unknown crawl options before creating work", async () => {
+		const { app, storage } = buildApp();
+		const { countMedia, followExternalLinks, ...rest } = crawlBody;
+		const legacy = { crawlMethod: "links", saveMedia: true };
+		for (const options of [
+			{ ...rest, ...legacy },
+			{ ...crawlBody, ...legacy },
+			{ ...crawlBody, unknown: true },
+		]) {
+			const response = await app.handle(postCrawl(createCrawlRequestBody(options)));
+			await expectValidationError(response);
+		}
+		expect(storage.repos.crawlRuns.list({ limit: 5 })).toEqual([]);
+	});
 	test("allowed cross-origin responses do not grant browser credentials", async () => {
 		const { app } = buildApp();
 		const response = await app.handle(
-			new Request("http://localhost/api/health", {
+			new Request("http://localhost/health", {
 				headers: { origin: "http://localhost:5173" },
 			}),
 		);
 
+		expect(response.status).toBe(200);
 		expect(response.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
 		expect(response.headers.get("access-control-allow-credentials")).toBeNull();
 	});
@@ -128,20 +175,16 @@ describe("api contract", () => {
 		);
 	});
 
-	test("rejects crawl methods and status filters outside the declared contract", async () => {
+	test("rejects external-link settings and status filters outside the declared contract", async () => {
 		const { app } = buildApp();
 
 		const invalidCreateResponse = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(
-					createCrawlRequestBody({
-						...crawlBody,
-						crawlMethod: "archive",
-					}),
-				),
-			}),
+			postCrawl(
+				createCrawlRequestBody({
+					...crawlBody,
+					followExternalLinks: "archive",
+				}),
+			),
 		);
 		await expectValidationError(invalidCreateResponse);
 
@@ -151,19 +194,38 @@ describe("api contract", () => {
 		await expectValidationError(invalidListResponse);
 	});
 
-	test("rejects fractional numeric query and path parameters at the API boundary", async () => {
+	test("search treats embedded NUL as a token separator without truncating later terms", async () => {
+		const { app, storage } = buildApp();
+		const run = storage.repos.crawlRuns.createRun("nul-search", crawlBody);
+		persistPageFixture(storage, { crawlId: run.id, url: run.target, mainContent: "hello world" });
+		for (const [term, count] of [
+			["world", 1],
+			["absent", 0],
+		] as const) {
+			const response = await app.handle(
+				new Request(`http://localhost/api/search?crawlId=${run.id}&q=hello%00${term}`),
+			);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({ count });
+		}
+	});
+	test("list and search endpoints accept exactly the supported integer limits", async () => {
+		const { app, storage } = buildApp();
+		storage.repos.crawlRuns.createRun("limits", crawlBody);
+		for (const path of [
+			"/api/crawls?",
+			"/api/crawls/resumable?",
+			"/api/search?crawlId=limits&q=contract&",
+		]) {
+			const request = (limit: number) =>
+				app.handle(new Request(`http://localhost${path}limit=${limit}`));
+			for (const limit of [0, 1.5, 101]) await expectValidationError(await request(limit));
+			for (const limit of [1, 100]) expect((await request(limit)).status).toBe(200);
+		}
+	});
+
+	test("rejects fractional page IDs at the API boundary", async () => {
 		const { app } = buildApp();
-
-		const crawlListResponse = await app.handle(
-			new Request("http://localhost/api/crawls?limit=1.5"),
-		);
-		await expectValidationError(crawlListResponse);
-
-		const searchResponse = await app.handle(
-			new Request("http://localhost/api/search?q=contract&limit=1.5"),
-		);
-		await expectValidationError(searchResponse);
-
 		const pageContentResponse = await app.handle(
 			new Request("http://localhost/api/crawls/example/pages/1.5/content"),
 		);
@@ -212,13 +274,7 @@ describe("api contract", () => {
 
 		let response = new Response();
 		for (let index = 0; index < 101; index += 1) {
-			response = await app.handle(
-				new Request("http://localhost/api/crawls", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ invalid: index }),
-				}),
-			);
+			response = await app.handle(postCrawl({ invalid: index }));
 		}
 
 		expect(response.status).toBe(429);
@@ -228,21 +284,17 @@ describe("api contract", () => {
 		const { app } = buildApp();
 
 		const response = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(
-					createCrawlRequestBody({
-						...crawlBody,
-						crawlDepth: 1.5,
-						crawlDelay: 200.2,
-						maxPages: 1.1,
-						maxPagesPerDomain: 0.5,
-						maxConcurrentRequests: 1.5,
-						retryLimit: 0.5,
-					}),
-				),
-			}),
+			postCrawl(
+				createCrawlRequestBody({
+					...crawlBody,
+					crawlDepth: 1.5,
+					crawlDelay: 200.2,
+					maxPages: 1.1,
+					maxPagesPerDomain: 0.5,
+					maxConcurrentRequests: 1.5,
+					retryLimit: 0.5,
+				}),
+			),
 		);
 
 		expect(response.status).toBe(422);
@@ -252,16 +304,12 @@ describe("api contract", () => {
 		const { app, storage } = buildApp();
 
 		const response = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(
-					createCrawlRequestBody({
-						...crawlBody,
-						target: "mailto:test@example.com",
-					}),
-				),
-			}),
+			postCrawl(
+				createCrawlRequestBody({
+					...crawlBody,
+					target: "mailto:test@example.com",
+				}),
+			),
 		);
 
 		expect(response.status).toBe(422);
@@ -276,16 +324,12 @@ describe("api contract", () => {
 		const { app } = buildApp();
 
 		const response = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(
-					createCrawlRequestBody({
-						...crawlBody,
-						target: "example.com/path?b=2&a=1#fragment",
-					}),
-				),
-			}),
+			postCrawl(
+				createCrawlRequestBody({
+					...crawlBody,
+					target: "example.com/path?b=2&a=1#fragment",
+				}),
+			),
 		);
 
 		expect(response.status).toBe(200);
@@ -305,13 +349,7 @@ describe("api contract", () => {
 			eventSequence: 0,
 		});
 		const shutdown = crawlManager.shutdownAll();
-		const createResponse = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody()),
-			}),
-		);
+		const createResponse = await app.handle(postCrawl(createCrawlRequestBody()));
 		const resumeResponse = await app.handle(
 			new Request(`http://localhost/api/crawls/${paused.id}/resume`, {
 				method: "POST",
@@ -342,13 +380,7 @@ describe("api contract", () => {
 			storage,
 		);
 		const crawlId = crypto.randomUUID();
-		const response = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody(crawlBody, crawlId)),
-			}),
-		);
+		const response = await app.handle(postCrawl(createCrawlRequestBody(crawlBody, crawlId)));
 
 		expect(response.status).toBe(507);
 		expect(await response.json()).toEqual(
@@ -368,31 +400,23 @@ describe("api contract", () => {
 		});
 		for (let index = 0; index < CRAWL_QUEUE_CONSTANTS.MAX_ACTIVE_RUNTIMES; index += 1) {
 			const response = await app.handle(
-				new Request("http://localhost/api/crawls", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify(
-						createCrawlRequestBody({
-							...crawlBody,
-							target: `https://capacity-${index}.example`,
-						}),
-					),
-				}),
+				postCrawl(
+					createCrawlRequestBody({
+						...crawlBody,
+						target: `https://capacity-${index}.example`,
+					}),
+				),
 			);
 			expect(response.status).toBe(200);
 		}
 		const rejectedId = crypto.randomUUID();
 		const rejected = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(
-					createCrawlRequestBody(
-						{ ...crawlBody, target: "https://capacity-rejected.example" },
-						rejectedId,
-					),
+			postCrawl(
+				createCrawlRequestBody(
+					{ ...crawlBody, target: "https://capacity-rejected.example" },
+					rejectedId,
 				),
-			}),
+			),
 		);
 
 		expect(rejected.status).toBe(503);
@@ -413,13 +437,7 @@ describe("api contract", () => {
 				}),
 		});
 
-		const response = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody()),
-			}),
-		);
+		const response = await app.handle(postCrawl(createCrawlRequestBody()));
 
 		expect(response.status).toBe(200);
 		const created = await response.json();
@@ -432,6 +450,8 @@ describe("api contract", () => {
 			() => typeof releaseFetch,
 			(value) => value === "function",
 		);
+		const health = await app.handle(new Request("http://localhost/health"));
+		expect(await health.json()).toMatchObject({ activeCrawls: 1 });
 		releaseFetch();
 		await waitFor(
 			() => storage.repos.crawlRuns.getById(created.id),
@@ -446,13 +466,7 @@ describe("api contract", () => {
 			fetch: async () => htmlDocumentResponse(html),
 		});
 
-		const createResponse = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody()),
-			}),
-		);
+		const createResponse = await app.handle(postCrawl(createCrawlRequestBody()));
 		expect(createResponse.status).toBe(200);
 		const created = await createResponse.json();
 
@@ -470,7 +484,8 @@ describe("api contract", () => {
 		const listed = await listResponse.json();
 		expect(listed.crawls).toHaveLength(1);
 
-		const pages = Array.from(storage.repos.pages.iterateForExport(created.id));
+		const [page] = storage.repos.pages.iterateForExport(created.id);
+		if (!page) throw new Error("Expected a persisted page");
 		const pageSnapshotResponse = await app.handle(
 			new Request(`http://localhost/api/crawls/${created.id}/pages`),
 		);
@@ -479,8 +494,8 @@ describe("api contract", () => {
 			count: 1,
 			pages: [
 				expect.objectContaining({
-					id: pages[0].id,
-					url: pages[0].url,
+					id: page.id,
+					url: page.url,
 				}),
 			],
 		});
@@ -494,19 +509,33 @@ describe("api contract", () => {
 				status: "completed",
 			}),
 			pageCount: 1,
+			results: [
+				expect.objectContaining({
+					url: page.url,
+					outcome: "success",
+					statusCode: 200,
+					redirectUrl: null,
+					responseMs: expect.any(Number),
+					depth: 0,
+					parentUrl: null,
+					effectiveUrl: page.url,
+					reason: null,
+				}),
+			],
 			pages: [
 				expect.objectContaining({
-					id: pages[0].id,
-					url: pages[0].url,
+					id: page.id,
+					url: page.url,
 				}),
 			],
 		});
 		const pageContentResponse = await app.handle(
-			new Request(`http://localhost/api/crawls/${created.id}/pages/${pages[0].id}/content`),
+			new Request(`http://localhost/api/crawls/${created.id}/pages/${page.id}/content`),
 		);
 		expect(pageContentResponse.status).toBe(200);
 		const pageContent = await pageContentResponse.json();
 		expect(pageContent.content).toContain("Hello api contract");
+		expect(pageContent.effectiveUrl).toBe(page.url);
 
 		const searchResponse = await app.handle(
 			new Request(`http://localhost/api/search?crawlId=${created.id}&q=contract`),
@@ -523,6 +552,7 @@ describe("api contract", () => {
 		const emptyId = persistPageFixture(storage, {
 			...basePage,
 			url: "https://example.com/empty",
+			effectiveUrl: "https://final.example/docs/",
 			content: "",
 		});
 		const nullId = persistPageFixture(storage, {
@@ -538,8 +568,16 @@ describe("api contract", () => {
 			new Request(`http://localhost/api/crawls/${crawl.id}/pages/${nullId}/content`),
 		);
 
-		expect(await emptyResponse.json()).toMatchObject({ content: "" });
-		expect(await nullResponse.json()).toMatchObject({ content: null });
+		expect(await emptyResponse.json()).toEqual({
+			status: "ok",
+			content: "",
+			effectiveUrl: "https://final.example/docs/",
+		});
+		expect(await nullResponse.json()).toEqual({
+			status: "ok",
+			content: null,
+			effectiveUrl: "https://example.com/metadata-only",
+		});
 	});
 
 	test("page content cannot be read through another crawl identity", async () => {
@@ -591,7 +629,7 @@ describe("api contract", () => {
 		expect(searchResponse.status).toBe(200);
 		const search = await searchResponse.json();
 		expect(search.results).toHaveLength(2);
-		expect(search.count).toBe(3);
+		expect(search).toMatchObject({ count: 3, crawlId: crawl.id, query: "needle" });
 	});
 
 	test("API documentation is not served outside development", async () => {
@@ -602,13 +640,61 @@ describe("api contract", () => {
 		}
 	});
 
+	test("export defaults to JSON, accepts CSV and rejects unsupported formats", async () => {
+		const { app, storage } = buildApp();
+		storage.repos.crawlRuns.createRun("formats", crawlBody);
+		const download = (query: string) =>
+			app.handle(new Request(`http://localhost/api/crawls/formats/export${query}`));
+		for (const query of ["", "?format=json"]) {
+			const response = await download(query);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual([]);
+		}
+		const csv = await download("?format=csv");
+		expect(csv.headers.get("content-type")).toContain("text/csv");
+		expect(await csv.text()).toStartWith('"id","url"');
+		await expectValidationError(await download("?format=xml"));
+	});
+
+	test("development documentation links to the API specification", async () => {
+		const { app } = buildApp(undefined, undefined, { exposeApiDocumentation: true });
+		const response = await app.handle(new Request("http://localhost/openapi"));
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toContain("text/html");
+		const html = await response.text();
+		expect(html).toContain("/openapi/json");
+		expect(html).toContain("@scalar/api-reference@");
+	});
+
 	test("openapi documents streaming and export media types truthfully", async () => {
 		const { app, storage } = buildApp(undefined, undefined, { exposeApiDocumentation: true });
 
 		const response = await app.handle(new Request("http://localhost/openapi/json"));
 
 		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toContain("application/json");
 		const spec = await response.json();
+		expect(spec.info.title).toBeTruthy();
+		expect(spec.info.version).toBeTruthy();
+		expect(spec.info.description).toBeTruthy();
+		for (const path of Object.keys(spec.paths)) {
+			const group =
+				path === "/health" ? "Health" : path.startsWith("/api/search") ? "Search" : "Crawls";
+			for (const method of ["get", "post", "delete"]) {
+				const operation = spec.paths[path][method];
+				if (!operation) continue;
+				const label = `${method} ${path}`;
+				expect(operation.summary, label).toBeTruthy();
+				expect(operation.tags, label).toEqual([group]);
+				expect(operation.responses[200]?.content, label).toBeDefined();
+			}
+		}
+		expect(spec.tags.map(({ name }: { name: string }) => name).sort()).toEqual([
+			"Crawls",
+			"Health",
+			"Search",
+		]);
+		for (const tag of spec.tags) expect(tag.description).toBeTruthy();
 		const eventContent = spec.paths["/api/crawls/{id}/events"].get.responses["200"].content;
 		const exportContent = spec.paths["/api/crawls/{id}/export"].get.responses["200"].content;
 		const findParameter = (path: string, name: string) =>
@@ -624,8 +710,23 @@ describe("api contract", () => {
 		expect(findParameter("/api/search", "limit")?.schema.default).toBe(20);
 		expect(spec.tags.map(({ name }: { name: string }) => name)).not.toContain("Pages");
 		expect(spec.paths["/api/crawls/{id}/pages/{pageId}/content"].get.tags).toEqual(["Crawls"]);
-		expect(spec.paths["/api/crawls/{id}/events"].get.responses).toHaveProperty("204");
-		expect(eventContent).toHaveProperty("text/event-stream");
+		const events = spec.paths["/api/crawls/{id}/events"].get.responses;
+		expect(events).toHaveProperty("204");
+		expect(events["204"]).not.toHaveProperty("content");
+		expect(events["429"].content).toHaveProperty("application/json");
+		for (const path of ["/api/crawls/{id}/events", "/api/crawls/{id}/export"]) {
+			expect(findParameter(path, "id")).toMatchObject({ in: "path", required: true });
+			for (const status of [404, 422]) {
+				expect(spec.paths[path].get.responses[status].content).toHaveProperty("application/json");
+			}
+		}
+		expect(findParameter("/api/crawls/{id}/export", "format")).toMatchObject({
+			in: "query",
+			required: false,
+			schema: { type: "string", default: "json", enum: ["json", "csv"] },
+		});
+		expect(eventContent["text/event-stream"].schema).toEqual({ type: "string" });
+		expect(exportContent["text/csv"].schema).toEqual({ type: "string" });
 		expect(eventContent).not.toHaveProperty("text/plain");
 
 		const referencedSchemas = new Set<string>();
@@ -701,14 +802,7 @@ describe("api contract", () => {
 		});
 		const crawlId = crypto.randomUUID();
 		const requestBody = createCrawlRequestBody(crawlBody, crawlId);
-		const createRequest = () =>
-			app.handle(
-				new Request("http://localhost/api/crawls", {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify(requestBody),
-				}),
-			);
+		const createRequest = () => app.handle(postCrawl(requestBody));
 
 		const first = await createRequest();
 		const retry = await createRequest();
@@ -719,13 +813,9 @@ describe("api contract", () => {
 		expect(storage.repos.crawlRuns.list({ limit: 25 })).toHaveLength(1);
 
 		const conflict = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(
-					createCrawlRequestBody({ ...crawlBody, maxPages: crawlBody.maxPages + 1 }, crawlId),
-				),
-			}),
+			postCrawl(
+				createCrawlRequestBody({ ...crawlBody, maxPages: crawlBody.maxPages + 1 }, crawlId),
+			),
 		);
 		expect(conflict.status).toBe(409);
 	});
@@ -738,7 +828,7 @@ describe("api contract", () => {
 			["phrase", "alpha beta"],
 			["separated", "alpha gamma beta"],
 			["partial", "alpha only"],
-		]) {
+		] as const) {
 			persistPageFixture(storage, {
 				crawlId: crawl.id,
 				url: `https://example.com/${slug}`,
@@ -820,24 +910,7 @@ describe("api contract", () => {
 	});
 
 	test("resume rejects terminal crawls", async () => {
-		const { app, storage } = buildApp({
-			fetch: async () => htmlResponse("done"),
-		});
-
-		const createResponse = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody()),
-			}),
-		);
-		const created = await createResponse.json();
-
-		await waitFor(
-			() => storage.repos.crawlRuns.getById(created.id),
-			(run) => run?.status === "completed",
-		);
-
+		const { app, created } = await completedCrawl();
 		const resumeResponse = await app.handle(
 			new Request(`http://localhost/api/crawls/${created.id}/resume`, {
 				method: "POST",
@@ -848,24 +921,7 @@ describe("api contract", () => {
 	});
 
 	test("stop returns the current snapshot for terminal crawls", async () => {
-		const { app, storage } = buildApp({
-			fetch: async () => htmlResponse("done"),
-		});
-
-		const createResponse = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody()),
-			}),
-		);
-		const created = await createResponse.json();
-
-		await waitFor(
-			() => storage.repos.crawlRuns.getById(created.id),
-			(run) => run?.status === "completed",
-		);
-
+		const { app, created } = await completedCrawl();
 		const stopResponse = await app.handle(
 			new Request(`http://localhost/api/crawls/${created.id}/stop`, {
 				method: "POST",
@@ -876,8 +932,10 @@ describe("api contract", () => {
 
 		expect(stopResponse.status).toBe(200);
 		expect(await stopResponse.json()).toMatchObject({
-			id: created.id,
-			status: "completed",
+			crawl: { id: created.id, status: "completed" },
+			pageCount: 1,
+			pages: [expect.objectContaining({ url: created.target })],
+			results: [expect.objectContaining({ url: created.target, outcome: "success" })],
 		});
 	});
 
@@ -889,13 +947,7 @@ describe("api contract", () => {
 				}),
 		});
 		const crawlId = crypto.randomUUID();
-		const createResponse = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody(crawlBody, crawlId)),
-			}),
-		);
+		const createResponse = await app.handle(postCrawl(createCrawlRequestBody(crawlBody, crawlId)));
 		expect(createResponse.status).toBe(200);
 
 		const response = await app.handle(
@@ -991,6 +1043,14 @@ describe("api contract", () => {
 			eventSequence: 0,
 		});
 
+		for (const path of ["crawls", "crawls/resumable"]) {
+			const limited = await app.handle(new Request(`http://localhost/api/${path}?limit=1`));
+			expect((await limited.json()).crawls).toHaveLength(1);
+		}
+		for (const bound of ["from", "to"])
+			await expectValidationError(
+				await app.handle(new Request(`http://localhost/api/crawls?${bound}=yesterday`)),
+			);
 		const response = await app.handle(new Request("http://localhost/api/crawls/resumable"));
 
 		expect(response.status).toBe(200);
@@ -1002,26 +1062,29 @@ describe("api contract", () => {
 	});
 
 	test("sse delivers ordered events and disconnect does not stop the crawl", async () => {
+		const opened: string[] = [];
 		let releaseFetch!: () => void;
-		const { app, storage } = buildApp({
-			fetch: () =>
-				new Promise<Response>((resolve) => {
-					releaseFetch = () => resolve(htmlResponse("stream"));
-				}),
-		});
+		const { app, storage } = buildApp(
+			{
+				fetch: () =>
+					new Promise<Response>((resolve) => {
+						releaseFetch = () => resolve(htmlResponse("stream"));
+					}),
+			},
+			undefined,
+			{},
+			{ ...DETACHED_TRANSPORT, keepOpen: (request) => opened.push(request.url) },
+		);
 
 		const createResponse = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody({ ...crawlBody, maxPages: 1 })),
-			}),
+			postCrawl(createCrawlRequestBody({ ...crawlBody, maxPages: 1 })),
 		);
 		const created = await createResponse.json();
 
 		const sseResponse = await app.handle(
 			new Request(`http://localhost/api/crawls/${created.id}/events`),
 		);
+		expect(opened).toEqual([`http://localhost/api/crawls/${created.id}/events`]);
 		const reader = sseResponse.body?.getReader();
 		expect(reader).toBeTruthy();
 		expect(sseResponse.headers.get("cache-control")).toBe("no-cache, no-transform");
@@ -1058,11 +1121,7 @@ describe("api contract", () => {
 				}),
 		});
 		const createdResponse = await app.handle(
-			new Request("http://localhost/api/crawls", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(createCrawlRequestBody({ ...crawlBody, maxPages: 1 })),
-			}),
+			postCrawl(createCrawlRequestBody({ ...crawlBody, maxPages: 1 })),
 		);
 		const created = await createdResponse.json();
 		const url = `http://localhost/api/crawls/${created.id}/events`;
@@ -1087,3 +1146,94 @@ describe("api contract", () => {
 		);
 	});
 });
+
+test("missing crawl endpoints return consistent errors and stop rejects paused work", async () => {
+	const { app, storage } = buildApp();
+	try {
+		for (const [suffix, method] of [
+			["", "GET"],
+			["/events", "GET"],
+			["/snapshot", "GET"],
+			["/pages", "GET"],
+			["/stop", "POST"],
+			["/resume", "POST"],
+		] as const) {
+			const response = await app.handle(
+				new Request(`http://localhost/api/crawls/missing${suffix}`, { method }),
+			);
+			expect(response.status, suffix).toBe(404);
+			expect(await response.json()).toEqual({ error: "Crawl not found" });
+		}
+		storage.repos.crawlRuns.createRun("held", crawlBody);
+		storage.repos.crawlRuns.transition("held", "paused");
+		const stopped = await app.handle(
+			new Request("http://localhost/api/crawls/held/stop", { method: "POST" }),
+		);
+		expect(stopped.status).toBe(409);
+		expect(await stopped.json()).toEqual({ error: "Only active crawls can be stopped" });
+	} finally {
+		storage.close();
+	}
+});
+
+test("list bounds compare UTC instants even when offsets cross a four-digit year", async () => {
+	const { app, storage } = buildApp();
+	try {
+		storage.repos.crawlRuns.createRun("dates", crawlBody);
+		for (const [key, bound, count] of [
+			["to", "9999-12-31T23:59:59-01:00", 1],
+			["from", "9999-12-31T23:59:59.1Z", 0],
+			["from", "0000-01-01T00:00:00+01:00", 1],
+			["to", "0000-01-01T00:00:00+01:00", 0],
+		] as const) {
+			const query = new URLSearchParams({ [key]: bound });
+			const response = await app.handle(new Request(`http://localhost/api/crawls?${query}`));
+			expect(response.status, bound).toBe(200);
+			expect((await response.json()).crawls, bound).toHaveLength(count);
+		}
+	} finally {
+		storage.close();
+	}
+});
+
+test("search rejects absent identities, blank values and overlong queries", async () => {
+	const { app, storage } = buildApp();
+	try {
+		for (const query of ["crawlId=&q=term", "crawlId=run&q=", `crawlId=run&q=${"a".repeat(257)}`]) {
+			await expectValidationError(
+				await app.handle(new Request(`http://localhost/api/search?${query}`)),
+			);
+		}
+	} finally {
+		storage.close();
+	}
+});
+
+test.each(["create", "resume"] as const)(
+	"unexpected %s persistence failures stay internal",
+	async (command) => {
+		const { app, storage } = buildApp();
+		try {
+			const id = crypto.randomUUID();
+			if (command === "resume") {
+				storage.repos.crawlRuns.createRun(id, crawlBody);
+				storage.repos.crawlRuns.transition(id, "paused");
+			}
+			storage.budget.reserve = () => {
+				throw new Error("reservation writer failed");
+			};
+			const request =
+				command === "create"
+					? postCrawl(createCrawlRequestBody(crawlBody, id))
+					: new Request(`http://localhost/api/crawls/${id}/resume`, { method: "POST" });
+			const response = await app.handle(request);
+			expect(response.status).toBe(500);
+			expect(await response.json()).toEqual({ error: "Internal Server Error" });
+			expect(storage.repos.crawlRuns.getById(id)?.status).toBe(
+				command === "resume" ? "paused" : undefined,
+			);
+		} finally {
+			storage.close();
+		}
+	},
+);

@@ -1,9 +1,5 @@
 import { developmentBackendUrl, resolveBackendPort } from "../../shared/deploymentDefaults.js";
 
-export interface BackendUrlEnv {
-	VITE_BACKEND_URL?: string;
-}
-
 export type BackendTransportPolicy =
 	| { type: "same-origin"; connectSource: ""; proxyTarget?: undefined }
 	| { type: "same-origin-proxy"; connectSource: ""; proxyTarget: string }
@@ -40,11 +36,11 @@ function resolveConfiguredBackendEndpoint(configuredBackendUrl: string): Configu
 }
 
 export function resolveBackendUrl(
-	env: BackendUrlEnv,
+	configuredBackendUrl: string | undefined,
 	origin = globalThis.window?.location.origin,
 ): string {
-	if (env.VITE_BACKEND_URL) {
-		return resolveConfiguredBackendEndpoint(env.VITE_BACKEND_URL).baseUrl;
+	if (configuredBackendUrl) {
+		return resolveConfiguredBackendEndpoint(configuredBackendUrl).baseUrl;
 	}
 
 	return origin ?? "http://localhost";

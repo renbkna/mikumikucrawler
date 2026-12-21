@@ -1,6 +1,5 @@
 import { Database } from "bun:sqlite";
 import { spyOn } from "bun:test";
-import type { CrawlOptions } from "../../shared/contracts/index.js";
 import { type CreateStorageOptions, createStorage, type Storage } from "../storage/db.js";
 
 // SQL fault injection and schema inspection belong to tests, not the application Storage API.
@@ -37,22 +36,4 @@ export function getTestDatabase(storage: Storage): Database {
 
 export function createInMemoryStorage(options: CreateStorageOptions = {}): Storage {
 	return createStorageFixture(":memory:", options);
-}
-
-export function createCrawlOptionsFixture(overrides: Partial<CrawlOptions> = {}): CrawlOptions {
-	return {
-		target: "https://example.com/",
-		crawlMethod: "links",
-		crawlDepth: 1,
-		crawlDelay: 200,
-		maxPages: 5,
-		maxPagesPerDomain: 0,
-		maxConcurrentRequests: 1,
-		retryLimit: 0,
-		dynamic: false,
-		respectRobots: false,
-		contentOnly: false,
-		saveMedia: false,
-		...overrides,
-	};
 }

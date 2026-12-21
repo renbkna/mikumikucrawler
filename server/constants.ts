@@ -1,7 +1,6 @@
 import { config } from "./config/env.js";
 
 export const CRAWL_QUEUE_CONSTANTS = {
-	DEFAULT_SLEEP_MS: 100,
 	ITEM_PROCESSING_TIMEOUT_MS: 180000,
 	MAX_ACTIVE_RUNTIMES: 8,
 } as const;
@@ -75,6 +74,8 @@ export const DYNAMIC_RENDERER_CONSTANTS = {
 		CONSENT_CLEAR: 10000,
 		/** Time to wait for a detected consent wall to become actionable */
 		CONSENT_EVAL: 5000,
+		/** A document can start empty on navigation and again after consent. */
+		CONTENT_READY: 4000,
 		/** Time to capture the rendered document */
 		SNAPSHOT: 10000,
 	},
@@ -83,12 +84,13 @@ export const DYNAMIC_RENDERER_CONSTANTS = {
 const RENDER_STAGE_TIMEOUTS = DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS;
 
 /**
- * One browser render of a document: navigation, the slowest consent path (read the
- * wall, find its control, wait for dismissal), and the snapshot. The sum of the stage
+ * One browser render includes navigation, readiness, the slowest consent path (read the
+ * wall, find its control, wait for dismissal), readiness again and the snapshot. The sum of the stage
  * deadlines, so the overall budget never cuts a stage short.
  */
 export const DYNAMIC_RENDER_TIMEOUT_MS =
 	TIMEOUT_CONSTANTS.DOCUMENT_FETCH +
+	2 * RENDER_STAGE_TIMEOUTS.CONTENT_READY +
 	2 * RENDER_STAGE_TIMEOUTS.CONSENT_EVAL +
 	RENDER_STAGE_TIMEOUTS.CONSENT_CLEAR +
 	RENDER_STAGE_TIMEOUTS.SNAPSHOT;
@@ -107,7 +109,6 @@ export const SOFT_404_CONSTANTS = {
 	SHORT_CONTENT_BYTES: 3000,
 	/** Keywords whose presence in title or short content indicates a soft 404. */
 	KEYWORDS: [
-		"404",
 		"not found",
 		"page not found",
 		"does not exist",

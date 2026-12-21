@@ -1,72 +1,50 @@
-import { abortError } from "./abort.js";
+import { abortError, onAbort } from "./abort.js";
 
 const admissionAbortError = (signal: AbortSignal) => abortError(signal, "Work admission aborted");
 
 export type WorkLease = () => void;
 export type AcquireWork = (signal?: AbortSignal) => Promise<WorkLease>;
 
-interface Waiter {
-	grant(): void;
-	reject(error: unknown): void;
-	signal?: AbortSignal;
-	onAbort?: () => void;
-}
-
 export class WorkPermitPool {
 	private active = 0;
-	private readonly waiters: Waiter[] = [];
+	// Set preserves FIFO order and lets a cancelled waiter remove itself directly.
+	private readonly waiters = new Set<() => void>();
 
 	constructor(private readonly limit: number) {
-		if (!Number.isSafeInteger(limit) || limit < 1) {
+		if (!Number.isSafeInteger(limit) || limit < 1)
 			throw new Error("Work permit limit must be a positive safe integer");
-		}
 	}
 
 	acquire: AcquireWork = (signal) => {
-		if (signal?.aborted) {
-			return Promise.reject(admissionAbortError(signal));
-		}
-
+		if (signal?.aborted) return Promise.reject(admissionAbortError(signal));
+		if (this.active < this.limit) return Promise.resolve(this.lease());
 		return new Promise<WorkLease>((resolve, reject) => {
-			const waiter: Waiter = {
-				reject,
-				grant: () => {
-					if (waiter.onAbort) signal?.removeEventListener("abort", waiter.onAbort);
-					this.active += 1;
-					let released = false;
-					resolve(() => {
-						if (released) return;
-						released = true;
-						this.active -= 1;
-						this.grantNext();
-					});
-				},
-				...(signal ? { signal } : {}),
+			const grant = () => {
+				registration[Symbol.dispose]();
+				// A prior abort listener may have released a lease in this same event.
+				if (signal?.aborted) reject(admissionAbortError(signal));
+				else resolve(this.lease());
 			};
-			if (this.active < this.limit) {
-				waiter.grant();
-				return;
-			}
-
-			waiter.onAbort = () => {
-				const index = this.waiters.indexOf(waiter);
-				if (index >= 0) this.waiters.splice(index, 1);
+			this.waiters.add(grant);
+			const registration = onAbort(signal, () => {
+				this.waiters.delete(grant);
 				if (signal) reject(admissionAbortError(signal));
-			};
-			signal?.addEventListener("abort", waiter.onAbort, { once: true });
-			this.waiters.push(waiter);
+			});
 		});
 	};
 
-	private grantNext(): void {
-		while (this.active < this.limit) {
-			const waiter = this.waiters.shift();
-			if (!waiter) return;
-			if (waiter.signal?.aborted) {
-				waiter.reject(admissionAbortError(waiter.signal));
-				continue;
+	private lease(): WorkLease {
+		this.active++;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.active--;
+			for (const grant of this.waiters) {
+				this.waiters.delete(grant);
+				grant();
+				if (this.active === this.limit) break;
 			}
-			waiter.grant();
-		}
+		};
 	}
 }

@@ -7,7 +7,7 @@ import {
 
 describe("consent heuristics contract", () => {
 	test("detects english and german consent walls", () => {
-		expect(isConsentWallText("Before you continue to YouTube")).toBe(true);
+		expect(isConsentWallText("Before \n  you\t continue to YouTube")).toBe(true);
 		expect(isConsentWallText("Bevor Sie fortfahren, akzeptieren Sie Cookies")).toBe(true);
 	});
 
@@ -16,6 +16,7 @@ describe("consent heuristics contract", () => {
 			true,
 		);
 		expect(requiresStrictConsentBypass("https://m.youtube.com/watch?v=fidFUKnRGNQ")).toBe(true);
+		expect(requiresStrictConsentBypass("not a URL")).toBe(false);
 		expect(requiresStrictConsentBypass("https://example.com/watch?v=test")).toBe(false);
 	});
 

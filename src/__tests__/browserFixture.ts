@@ -7,6 +7,7 @@ import { resolveChromiumExecutable } from "../../server/config/browser.js";
 setDefaultTimeout(30_000);
 
 interface BrowserProbe {
+	origin?: string;
 	/** Module source bundled as the page script; imports resolve from `resolveDir`. */
 	entry: string;
 	resolveDir: string;
@@ -18,7 +19,7 @@ interface BrowserProbe {
 
 /** Bundles a probe module, mounts it in headless Chromium and hands the page to `run`. */
 export async function withBrowserProbe(
-	{ entry, resolveDir, replacements = [], ready }: BrowserProbe,
+	{ entry, resolveDir, replacements = [], ready, origin = "http://localhost" }: BrowserProbe,
 	run: (page: Page) => Promise<void>,
 ): Promise<void> {
 	const build = await Bun.build({
@@ -45,6 +46,8 @@ export async function withBrowserProbe(
 		],
 	});
 	if (!build.success) throw new AggregateError(build.logs, "Browser probe build failed");
+	const [bundle] = build.outputs;
+	if (!bundle || build.outputs.length !== 1) throw new Error("Expected one browser probe bundle");
 	const executable = resolveChromiumExecutable(
 		process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
 		chromium.executablePath(),
@@ -64,11 +67,11 @@ export async function withBrowserProbe(
 		// An exception in mounted code fails the test instead of surfacing as a timeout or not at all.
 		const pageErrors: Error[] = [];
 		page.on("pageerror", (error) => pageErrors.push(error));
-		await page.route("http://localhost/**", (route) =>
+		await page.route(`${origin}/**`, (route) =>
 			route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }),
 		);
-		await page.goto("http://localhost/");
-		await page.addScriptTag({ content: await build.outputs[0].text(), type: "module" });
+		await page.goto(origin);
+		await page.addScriptTag({ content: await bundle.text(), type: "module" });
 		let failure: unknown = null;
 		try {
 			await page.waitForFunction(ready);

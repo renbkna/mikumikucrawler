@@ -1,7 +1,7 @@
 import type { CompletedPageData } from "../domain/crawl/completion.js";
 import type { Storage } from "../storage/db.js";
 
-export interface PageFixtureInput extends CompletedPageData {
+interface PageFixtureInput extends CompletedPageData {
 	crawlId: string;
 	url: string;
 	domain: string;
@@ -10,12 +10,13 @@ export interface PageFixtureInput extends CompletedPageData {
 export type PageFixtureOverrides = Pick<PageFixtureInput, "crawlId" | "url"> &
 	Partial<Omit<PageFixtureInput, "crawlId" | "url">>;
 
-export function createPageFixture(input: PageFixtureOverrides): PageFixtureInput {
+function createPageFixture(input: PageFixtureOverrides): PageFixtureInput {
 	const { crawlId, url, ...overrides } = input;
 	const content = overrides.content ?? null;
 	return {
 		crawlId,
 		url,
+		effectiveUrl: url,
 		domain: new URL(url).hostname,
 		contentType: "text/html",
 		contentLength: content === null ? 0 : Buffer.byteLength(content),
@@ -58,8 +59,11 @@ export function persistPageFixture(storage: Storage, overrides: PageFixtureOverr
 	const result = storage.repos.crawlItems.commitCompletedItem({
 		crawlId,
 		url,
+		statusCode: 200,
+		redirectUrl: null,
+		responseMs: 50,
 		outcome: "success",
-		domainBudgetCharged: true,
+		chargedDomain: domain,
 		page,
 		eventSequence: crawl.eventSequence + 1,
 	});

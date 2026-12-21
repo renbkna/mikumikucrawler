@@ -1,5 +1,6 @@
 import { LRUCache } from "lru-cache";
 import robotsParserModule from "robots-parser";
+import { CRAWL_OPTION_BOUNDS } from "../../../shared/crawl.js";
 import { config } from "../../config/env.js";
 import type { Logger } from "../../config/logging.js";
 import { DOMAIN_DELAY_CONSTANTS, MEMORY_CONSTANTS, REQUEST_CONSTANTS } from "../../constants.js";
@@ -7,7 +8,7 @@ import { type HttpClient, isOutboundPolicyError } from "../../outbound/HttpClien
 import { abortError, raceAbort } from "../../utils/abort.js";
 import { getErrorMessage } from "../../utils/helpers.js";
 import { disposeResponseBody, readLimitedResponseBody } from "../../utils/responseBody.js";
-import { SingleFlight } from "../../utils/singleFlight.js";
+import { WorkPermitPool } from "../../utils/WorkPermitPool.js";
 import { shouldTreatRobotsResponseAsNoRules } from "./httpStatusPolicy.js";
 import type { CrawlUrlIdentity } from "./UrlPolicy.js";
 
@@ -22,7 +23,6 @@ export type RobotsPolicy =
 	  }
 	| {
 			type: "disallowed";
-			crawlDelayMs?: number;
 			delayKey: string;
 	  }
 	| {
@@ -49,8 +49,10 @@ export class RobotsService {
 		max: MEMORY_CONSTANTS.ROBOTS_CACHE_MAX_SIZE,
 		ttl: MEMORY_CONSTANTS.ROBOTS_CACHE_TTL_MS,
 	});
-	private readonly inFlightRules = new SingleFlight<string, RobotsRulesResult>();
+	private readonly inFlightRules = new Map<string, Promise<RobotsRulesResult>>();
 	private readonly unavailableCache: LRUCache<string, string>;
+	// Only distinct cache misses occupy network slots, across all crawls.
+	private readonly loads = new WorkPermitPool(CRAWL_OPTION_BOUNDS.maxConcurrentRequests.max);
 	private readonly lifecycleController = new AbortController();
 
 	constructor(
@@ -128,39 +130,51 @@ export class RobotsService {
 		return cached === false ? { type: "no-rules" } : { type: "rules", rules: cached };
 	}
 
-	private fetchRulesForOrigin(
+	private async fetchRulesForOrigin(
 		originKey: string,
 		signal?: AbortSignal,
 		allowLocalhostOnInitialRequest = false,
 	): Promise<RobotsRulesResult> {
-		if (this.lifecycleController.signal.aborted) {
-			return Promise.reject(robotsAbortError(this.lifecycleController.signal));
-		}
-		if (signal?.aborted) {
-			return Promise.reject(robotsAbortError(signal));
-		}
-
-		const cached = this.cachedRules(originKey);
-		if (cached) return Promise.resolve(cached);
+		const lifetime = this.lifecycleController.signal;
+		lifetime.throwIfAborted();
+		signal?.throwIfAborted();
 		const requestKey = `${allowLocalhostOnInitialRequest ? "local" : "public"}:${originKey}`;
-		const unavailableReason = this.unavailableCache.get(requestKey);
-		if (unavailableReason !== undefined) {
-			return Promise.resolve({ type: "unavailable", reason: unavailableReason });
+		const existing = () => {
+			const cached = this.cachedRules(originKey);
+			if (cached) return Promise.resolve(cached);
+			const reason = this.unavailableCache.get(requestKey);
+			if (reason !== undefined)
+				return Promise.resolve<RobotsRulesResult>({ type: "unavailable", reason });
+			return this.inFlightRules.get(requestKey);
+		};
+		const current = existing();
+		if (current !== undefined) return raceAbort(current, signal, robotsAbortError);
+		// Waiting belongs to this caller. Only an actual network load is
+		// shared across callers and outlives cancellation of one of them.
+		const admission = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+		const release = await this.loads.acquire(admission);
+		const other = existing();
+		if (admission.aborted || other !== undefined) {
+			release();
+			admission.throwIfAborted();
+			if (other !== undefined) return raceAbort(other, signal, robotsAbortError);
 		}
-
-		const pending = this.inFlightRules.run(requestKey, async () => {
-			const result = await this.loadRulesForOrigin(originKey, allowLocalhostOnInitialRequest);
-			if (result.type === "unavailable") {
-				this.unavailableCache.set(requestKey, result.reason);
-			}
-			return result;
-		});
+		const pending = this.loadRulesForOrigin(originKey, allowLocalhostOnInitialRequest)
+			.then((result) => {
+				if (result.type === "unavailable") this.unavailableCache.set(requestKey, result.reason);
+				return result;
+			})
+			.finally(() => {
+				this.inFlightRules.delete(requestKey);
+				release();
+			});
+		this.inFlightRules.set(requestKey, pending);
 		return raceAbort(pending, signal, robotsAbortError);
 	}
 
 	async close(): Promise<void> {
 		this.lifecycleController.abort(new Error("Robots service is shutting down"));
-		await this.inFlightRules.settled();
+		await Promise.allSettled(this.inFlightRules.values());
 	}
 
 	async evaluateIdentity(
@@ -173,38 +187,29 @@ export class RobotsService {
 			signal,
 			options.allowLocalhostOnInitialRequest ?? false,
 		);
-		if (rulesResult.type === "blocked") {
-			return {
-				type: "blocked",
-				delayKey: identity.domainBudgetKey,
-				reason: rulesResult.reason,
-			};
+		const delayKey = identity.domainBudgetKey;
+		if (rulesResult.type === "blocked" || rulesResult.type === "unavailable") {
+			return { ...rulesResult, delayKey };
 		}
-		if (rulesResult.type === "unavailable") {
-			return {
-				type: "unavailable",
-				delayKey: identity.domainBudgetKey,
-				reason: rulesResult.reason,
-			};
-		}
+		if (rulesResult.type === "no-rules") return { type: "allowed", delayKey };
 
-		const rules = rulesResult.type === "rules" ? rulesResult.rules : null;
-		const crawlDelaySeconds = rules?.getCrawlDelay(config.robotsProductToken);
+		const { rules } = rulesResult;
+		// An invalid optional delay never invalidates an explicit access decision.
+		if (rules.isAllowed(identity.canonicalUrl, config.robotsProductToken) === false) {
+			return { type: "disallowed", delayKey };
+		}
+		const crawlDelaySeconds = rules.getCrawlDelay(config.robotsProductToken);
 		const crawlDelayMs = toBoundedRobotsDelayMs(crawlDelaySeconds);
 		if (crawlDelayMs === null) {
 			return {
 				type: "unavailable",
-				delayKey: identity.domainBudgetKey,
+				delayKey,
 				reason: `robots.txt crawl-delay must be between 0 and ${DOMAIN_DELAY_CONSTANTS.MAX_MS}ms`,
 			};
 		}
-		const allowed = rules
-			? (rules.isAllowed(identity.canonicalUrl, config.robotsProductToken) ?? true)
-			: true;
-
 		return {
-			type: allowed ? "allowed" : "disallowed",
-			delayKey: identity.domainBudgetKey,
+			type: "allowed",
+			delayKey,
 			...(crawlDelayMs === undefined ? {} : { crawlDelayMs }),
 		};
 	}

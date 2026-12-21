@@ -15,18 +15,17 @@ export function raceAbort<T>(
 	reason: (signal: AbortSignal) => Error = abortError,
 ): Promise<T> {
 	if (!signal) return promise;
-	if (signal.aborted) return Promise.reject(reason(signal));
 
 	return new Promise<T>((resolve, reject) => {
-		const rejectOnAbort = () => reject(reason(signal));
-		signal.addEventListener("abort", rejectOnAbort, { once: true });
+		// Even an already cancelled caller may have started work that rejects later.
+		const registration = onAbort(signal, () => reject(reason(signal)));
 		promise.then(
 			(value) => {
-				signal.removeEventListener("abort", rejectOnAbort);
+				registration[Symbol.dispose]();
 				resolve(value);
 			},
 			(error: unknown) => {
-				signal.removeEventListener("abort", rejectOnAbort);
+				registration[Symbol.dispose]();
 				reject(error);
 			},
 		);

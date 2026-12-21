@@ -7,6 +7,7 @@ import {
 	type ExportPageRow,
 	isCrawlPageDetails,
 	PAGE_TEXT_LIMITS,
+	type PageContentResponse,
 } from "../../../shared/contracts/index.js";
 import { truncateUtf8Text } from "../../../shared/text.js";
 
@@ -67,8 +68,10 @@ export function createPageRepo(db: Database) {
 	const countPages = db.prepare<{ count: number }, [string]>(
 		"SELECT COUNT(*) AS count FROM pages WHERE crawl_id = ?",
 	);
-	const getContent = db.prepare<{ content: string | null }, [string, number]>(
-		"SELECT content FROM pages WHERE crawl_id = ? AND id = ? LIMIT 1",
+	const getContent = db.prepare<Omit<PageContentResponse, "status">, [string, number]>(
+		`SELECT t.effective_url AS effectiveUrl, p.content
+FROM pages p JOIN crawl_terminal_urls t USING(crawl_id,url)
+WHERE p.crawl_id = ? AND p.id = ?`,
 	);
 
 	function countByCrawlId(crawlId: string): number {
@@ -76,10 +79,9 @@ export function createPageRepo(db: Database) {
 	}
 
 	return {
-		countByCrawlId,
-		/** Stored content for a crawl's page: undefined when the page is absent, null when not stored. */
-		getContentById(crawlId: string, id: number): string | null | undefined {
-			return getContent.get(crawlId, id)?.content;
+		/** A missing row is distinct from a page saved without source. */
+		getContentById(crawlId: string, id: number) {
+			return getContent.get(crawlId, id);
 		},
 		listSnapshot(crawlId: string): CrawlPagesResponse {
 			const pages: CrawlPageSummary[] = Array.from(

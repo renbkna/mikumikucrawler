@@ -1,24 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { CrawlOptions } from "../../../../shared/contracts/index.js";
+import { createCrawlOptionsFixture } from "../../../__tests__/runtimeFixture.js";
 import type { ExtractedLink } from "../../../types.js";
 import { getCrawlUrlIdentity, normalizeDiscoveredLink } from "../UrlPolicy.js";
 
 function makeOptions(overrides: Partial<CrawlOptions> = {}): CrawlOptions {
-	return {
+	return createCrawlOptionsFixture({
 		target: "https://example.com",
-		crawlMethod: "links",
 		crawlDepth: 2,
-		crawlDelay: 200,
 		maxPages: 10,
-		maxPagesPerDomain: 0,
-		maxConcurrentRequests: 1,
-		retryLimit: 0,
-		dynamic: false,
-		respectRobots: false,
-		contentOnly: false,
-		saveMedia: false,
 		...overrides,
-	};
+	});
 }
 
 function normalize(
@@ -26,7 +18,9 @@ function normalize(
 	options = makeOptions(),
 	documentUrl = "https://example.com/start",
 ) {
-	return normalizeDiscoveredLink(link, options, documentUrl);
+	const document = getCrawlUrlIdentity(documentUrl);
+	if ("error" in document) throw new Error(document.error);
+	return normalizeDiscoveredLink(link, options, document);
 }
 
 describe("crawl URL identity", () => {
@@ -67,6 +61,7 @@ describe("crawl URL identity", () => {
 describe("discovered URL normalization", () => {
 	test("rejects unsupported schemes and skipped resource extensions with diagnostic reasons", () => {
 		const cases = [
+			["", "missing-url"],
 			["mailto:test@example.com", "invalid-url"],
 			["javascript:void(0)", "invalid-url"],
 			["ftp://files.example.com", "invalid-url"],
@@ -75,7 +70,7 @@ describe("discovered URL normalization", () => {
 		] as const;
 
 		for (const [url, reason] of cases) {
-			expect(normalize({ url })).toMatchObject({ reason });
+			expect(normalize({ url })).toMatchObject({ reason, error: expect.stringMatching(/\S/) });
 		}
 	});
 
@@ -88,7 +83,7 @@ describe("discovered URL normalization", () => {
 		expect(
 			urls
 				.map((url) => normalize({ url }))
-				.map((result) => ("error" in result ? result.error : result.link.url)),
+				.map((result) => ("error" in result ? result.error : result.identity.canonicalUrl)),
 		).toEqual(urls);
 	});
 
@@ -100,16 +95,17 @@ describe("discovered URL normalization", () => {
 		}
 	});
 
-	test("allows external origins only in full crawl mode", () => {
+	test("allows external origins only when external links are enabled", () => {
 		const link = { url: "https://external.example/page" };
 
 		expect(normalize(link)).toMatchObject({ reason: "external-link" });
-		expect(normalize(link, makeOptions({ crawlMethod: "full" }))).toMatchObject({
-			link: { url: link.url, nofollow: false },
+		expect(normalize(link, makeOptions({ followExternalLinks: true }))).toMatchObject({
+			identity: { canonicalUrl: link.url },
+			nofollow: false,
 		});
 	});
 
-	test("rejects localhost and private IP targets in full crawl mode", () => {
+	test("rejects localhost and private IP targets with external links enabled", () => {
 		const urls = [
 			"http://localhost:3000/admin",
 			"http://127.0.0.1:8080/internal",
@@ -118,7 +114,7 @@ describe("discovered URL normalization", () => {
 		];
 
 		for (const url of urls) {
-			expect(normalize({ url }, makeOptions({ crawlMethod: "full" }))).toMatchObject({
+			expect(normalize({ url }, makeOptions({ followExternalLinks: true }))).toMatchObject({
 				reason: "ssrf-blocked",
 			});
 		}
@@ -126,17 +122,17 @@ describe("discovered URL normalization", () => {
 
 	test("normalizes a bare document hostname as HTTP instead of fabricating an HTTPS origin", () => {
 		expect(normalize({ url: "https://example.com/page" }, makeOptions(), "example.com")).toEqual({
-			error: "External links require full crawl mode",
+			error: "External links are disabled",
 			reason: "external-link",
 		});
 	});
 
 	test("normalizes nofollow to the boundary boolean contract", () => {
-		expect(normalize({ url: "https://example.com/a", nofollow: undefined })).toMatchObject({
-			link: { nofollow: false },
+		expect(normalize({ url: "https://example.com/a" })).toMatchObject({
+			nofollow: false,
 		});
 		expect(normalize({ url: "https://example.com/b", nofollow: true })).toMatchObject({
-			link: { nofollow: true },
+			nofollow: true,
 		});
 	});
 });

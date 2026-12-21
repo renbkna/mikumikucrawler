@@ -6,6 +6,7 @@ import type {
 	Route,
 	WebSocketRoute,
 } from "playwright";
+import { documentKind } from "../../../../shared/documentKind.js";
 import { isOneOf } from "../../../../shared/isOneOf.js";
 import { normalizeHostname } from "../../../../shared/url.js";
 import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
@@ -15,16 +16,11 @@ import {
 	isOutboundPolicyError,
 	REDIRECT_STATUS_CODES,
 } from "../../../outbound/HttpClient.js";
-import {
-	isJsonContentType,
-	isPdfContentType,
-	isSupportedDocumentContentType,
-	maxProcessableDocumentBytes,
-} from "../../../processors/contentTypes.js";
+import { maxProcessableDocumentBytes } from "../../../processors/contentTypes.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import { disposeResponseBody, readLimitedResponseBody } from "../../../utils/responseBody.js";
 import { type WorkLease, WorkPermitPool } from "../../../utils/WorkPermitPool.js";
-import type { DestinationAuthorizer } from "./contracts.js";
+import type { DestinationAuthorizer, RawDocument } from "./contracts.js";
 
 type BudgetedBody =
 	| { type: "body"; bytes: Uint8Array }
@@ -140,7 +136,7 @@ export interface DynamicDocumentResponse {
 export type DynamicRouteResult =
 	| { type: "fulfilled"; documentResponse?: DynamicDocumentResponse }
 	| { type: "continued" }
-	| { type: "aborted"; reason: "static-representation"; url: string }
+	| RawDocument
 	| {
 			type: "aborted";
 			reason: "unsupported-content";
@@ -157,20 +153,20 @@ export type DynamicRouteResult =
 				| "response-too-large"
 				| "transport-failure";
 			message?: string;
+			statusCode?: number;
 	  };
 
 interface DynamicRouteRequestOptions {
-	signal?: AbortSignal;
+	onDocumentResult?: PinnedBrowserContextOptions["onDocumentResult"];
+	onRedirect?: (url: string) => void;
+	onDocumentStatus?: (statusCode: number) => void;
+	signal?: AbortSignal | undefined;
 	allowLocalhostOnInitialRequest?: boolean;
 	budget?: DynamicRouteBudget;
-	authorizeDocumentRequest?: DestinationAuthorizer;
-	authorizeDocumentRedirect?: DestinationAuthorizer;
+	authorizeDocumentRequest?: DestinationAuthorizer | undefined;
+	authorizeDocumentRedirect?: DestinationAuthorizer | undefined;
 	admitSubrequest?: DynamicSubrequestAdmission;
 	isMainDocument?: boolean;
-}
-
-export function requiresStaticRepresentationFetch(contentType: string): boolean {
-	return isJsonContentType(contentType) || isPdfContentType(contentType);
 }
 
 function shouldSkipSecurityValidation(url: string): boolean {
@@ -213,6 +209,19 @@ export async function fulfillRouteWithPinnedHttpClient(
 	httpClient: HttpClient,
 	options: DynamicRouteRequestOptions = {},
 ): Promise<DynamicRouteResult> {
+	const result = await dispatchRoute(route, httpClient, options);
+	// Aborting can reject page.goto immediately. Classify every main-document
+	// outcome before that rejection, including refusals and transport failures.
+	options.onDocumentResult?.(result, route.request().url());
+	if (result.type === "aborted") await route.abort();
+	return result;
+}
+
+async function dispatchRoute(
+	route: Route,
+	httpClient: HttpClient,
+	options: DynamicRouteRequestOptions,
+): Promise<DynamicRouteResult> {
 	const request = route.request();
 	const requestUrl = request.url();
 	const isDocument = request.resourceType() === "document";
@@ -225,23 +234,19 @@ export async function fulfillRouteWithPinnedHttpClient(
 
 	const parsed = new URL(requestUrl);
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-		await route.abort();
 		return { type: "aborted", reason: "policy" };
 	}
 
 	if (["image", "stylesheet", "font", "media"].includes(request.resourceType())) {
-		await route.abort();
 		return { type: "aborted", reason: "policy" };
 	}
 
 	const requestMethod = requestMethodPolicy(request);
 	if (!requestMethod) {
-		await route.abort();
 		return { type: "aborted", reason: "unsupported-method" };
 	}
 
 	if (!budget.chargeRequest()) {
-		await route.abort();
 		return { type: "aborted", reason: "request-budget" };
 	}
 
@@ -253,6 +258,7 @@ export async function fulfillRouteWithPinnedHttpClient(
 		await options.authorizeDocumentRequest?.(requestUrl, options.signal);
 		const response = await httpClient.fetch({
 			url: requestUrl,
+			...(options.onRedirect ? { onRedirect: options.onRedirect } : {}),
 			headers: request.headers(),
 			...requestMethod,
 			signal: options.signal,
@@ -275,15 +281,15 @@ export async function fulfillRouteWithPinnedHttpClient(
 			isMainDocument &&
 			REDIRECT_STATUS_CODES.has(response.status) &&
 			response.headers.has("location");
+		if (isMainDocument && !isBrowserRedirect) options.onDocumentStatus?.(response.status);
+		const kind = isDocument ? documentKind(contentType) : null;
 		if (isDocument && !isBrowserRedirect) {
-			if (requiresStaticRepresentationFetch(contentType)) {
-				await disposeResponseBody(response);
-				await route.abort();
-				return { type: "aborted", reason: "static-representation", url: requestUrl };
+			if (isMainDocument && (!response.ok || kind === "pdf" || kind === "json")) {
+				// The context must transfer the response before aborting the navigation.
+				return { type: "raw", url: requestUrl, response };
 			}
-			if (response.ok && !isSupportedDocumentContentType(contentType)) {
+			if ((response.ok && kind === null) || kind === "pdf" || kind === "json") {
 				await disposeResponseBody(response);
-				await route.abort();
 				return {
 					type: "aborted",
 					reason: "unsupported-content",
@@ -302,12 +308,15 @@ export async function fulfillRouteWithPinnedHttpClient(
 		}
 		const body = await budget.readBody(
 			response,
-			isDocument ? maxProcessableDocumentBytes(contentType) : Number.POSITIVE_INFINITY,
+			isDocument ? maxProcessableDocumentBytes(kind) : Number.POSITIVE_INFINITY,
 			options.signal,
 		);
 		if (body.type === "rejected") {
-			await route.abort();
-			return { type: "aborted", reason: body.reason };
+			return {
+				type: "aborted",
+				reason: body.reason,
+				...(isMainDocument ? { statusCode: response.status } : {}),
+			};
 		}
 
 		await route.fulfill({
@@ -330,7 +339,6 @@ export async function fulfillRouteWithPinnedHttpClient(
 				: {}),
 		};
 	} catch (error) {
-		await route.abort();
 		if (error instanceof DynamicRouteBudgetError) {
 			return { type: "aborted", reason: "request-budget", message: error.message };
 		}
@@ -370,6 +378,8 @@ async function abortWebSocketRoute(route: WebSocketRoute): Promise<void> {
 }
 
 export interface PinnedBrowserContextOptions {
+	onRedirect?: (url: string) => void;
+	onDocumentStatus?: (statusCode: number) => void;
 	httpClient: HttpClient;
 	signal?: AbortSignal;
 	/** The one main-document URL granted the localhost capability on its first request. */
@@ -387,6 +397,8 @@ export async function configurePinnedBrowserContext(
 		signal,
 		seedUrl,
 		onDocumentResult,
+		onDocumentStatus,
+		onRedirect,
 		authorizeDocumentDestination,
 		mainFrame,
 	}: PinnedBrowserContextOptions,
@@ -423,6 +435,7 @@ export async function configurePinnedBrowserContext(
 		}
 		const isPreauthorizedDocument = isMainDocument && preauthorizedDocumentUrl === request.url();
 		if (isMainDocument) {
+			onDocumentStatus?.(0);
 			preauthorizedDocumentUrl = undefined;
 		}
 		const useSeedCapability =
@@ -434,6 +447,9 @@ export async function configurePinnedBrowserContext(
 			signal,
 			allowLocalhostOnInitialRequest: useSeedCapability,
 			budget: documentBudget,
+			...(isMainDocument && onRedirect ? { onRedirect } : {}),
+			...(isMainDocument && onDocumentStatus ? { onDocumentStatus } : {}),
+			...(isMainDocument && onDocumentResult ? { onDocumentResult } : {}),
 			authorizeDocumentRequest:
 				isMainDocument && !isInitialMainDocument && !isPreauthorizedDocument
 					? authorizeDocumentDestination
@@ -448,8 +464,9 @@ export async function configurePinnedBrowserContext(
 			admitSubrequest,
 			isMainDocument,
 		});
-		if (isMainDocument) {
-			onDocumentResult?.(result, request.url());
+		if (result.type === "raw") {
+			if (!onDocumentResult) await disposeResponseBody(result.response);
+			await route.abort();
 		}
 	});
 	await context.routeWebSocket("**/*", abortWebSocketRoute);

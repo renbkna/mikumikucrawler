@@ -209,3 +209,186 @@ describe("PDF resource lifecycle", () => {
 		expect(cleanup).toHaveBeenCalledTimes(1);
 	});
 });
+
+test("PDF text keeps page boundaries across empty pages, ignores empty items and releases each page", async () => {
+	const released: number[] = [];
+	const pages = [["one", "", "two"], [], ["三", "four"]];
+	const destroy = mock(async () => {});
+	const load = loaderFor(
+		{
+			numPages: pages.length,
+			getPage: async (n: number) => ({
+				streamTextContent: () => textStream((pages[n - 1] ?? []).map((str) => ({ str }))),
+				cleanup: () => released.push(n),
+			}),
+			getMetadata: async () => ({ info: { Title: " Song ", Subject: " Notes " } }),
+		},
+		destroy,
+	);
+	const result = await processWithLoader(Buffer.from("%PDF-pages"), load);
+	expect(result.mainContent).toBe("one two\n\n三 four");
+	expect(result.analysis.wordCount).toBe(4);
+	expect(result.metadata).toEqual({ title: "Song", description: "Notes" });
+	expect(released).toEqual([1, 2, 3]);
+	expect(destroy).toHaveBeenCalledTimes(1);
+});
+
+test("multibyte text and page breaks consume the same PDF byte budget", async () => {
+	const half = "é".repeat(PDF_CONSTANTS.MAX_EXTRACTED_TEXT_BYTES / 4);
+	const loader = loaderFor({
+		numPages: 2,
+		getPage: async () => ({
+			cleanup: () => {},
+			streamTextContent: () => textStream([{ str: half }]),
+		}),
+	});
+	await expect(processWithLoader(Buffer.from("%PDF-unicode"), loader)).rejects.toThrow(
+		"byte limit",
+	);
+});
+
+test("bad metadata cannot hide usable text, but a failed document close rejects the result", async () => {
+	const document = {
+		numPages: 1,
+		getPage: async () => ({
+			streamTextContent: () => textStream([{ str: "available" }]),
+			cleanup: () => {},
+		}),
+		getMetadata: async () => {
+			throw new Error("metadata");
+		},
+	};
+	const bytes = Buffer.from("%PDF-metadata");
+	const result = await processWithLoader(bytes, loaderFor(document));
+	expect(result).toMatchObject({
+		mainContent: "available",
+		metadata: { title: "", description: "" },
+	});
+	const fault = new Error("close failed");
+	await expect(
+		processWithLoader(
+			bytes,
+			loaderFor(document, async () => {
+				throw fault;
+			}),
+		),
+	).rejects.toBe(fault);
+});
+
+test.each([0, 1])(
+	"counts empty PDF items across pages with %i items over the limit",
+	async (extra) => {
+		const empty = { str: "" };
+		const items = Array.from({ length: PDF_CONSTANTS.MAX_TEXT_ITEMS - 1 }, () => empty);
+		const cleanup = mock(() => {});
+		const destroy = mock(async () => {});
+		const doc = loaderFor(
+			{
+				numPages: 2,
+				getPage: async (n: number) => ({
+					cleanup,
+					streamTextContent: () =>
+						textStream(
+							n === 1 ? items : [{ str: "last" }, ...Array.from({ length: extra }, () => empty)],
+						),
+				}),
+				getMetadata: async () => null,
+			},
+			destroy,
+		);
+		const pending = processWithLoader(Buffer.from("%PDF-items"), doc);
+		if (extra) await expect(pending).rejects.toThrow("item limit");
+		else expect((await pending).mainContent).toBe("last");
+		expect(cleanup).toHaveBeenCalledTimes(2);
+		expect(destroy).toHaveBeenCalledTimes(1);
+	},
+);
+
+test("late PDF page acquisition after cancellation cleans the page without opening its text stream", async () => {
+	const started = Promise.withResolvers<void>();
+	const pending = Promise.withResolvers<object>();
+	const cleanup = mock(() => {});
+	const streamTextContent = mock(() => textStream([]));
+	const abort = new AbortController();
+	const reason = new Error("retire");
+	const destroy = mock(async () => {});
+	const task = processWithLoader(
+		Buffer.from("%PDF-late"),
+		loaderFor(
+			{
+				numPages: 1,
+				getPage: () => {
+					started.resolve();
+					return pending.promise;
+				},
+			},
+			destroy,
+		),
+		abort.signal,
+	);
+	await started.promise;
+	abort.abort(reason);
+	pending.resolve({ cleanup, streamTextContent });
+	await expect(task).rejects.toBe(reason);
+	expect(cleanup).toHaveBeenCalledTimes(1);
+	expect(streamTextContent).not.toHaveBeenCalled();
+	expect(destroy).toHaveBeenCalledTimes(1);
+});
+
+test("failed page cleanup stops further PDF work and preserves the first error", async () => {
+	const fault = new Error("page cleanup failed");
+	const getPage = mock(async () => ({
+		streamTextContent: () => textStream([{ str: "first" }]),
+		cleanup: () => {
+			throw fault;
+		},
+	}));
+	const getMetadata = mock(async () => null);
+	const destroy = mock(async () => {
+		throw new Error("close failed");
+	});
+	const pending = processWithLoader(
+		Buffer.from("%PDF-cleanup"),
+		loaderFor({ numPages: 2, getPage, getMetadata }, destroy),
+	);
+	await expect(pending).rejects.toBe(fault);
+	expect(getPage).toHaveBeenCalledTimes(1);
+	expect(getMetadata).not.toHaveBeenCalled();
+	expect(destroy).toHaveBeenCalledTimes(1);
+});
+
+test("cancellation retires a stalled text reader even if PDF destruction never settles the read", async () => {
+	const started = Promise.withResolvers<void>();
+	const cancel = mock(() => {});
+	let end!: ReadableStreamDefaultController<unknown>;
+	const stream = new ReadableStream(
+		{
+			start(controller) {
+				end = controller;
+			},
+			pull() {
+				started.resolve();
+			},
+			cancel,
+		},
+		{ highWaterMark: 0 },
+	);
+	const controller = new AbortController();
+	const reason = new Error("reset");
+	const result = processWithLoader(
+		Buffer.from("%PDF-reader"),
+		loaderFor({
+			numPages: 1,
+			getPage: async () => ({ streamTextContent: () => stream, cleanup: () => {} }),
+		}),
+		controller.signal,
+	).catch((error: unknown) => error);
+	await started.promise;
+	controller.abort(reason);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const retiredBeforeForcedEnd = !stream.locked;
+	if (!retiredBeforeForcedEnd) end.close();
+	expect(await result).toBe(reason);
+	expect(retiredBeforeForcedEnd).toBe(true);
+	expect(cancel).toHaveBeenCalledTimes(1);
+});

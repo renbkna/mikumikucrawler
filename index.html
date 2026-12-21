@@ -13,8 +13,8 @@
       content="
     default-src 'self';
     script-src 'self' __VITE_SCRIPT_SOURCE__;
-    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
-    font-src 'self' https://fonts.gstatic.com;
+    style-src 'self' 'unsafe-inline';
+    font-src 'self';
     img-src 'self' data:;
     connect-src 'self' __VITE_BACKEND_CONNECT_SOURCE__;"
     />
@@ -22,11 +22,30 @@
     <meta name="referrer" content="strict-origin-when-cross-origin" />
 
     <!-- Title and Description -->
-    <title>Miku Miku Crawler | Cute & Fast Web Crawling</title>
+    <title>Miku Miku Crawler | Cute &amp; Fast Web Crawling</title>
     <meta
       name="description"
       content="Miku Miku Crawler is a cute, modern web crawler. Watch pages being crawled with live statistics and Miku-themed animations!"
     />
+
+    <!-- Social previews are read before the client app starts. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Miku Miku Crawler" />
+    <meta property="og:url" content="https://mikumikucrawler.vercel.app/" />
+    <meta property="og:title" content="Miku Miku Crawler | Cute &amp; Fast Web Crawling" />
+    <meta
+      property="og:description"
+      content="Miku Miku Crawler is a cute, modern web crawler. Watch pages being crawled with live statistics and Miku-themed animations!"
+    />
+    <meta property="og:image" content="https://mikumikucrawler.vercel.app/miku-miku-crawler.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Miku Miku Crawler! Cute &amp; Fast Web Crawling. Hatsune Miku frames her starry eyes with peace signs."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
 
     <!-- Keywords -->
     <meta
@@ -39,137 +58,58 @@
     <meta name="author" content="renbkna" />
 
     <!-- Color Scheme and Appearance -->
-    <meta name="theme-color" content="#69c9e5" />
+    <meta name="theme-color" content="#42dfcf" />
     <meta name="color-scheme" content="light" />
 
     <!-- Favicon & Icons -->
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/miku-192.png" />
     <link rel="manifest" href="/manifest.json" />
 
-    <!-- Preconnect & DNS Prefetch -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-
-    <!-- Preload Critical Assets -->
-    <link rel="preload" href="/miku1.gif" as="image" fetchpriority="high" />
-
-    <!-- Font Loading -->
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Varela+Round&family=M+PLUS+Rounded+1c:wght@400;500;700;800&display=swap"
-      rel="stylesheet"
-    />
-
-    <!-- Inline Critical CSS -->
+    <link rel="preload" href="/src/landing.webp" as="image" fetchpriority="high" />
+    <link rel="preload" href="/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="license" href="/node_modules/@fontsource-variable/inter/LICENSE?no-inline" title="Inter font license" />
+    <link rel="license" href="/node_modules/@fontsource/ibm-plex-mono/LICENSE?no-inline" title="IBM Plex Mono font license" />
     <style>
-      :root {
-        --miku-teal: #69c9e5;
-        --miku-pink: #e98ab7;
-        --miku-lavender: #a2a4eb;
-        --miku-bg: #f6f8fd;
-      }
-      body {
-        margin: 0;
-        padding: 0;
-        background-color: var(--miku-bg);
-        font-family: 'Varela Round', sans-serif;
-        overflow: hidden;
-      }
-      #root {
-        width: 100%;
-        height: 100%;
-      }
-      .loading-screen {
+      :root { --miku-teal: #42dfcf; --miku-bg: #fffaf0; }
+      body {margin:0;background:var(--miku-bg)}
+      #loading-screen {
         position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        background: var(--miku-bg);
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        z-index: 9999;
-        background-image: radial-gradient(circle at 50% 35%, rgba(172, 213, 245, 0.3), transparent 35%);
-      }
-
-      .miku-loader {
-        width: 100px;
-        height: 100px;
-        position: relative;
-        margin-bottom: 20px;
-        animation: bounce 2s infinite ease-in-out;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-
-      .miku-loader img {
-        width: 60px;
-        height: 60px;
-        object-fit: contain;
-        animation: spin 3s infinite linear;
-        background: transparent;
-      }
-
-      .miku-loader::after {
-        content: '';
-        position: absolute;
         inset: 0;
-        border: 2px solid rgba(105, 201, 229, 0.35);
-        border-top-color: var(--miku-pink);
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        text-align: center;
+        color: #381830;
+        font-family: system-ui, sans-serif;
+        visibility: hidden;
+        animation: reveal-loader 0s 300ms forwards;
+      }
+      @keyframes reveal-loader { to { visibility: visible; } }
+      #loading-title { font-size: 1.875rem; letter-spacing: -.03em; margin: 1rem 0 .5rem; }
+      #loading-status { margin: 1rem 0; }
+      #loading-status span {
+        display: inline-block;
+        width: .625rem;
+        height: .625rem;
+        margin: .25rem;
         border-radius: 50%;
-        animation: spin 1.5s infinite linear;
+        background: #cb145c;
       }
-
-      .loading-screen h1 {
-        color: var(--miku-lavender);
-        font-size: 24px;
-        margin-bottom: 8px;
-        text-shadow: none;
+      @media (prefers-reduced-motion: no-preference) {
+        #loading-status span { animation: bounce-dot 1s infinite alternate; }
+        #loading-status span:nth-child(2) { animation-delay: .2s; }
+        #loading-status span:last-child { animation-delay: .4s; }
       }
-
-      .loading-screen p {
-        color: var(--miku-pink);
-        font-weight: bold;
-        font-size: 14px;
-        letter-spacing: 1px;
-      }
-
-      .loading-retry {
-        border: 0;
-        border-radius: 999px;
-        padding: 10px 18px;
-        background: var(--miku-teal);
-        color: white;
-        font: inherit;
-        font-weight: 700;
-        cursor: pointer;
-      }
-
-      .loading-retry[hidden] {
-        display: none;
-      }
-
-      @keyframes spin {
-        0% { transform: rotate(0deg); }
-        100% { transform: rotate(360deg); }
-      }
-
-      @keyframes bounce {
-        0%, 100% { transform: translateY(0); }
-        50% { transform: translateY(-10px); }
-      }
+      @keyframes bounce-dot { 60%, 100% { transform: translateY(-7px); } }
+      #loading-retry { background:var(--miku-teal); padding:.8rem; border:0; border-radius:.5rem; color:#381830; }
     </style>
   </head>
   <body>
-    <div class="loading-screen" id="loading-screen">
-      <div class="miku-loader">
-        <img src="/icons/miku-192.png" alt="Miku" />
-      </div>
-      <h1 id="loading-title">Miku Miku Crawler</h1>
-      <p id="loading-status">LOADING...</p>
-      <button class="loading-retry" id="loading-retry" type="button" hidden>Reload</button>
+    <div id="loading-screen">
+      <img src="/icons/miku-192.png" width="80" height="80" alt="" />
+      <h1 id="loading-title">Loading crawler…</h1>
+      <p id="loading-status" role="status"><span></span><span></span><span></span></p>
+      <button id="loading-retry" type="button" hidden>Reload</button>
     </div>
 
     <div id="root"></div>

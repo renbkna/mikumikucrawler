@@ -3,7 +3,7 @@ import net from "node:net";
 const UNIDENTIFIED_CLIENT_KEY = "unidentified-client";
 
 interface RateLimitIdentityInput {
-	directAddress?: string;
+	directAddress?: string | undefined;
 	forwardedFor?: string | null;
 	trustRenderProxy: boolean;
 }

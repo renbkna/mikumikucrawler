@@ -1,5 +1,4 @@
 import type {
-	CrawlCounters,
 	CrawlOptions,
 	CrawlStatus,
 	CrawlSummary,
@@ -13,8 +12,8 @@ import {
 } from "../../shared/contracts/index.js";
 import type { Logger } from "../config/logging.js";
 import { CRAWL_QUEUE_CONSTANTS } from "../constants.js";
-import type { DomainStateRecord } from "../domain/crawl/CrawlState.js";
 import { RobotsService } from "../domain/crawl/RobotsService.js";
+import { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
 import type { HttpClient } from "../outbound/HttpClient.js";
 import type { DurableStorageBudget } from "../storage/DurableStorageBudget.js";
 import type { StorageRepos } from "../storage/db.js";
@@ -34,7 +33,6 @@ interface CreateCrawlManagerOptions {
 
 interface RuntimeOwner {
 	discard(): void;
-	runtime: CrawlRuntime;
 	start(): void;
 }
 
@@ -50,9 +48,7 @@ export type StopCrawlResult =
 	| { type: "stopped"; crawl: CrawlSummary };
 
 export type DeleteCrawlResult =
-	| { type: "not-found" }
-	| { type: "active"; crawl: CrawlSummary }
-	| { type: "deleted" };
+	{ type: "not-found" } | { type: "active"; crawl: CrawlSummary } | { type: "deleted" };
 
 export class CrawlManagerClosingError extends Error {
 	constructor() {
@@ -77,12 +73,13 @@ export class CrawlRuntimeCapacityError extends Error {
 
 export class CrawlManager {
 	private closing = false;
+	private readonly browserHost: BrowserHost;
 	private readonly robotsService: RobotsService;
 	private readonly pdfWorkBudget = new WorkPermitPool(1);
 	private readonly runtimes = new Map<string, CrawlRuntime>();
-	private readonly runtimeOwners = new Map<string, symbol>();
 
 	constructor(private readonly deps: CreateCrawlManagerOptions) {
+		this.browserHost = new BrowserHost(deps.logger);
 		this.robotsService = new RobotsService(deps.httpClient, deps.logger);
 	}
 
@@ -128,23 +125,25 @@ export class CrawlManager {
 	}
 
 	private assertRuntimeCapacity(): void {
-		if (this.runtimes.size >= CRAWL_QUEUE_CONSTANTS.MAX_ACTIVE_RUNTIMES) {
+		if (this.activeRuntimeCount >= CRAWL_QUEUE_CONSTANTS.MAX_ACTIVE_RUNTIMES) {
 			throw new CrawlRuntimeCapacityError();
 		}
 	}
 
 	/** True while a runtime publishes events for the crawl. */
 	hasLiveRuntime(crawlId: string): boolean {
-		return this.runtimes.has(crawlId);
+		return this.runtimes.get(crawlId)?.isActive === true;
 	}
 
 	get activeRuntimeCount(): number {
-		return this.runtimes.size;
+		let count = 0;
+		for (const runtime of this.runtimes.values()) if (runtime.isActive) count++;
+		return count;
 	}
 
 	recoverOrphanedActiveCrawls(): void {
 		for (const crawl of this.deps.repos.crawlRuns.listActive()) {
-			if (this.runtimes.has(crawl.id)) {
+			if (this.hasLiveRuntime(crawl.id)) {
 				continue;
 			}
 
@@ -160,63 +159,34 @@ export class CrawlManager {
 		}
 	}
 
-	private createRuntime(
-		crawlId: string,
-		options: CrawlOptions,
-		config: {
-			resume: boolean;
-			/** The last durable event sequence; the runtime continues numbering after it. */
-			eventSequence: number;
-			initialCounters?: CrawlCounters;
-			initialStartedAtMs?: number;
-			initialDomainStates?: DomainStateRecord[];
-		},
-	): RuntimeOwner {
-		const owner = Symbol(crawlId);
-		let runtime!: CrawlRuntime;
-		const releaseRegistry = () => {
-			if (this.runtimeOwners.get(crawlId) === owner && this.runtimes.get(crawlId) === runtime) {
-				this.runtimes.delete(crawlId);
-			}
-		};
-		const releaseOwnership = () => {
-			if (this.runtimeOwners.get(crawlId) !== owner) return;
-			releaseRegistry();
-			this.runtimeOwners.delete(crawlId);
+	private createRuntime(crawl: CrawlSummary): RuntimeOwner {
+		const { id: crawlId, options } = crawl;
+		const releaseOwnership = (): void => {
+			// A paused-event subscriber can already have replaced this runtime.
+			if (this.runtimes.get(crawlId) !== runtime) return;
+			this.runtimes.delete(crawlId);
 			this.deps.storageBudget.release(crawlId);
 			// Subscribers exist only while a runtime publishes; a settled crawl is read from snapshots.
 			this.deps.eventStream.closeCrawl(crawlId);
 		};
-		runtime = new CrawlRuntime({
-			crawlId,
-			options,
+		const runtime = new CrawlRuntime(crawl, {
 			logger: this.deps.logger,
 			repos: this.deps.repos,
 			reserveStorage: (pagesScanned) => this.reserveStorage(crawlId, options, pagesScanned),
 			eventStream: this.deps.eventStream,
 			httpClient: this.deps.httpClient,
 			robotsService: this.robotsService,
+			browserHost: this.browserHost,
 			acquirePdfWork: this.pdfWorkBudget.acquire,
 			allowLocalhostSeed: this.deps.allowLocalhostSeed ?? false,
-			...(config.initialCounters !== undefined ? { initialCounters: config.initialCounters } : {}),
-			...(config.initialStartedAtMs !== undefined
-				? { initialStartedAtMs: config.initialStartedAtMs }
-				: {}),
-			...(config.initialDomainStates !== undefined
-				? { initialDomainStates: config.initialDomainStates }
-				: {}),
-			resume: config.resume,
-			eventSequence: config.eventSequence,
-			onInactive: releaseRegistry,
 			onSettled: releaseOwnership,
 		});
-		this.runtimeOwners.set(crawlId, owner);
 		this.runtimes.set(crawlId, runtime);
 		return {
 			discard: releaseOwnership,
-			runtime,
 			start: () => {
 				void runtime.start().catch((error) => {
+					if (this.runtimes.get(crawlId) !== runtime) return;
 					try {
 						const persisted = this.deps.repos.crawlRuns.getById(crawlId);
 						if (persisted && isActiveCrawlStatus(persisted.status)) {
@@ -227,7 +197,7 @@ export class CrawlManager {
 						}
 						releaseOwnership();
 					} catch (recoveryError) {
-						// ponytail: keep the failed runtime as the in-process owner when SQLite
+						// Keep the failed runtime as the in-process owner when SQLite
 						// cannot persist containment; process restart owns durable orphan recovery.
 						this.deps.logger.error(
 							`[Runtime] Failed to quarantine ${crawlId}; retaining ownership until process restart: ${getErrorMessage(recoveryError)}`,
@@ -254,10 +224,7 @@ export class CrawlManager {
 		this.admitRuntime(crawlId, options, 0, () => {
 			const record = this.deps.repos.crawlRuns.createRun(crawlId, options);
 			return {
-				owner: this.createRuntime(crawlId, record.options, {
-					resume: false,
-					eventSequence: record.eventSequence,
-				}),
+				owner: this.createRuntime(record),
 				rollback: () => this.deps.repos.crawlRuns.deleteRun(crawlId),
 			};
 		});
@@ -277,7 +244,7 @@ export class CrawlManager {
 		}
 
 		const runtime = this.runtimes.get(crawlId);
-		if (!runtime) {
+		if (!runtime?.isActive) {
 			return { type: "not-active", crawl: record };
 		}
 
@@ -300,7 +267,7 @@ export class CrawlManager {
 
 		const record = this.deps.repos.crawlRuns.getById(crawlId);
 		if (!record) return { type: "not-found" };
-		if (this.runtimes.has(crawlId)) {
+		if (this.hasLiveRuntime(crawlId)) {
 			return { type: "already-active", crawl: record };
 		}
 		if (!isResumableCrawlStatus(record.status)) {
@@ -308,13 +275,7 @@ export class CrawlManager {
 		}
 		this.assertRuntimeCapacity();
 		this.admitRuntime(crawlId, record.options, record.counters.pagesScanned, () => ({
-			owner: this.createRuntime(crawlId, record.options, {
-				resume: true,
-				eventSequence: record.eventSequence,
-				initialCounters: record.counters,
-				initialStartedAtMs: record.startedAt === null ? undefined : Date.parse(record.startedAt),
-				initialDomainStates: this.deps.repos.crawlDomainState.listByCrawlId(crawlId),
-			}),
+			owner: this.createRuntime(record),
 		}));
 		return {
 			type: "resumed",
@@ -337,7 +298,7 @@ export class CrawlManager {
 	delete(crawlId: string): DeleteCrawlResult {
 		const record = this.deps.repos.crawlRuns.getById(crawlId);
 		if (!record) return { type: "not-found" };
-		if (this.runtimes.has(crawlId) || isActiveCrawlStatus(record.status)) {
+		if (this.hasLiveRuntime(crawlId) || isActiveCrawlStatus(record.status)) {
 			return { type: "active", crawl: record };
 		}
 
@@ -348,7 +309,7 @@ export class CrawlManager {
 
 	async shutdownAll(): Promise<void> {
 		this.closing = true;
-		const runtimes = [...this.runtimes.values()];
+		const runtimes = [...this.runtimes.values()].filter((runtime) => runtime.isActive);
 		const robotsShutdown = this.robotsService.close();
 		const interruptions: Promise<void>[] = [];
 		for (const runtime of runtimes) {

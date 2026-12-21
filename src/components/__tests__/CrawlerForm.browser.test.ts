@@ -7,16 +7,14 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {CrawlerForm} from ${JSON.stringify(new URL("../CrawlerForm.tsx", import.meta.url).pathname)};
 const h = React.createElement;
-const options = {target: '', crawlMethod: 'links', crawlDepth: 1, crawlDelay: 0, maxPages: 1,
-  maxPagesPerDomain: 0, maxConcurrentRequests: 1, retryLimit: 0, dynamic: false,
-  respectRobots: true, contentOnly: false, saveMedia: false};
 window.starts = [];
+document.addEventListener("submit",event=>{window.prevented=event.defaultPrevented;event.preventDefault()});
 function Probe() {
   const [target, setTarget] = React.useState('');
-  return h(CrawlerForm, {target, setTarget, crawlOptions: options, isAttacking: false,
-    canStart: true, canForceStop: false, canPause: false,
-    startAttack(isQuick) { window.starts.push(isQuick ? 'quick' : 'full'); }, pauseAttack() {},
-    forceStopAttack() {}, setOpenedConfig() {}, connectionState: 'connected'});
+  return h(CrawlerForm, {target, setTarget,
+    canStart: !window.busy,
+    onStart(isQuick) { window.starts.push(isQuick ? 'quick' : 'full'); },
+     onConfigure() {}});
 }
 createRoot(document.getElementById('root')).render(h(Probe));
 `;
@@ -49,12 +47,27 @@ test("starting with an invalid target shows the error instead of starting", asyn
 		await field.fill("ftp://example.com");
 		await field.press("Enter");
 		expect(await page.locator("#target-url-error").count(), "Enter submits and reveals").toBe(1);
-		await page.getByRole("button", { name: "Lightning Strike Attack (Skip Animation)" }).click();
+		await page.getByRole("button", { name: "Quick launch without animation or audio" }).click();
 		expect(await page.evaluate("starts")).toEqual([]);
 
 		await field.fill("https://example.com/");
+		expect(
+			await page.getByRole("button", { name: "Miku Miku Beam!", exact: true }).isEnabled(),
+		).toBe(true);
 		await field.press("Enter");
-		await page.getByRole("button", { name: "Lightning Strike Attack (Skip Animation)" }).click();
+		await page.getByRole("button", { name: "Quick launch without animation or audio" }).click();
+		expect(await page.evaluate("starts")).toEqual(["full", "quick"]);
+		expect(await page.evaluate("prevented")).toBe(true);
+		// Browser-native disabled controls do not prevent form.requestSubmit().
+		await page.evaluate("window.busy=true;window.prevented=false");
+		await field.fill("example.org");
+		expect(await field.isDisabled()).toBe(true);
+		await field.evaluate((input) => {
+			if (!(input instanceof HTMLInputElement) || !input.form)
+				throw new Error("Missing target form");
+			input.form.requestSubmit();
+		});
+		expect(await page.evaluate("prevented")).toBe(true);
 		expect(await page.evaluate("starts")).toEqual(["full", "quick"]);
 	});
 });

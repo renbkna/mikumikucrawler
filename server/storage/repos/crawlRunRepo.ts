@@ -129,17 +129,17 @@ function requireResumable(crawl: CrawlSummary): ResumableCrawlSummary {
 	return { ...crawl, status: crawl.status, resumable: true };
 }
 
-/** Converts an RFC 3339 filter bound to SQLite's second-precision CURRENT_TIMESTAMP text. */
-function toSqliteDateTime(value: string, bound: "lower" | "upper"): string {
-	const milliseconds = Date.parse(value);
+/** Rounds a filter bound for the inclusive comparison against SQLite whole seconds. */
+function listBound(value: string, bound: "from" | "to"): Date {
+	// Parse whole seconds separately so Date cannot truncate a positive
+	// sub-millisecond fraction onto the stored second.
+	const whole = value.replace(/\.\d+/, "");
+	const milliseconds = Date.parse(whole);
 	if (Number.isNaN(milliseconds)) {
 		throw new Error(`Crawl list bound is not a date-time: ${value}`);
 	}
-	const rounded =
-		bound === "lower"
-			? Math.ceil(milliseconds / 1_000) * 1_000
-			: Math.floor(milliseconds / 1_000) * 1_000;
-	return new Date(rounded).toISOString().slice(0, 19).replace("T", " ");
+	const rounded = bound === "from" && /\.\d*[1-9]/.test(value) ? milliseconds + 1000 : milliseconds;
+	return new Date(rounded);
 }
 
 export function createCrawlRunRepo(
@@ -151,9 +151,6 @@ export function createCrawlRunRepo(
 	);
 	const getRun = db.prepare<CrawlRunRow, [string]>("SELECT * FROM crawl_runs WHERE id = ? LIMIT 1");
 	const deleteRun = db.prepare<never, [string]>("DELETE FROM crawl_runs WHERE id = ?");
-	const clearTerminalUrls = db.prepare<never, [string]>(
-		"DELETE FROM crawl_terminal_urls WHERE crawl_id = ?",
-	);
 	const clearDomainState = db.prepare<never, [string]>(
 		"DELETE FROM crawl_domain_state WHERE crawl_id = ?",
 	);
@@ -187,7 +184,7 @@ export function createCrawlRunRepo(
 	const advanceSequence = db.prepare<never, [number, string, number]>(`
 		UPDATE crawl_runs
 		SET event_sequence = ?, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND event_sequence <= ?
+		WHERE id = ? AND event_sequence + 1 = ?
 	`);
 
 	function getById(id: string): CrawlSummary | null {
@@ -233,7 +230,6 @@ export function createCrawlRunRepo(
 			if (result.changes !== 1) throw new Error(`Crawl run ${id} does not exist`);
 			if (isTerminalCrawlStatus(status)) {
 				queue.clear(id);
-				clearTerminalUrls.run(id);
 				clearDomainState.run(id);
 			}
 		},
@@ -262,13 +258,18 @@ export function createCrawlRunRepo(
 				clauses.push("status = ?");
 				params.push(options.status);
 			}
-			if (options.from) {
-				clauses.push("updated_at >= ?");
-				params.push(toSqliteDateTime(options.from, "lower"));
-			}
-			if (options.to) {
-				clauses.push("updated_at <= ?");
-				params.push(toSqliteDateTime(options.to, "upper"));
+			for (const bound of ["from", "to"] as const) {
+				const value = options[bound];
+				if (value === undefined) continue;
+				const date = listBound(value, bound);
+				// Expanded ISO years have a leading sign and cannot be sorted as SQLite timestamps.
+				const year = date.getUTCFullYear();
+				if (year < 0 || year > 9999) {
+					if (bound === "from" ? year > 9999 : year < 0) return [];
+					continue;
+				}
+				clauses.push(bound === "from" ? "updated_at >= ?" : "updated_at <= ?");
+				params.push(date.toISOString().slice(0, 19).replace("T", " "));
 			}
 			const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
 			return db
@@ -286,7 +287,7 @@ export function createCrawlRunRepo(
 		},
 		/**
 		 * Moves an existing run to `status`. Terminal statuses also discard the run's
-		 * queue, terminal-URL, and scheduler state in the same transaction.
+		 * queue and scheduler state, retaining URL outcomes in the same transaction.
 		 */
 		transition(
 			id: string,

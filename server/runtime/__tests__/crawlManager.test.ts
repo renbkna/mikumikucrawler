@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { CrawlCounters, CrawlOptions } from "../../../shared/contracts/index.js";
 import {
+	createCrawlOptionsFixture,
 	htmlDocumentResponse,
 	htmlResponse,
 	silentLogger,
@@ -21,38 +22,8 @@ import {
 import { CrawlRuntime } from "../CrawlRuntime.js";
 import { EventStream } from "../EventStream.js";
 
-function createRobotsService(httpClient: HttpClient): RobotsService {
-	return new RobotsService(httpClient, silentLogger);
-}
-
-function createOptions(target = "https://example.com"): {
-	target: string;
-	crawlMethod: "links";
-	crawlDepth: number;
-	crawlDelay: number;
-	maxPages: number;
-	maxPagesPerDomain: number;
-	maxConcurrentRequests: number;
-	retryLimit: number;
-	dynamic: boolean;
-	respectRobots: boolean;
-	contentOnly: boolean;
-	saveMedia: boolean;
-} {
-	return {
-		target: new URL(target).toString(),
-		crawlMethod: "links",
-		crawlDepth: 2,
-		crawlDelay: 200,
-		maxPages: 2,
-		maxPagesPerDomain: 0,
-		maxConcurrentRequests: 1,
-		retryLimit: 0,
-		dynamic: false,
-		respectRobots: false,
-		contentOnly: false,
-		saveMedia: false,
-	};
+function createOptions(target = "https://example.com"): CrawlOptions {
+	return createCrawlOptionsFixture({ target: new URL(target).href, crawlDepth: 2, maxPages: 2 });
 }
 
 function createManager(
@@ -93,13 +64,27 @@ function lastPublishedSequence(eventStream: EventStream, crawlId: string): numbe
 	return publishedSequences.get(eventStream)?.get(crawlId) ?? 0;
 }
 
-/** The manager-owned reservation policy, for runtimes constructed without a manager. */
-function reserveStorageFor(storage: Storage, crawlId: string) {
-	return (pagesScanned: number) => {
-		const crawl = storage.repos.crawlRuns.getById(crawlId);
-		if (!crawl) throw new Error(`Test crawl ${crawlId} does not exist`);
-		storage.budget.reserve(crawlId, { maxPages: crawl.options.maxPages, pagesScanned });
-	};
+/** Direct runtime tests drive startup and cleanup races without a manager. */
+function runtimeFor(
+	storage: Storage,
+	crawlId: string,
+	eventStream: EventStream,
+	httpClient: HttpClient,
+	overrides: { dynamicRenderer?: CrawlRenderer; allowLocalhostSeed?: boolean } = {},
+): CrawlRuntime {
+	const crawl = storage.repos.crawlRuns.getById(crawlId);
+	if (!crawl) throw new Error(`Missing test crawl ${crawlId}`);
+	return new CrawlRuntime(crawl, {
+		logger: silentLogger,
+		repos: storage.repos,
+		reserveStorage: (pagesScanned) =>
+			storage.budget.reserve(crawlId, { maxPages: crawl.options.maxPages, pagesScanned }),
+		eventStream,
+		httpClient,
+		robotsService: new RobotsService(httpClient, silentLogger),
+		onSettled: () => storage.budget.release(crawlId),
+		...overrides,
+	});
 }
 
 function createCrawl(manager: CrawlManager, options: CrawlOptions) {
@@ -122,15 +107,44 @@ function createCleanupControlledRenderer(
 }
 
 describe("crawl manager contract", () => {
+	test("direct runtime construction rejects an active or completed crawl", () => {
+		const storage = createInMemoryStorage();
+		try {
+			const { crawlRuns } = storage.repos;
+			const id = "invalid-start";
+			crawlRuns.createRun(id, createOptions());
+			for (const status of ["running", "completed"] as const) {
+				crawlRuns.transition(id, status);
+				expect(() => runtimeFor(storage, id, new EventStream(), successfulHtmlHttpClient)).toThrow(
+					`Cannot start runtime from ${status}`,
+				);
+			}
+		} finally {
+			storage.close();
+		}
+	});
+
 	test("create -> run -> complete", async () => {
 		const { manager, storage, eventStream } = createManager();
-		const created = createCrawl(manager, createOptions());
-
+		const id = crypto.randomUUID();
+		const messages: string[] = [];
+		const progress: number[] = [];
+		let terminal: CrawlCounters | undefined;
+		eventStream.subscribe(id, (event) => {
+			if (event.type === "crawl.log") messages.push(event.payload.message);
+			if (event.type === "crawl.progress") progress.push(event.payload.counters.pagesScanned);
+			if (event.type === "crawl.completed") terminal = event.payload.counters;
+		});
+		const created = manager.create(id, createOptions());
 		const completed = await waitFor(
 			() => storage.repos.crawlRuns.getById(created.id),
 			(run) => run?.status === "completed",
 		);
 
+		expect(messages).toContain("[HTTP] https://example.com/");
+		expect(progress[0]).toBe(0);
+		expect(progress.at(-1)).toBe(1);
+		expect(terminal).toEqual(completed?.counters);
 		expect(completed?.counters.pagesScanned).toBe(1);
 		expect(completed?.counters.pagesScanned).toBe(
 			(completed?.counters.successCount ?? 0) +
@@ -210,19 +224,8 @@ describe("crawl manager contract", () => {
 			respectRobots: true,
 		};
 		storage.repos.crawlRuns.createRun(crawlId, options);
-		const runtime = new CrawlRuntime({
-			crawlId,
-			options,
-			logger: silentLogger,
-			repos: storage.repos,
-			reserveStorage: reserveStorageFor(storage, crawlId),
-			eventStream,
-			httpClient,
-			robotsService: createRobotsService(httpClient),
+		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient, {
 			allowLocalhostSeed: true,
-			resume: false,
-			eventSequence: 0,
-			onSettled: () => {},
 		});
 
 		await runtime.start();
@@ -353,6 +356,12 @@ describe("crawl manager contract", () => {
 			{ length: CRAWL_QUEUE_CONSTANTS.MAX_ACTIVE_RUNTIMES },
 			(_, index) => createCrawl(manager, createOptions(`https://capacity-${index}.example`)).id,
 		);
+		const saved = storage.repos.crawlRuns.createRun("at-capacity", createOptions());
+		storage.repos.crawlRuns.transition(saved.id, "paused");
+		expect(() => manager.resume(saved.id)).toThrow(CrawlRuntimeCapacityError);
+		expect(manager.get(saved.id)?.status).toBe("paused");
+		manager.recoverOrphanedActiveCrawls();
+		for (const id of activeIds) expect(manager.get(id)?.status).toBe("starting");
 		const rejectedId = crypto.randomUUID();
 
 		expect(() =>
@@ -399,10 +408,11 @@ describe("crawl manager contract", () => {
 		expect(storage.budget.usage().reservedBytes).toBe(0);
 	});
 
-	test("unexpected redirected processing failures retain the authorized destination domain", async () => {
+	test("failed child admission interrupts without consuming the redirected parent", async () => {
 		const storage = createInMemoryStorage();
 		const httpClient: HttpClient = {
 			fetch: async (request) => {
+				request.onRedirect?.("https://final.example/page");
 				await request.authorizeRedirect?.({
 					fromUrl: request.url,
 					toUrl: "https://final.example/page",
@@ -417,35 +427,53 @@ describe("crawl manager contract", () => {
 				);
 			},
 		};
-		const { eventStream, manager } = createManager(httpClient, storage);
+		const { manager } = createManager(httpClient, storage);
 		const crawlId = crypto.randomUUID();
-		let terminalAtProgress: ReturnType<typeof storage.repos.crawlItems.listTerminalUrls> = [];
-		const unsubscribe = eventStream.subscribe(crawlId, (event) => {
-			if (event.type === "crawl.progress" && event.payload.counters.pagesScanned === 1) {
-				terminalAtProgress = storage.repos.crawlItems.listTerminalUrls(crawlId);
-			}
-		});
 		const created = manager.create(crawlId, {
 			...createOptions("https://redirected.example"),
-			crawlMethod: "full",
+			followExternalLinks: true,
 			maxPagesPerDomain: 1,
 		});
 
 		await waitFor(
-			() => storage.repos.crawlRuns.getById(created.id),
-			(crawl) => crawl?.status === "completed",
+			() => manager.get(created.id),
+			(run) => run?.status === "interrupted",
 		);
-		unsubscribe();
-		expect(terminalAtProgress).toEqual([
-			{
-				url: "https://redirected.example/",
-				outcome: "failure",
-				domainBudgetCharged: true,
-				chargedDomain: "final.example",
-			},
+		expect(storage.repos.crawlItems.listResults(crawlId)).toEqual([]);
+		expect(storage.repos.crawlQueue.listPending(crawlId).map((item) => item.url)).toEqual([
+			created.target,
 		]);
 	});
-
+	test("a failed retry write keeps the pending URL resumable", async () => {
+		let retry = true;
+		const { manager, storage } = createManager({
+			fetch: async () => (retry ? new Response("retry", { status: 503 }) : htmlResponse()),
+		});
+		const reschedule = storage.repos.crawlQueue.reschedule;
+		const id = crypto.randomUUID();
+		storage.repos.crawlQueue.reschedule = () => {
+			throw new Error("retry write failed");
+		};
+		manager.create(id, { ...createOptions(), retryLimit: 3 });
+		const run = await waitFor(
+			() => manager.get(id),
+			(run) => run?.status === "interrupted",
+		);
+		expect(run?.stopReason).toContain("retry write failed");
+		expect(run?.counters.pagesScanned).toBe(0);
+		expect(storage.repos.crawlItems.listResults(id)).toEqual([]);
+		expect(storage.repos.crawlQueue.listPending(id)).toMatchObject([{ retries: 0 }]);
+		storage.repos.crawlQueue.reschedule = reschedule;
+		retry = false;
+		expect(manager.resume(id).type).toBe("resumed");
+		await waitFor(
+			() => manager.get(id),
+			(run) => run?.status === "completed",
+		);
+		expect(storage.repos.crawlItems.listResults(id)).toMatchObject([
+			{ outcome: "success", retries: 0 },
+		]);
+	});
 	test("create and accepted resume retries preserve one caller-owned identity", async () => {
 		let releaseFetch!: () => void;
 		const httpClient: HttpClient = {
@@ -517,22 +545,7 @@ describe("crawl manager contract", () => {
 			}
 		});
 
-		const runtime = new CrawlRuntime({
-			crawlId,
-			options: {
-				...createOptions(),
-				target: "https://sequence.example",
-			},
-			logger: silentLogger,
-			repos: storage.repos,
-			reserveStorage: reserveStorageFor(storage, crawlId),
-			eventStream,
-			httpClient,
-			robotsService: createRobotsService(httpClient),
-			resume: false,
-			eventSequence: 0,
-			onSettled: () => {},
-		});
+		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient);
 		await runtime.start();
 		unsubscribe();
 
@@ -581,12 +594,48 @@ describe("crawl manager contract", () => {
 		).toBe(true);
 	});
 
-	test("page events expose the identity and exact count from the committed page transaction", async () => {
-		const httpClient: HttpClient = {
-			fetch: async () => htmlResponse("Hello world"),
+	test("page and settled events deliver the committed sequence without a second write", async () => {
+		const { manager, storage, eventStream } = createManager();
+		const runs = storage.repos.crawlRuns;
+		const advance = runs.advanceEventSequence;
+		const duplicates: number[] = [];
+		runs.advanceEventSequence = (id, sequence) => {
+			if (runs.getById(id)?.eventSequence === sequence) duplicates.push(sequence);
+			advance(id, sequence);
 		};
-		const { manager, storage, eventStream } = createManager(httpClient);
-		const created = createCrawl(manager, createOptions("https://page-count.example"));
+		const observed: Array<[string, number, number | undefined]> = [];
+		eventStream.subscribe("single-write", (event) => {
+			observed.push([event.type, event.sequence, runs.getById(event.crawlId)?.eventSequence]);
+		});
+		manager.create("single-write", createOptions());
+		await waitFor(
+			() => manager.get("single-write"),
+			(run) => run?.status === "completed",
+		);
+		expect(observed.map(([type]) => type)).toContain("crawl.page");
+		expect(observed.at(-1)?.[0]).toBe("crawl.completed");
+		for (const [, sequence, persisted] of observed) expect(persisted).toBe(sequence);
+		expect(duplicates).toEqual([]);
+	});
+
+	test("page events expose the identity and exact count from the committed page transaction", async () => {
+		const { manager, storage, eventStream } = createManager({
+			fetch: async ({ url }) => {
+				switch (new URL(url).pathname) {
+					case "/":
+						return htmlResponse('<a href="/missing">missing</a><a href="/next">next</a>');
+					case "/missing":
+						return new Response("missing", { status: 404 });
+					default:
+						return htmlResponse("Hello world");
+				}
+			},
+		});
+		const created = createCrawl(manager, {
+			...createOptions("https://page-count.example"),
+			maxConcurrentRequests: 1,
+			maxPages: 3,
+		});
 		const observedPages: Array<{
 			eventId: number;
 			durableId: number;
@@ -596,7 +645,7 @@ describe("crawl manager contract", () => {
 		const unsubscribe = eventStream.subscribe(created.id, (event) => {
 			if (event.type !== "crawl.page") return;
 			const durableSnapshot = storage.repos.pages.listSnapshot(created.id);
-			const durablePage = durableSnapshot.pages[0];
+			const durablePage = durableSnapshot.pages.find((page) => page.url === event.payload.url);
 			if (!durablePage)
 				throw new Error("Persisted page event was published before its durable row");
 			observedPages.push({
@@ -613,13 +662,43 @@ describe("crawl manager contract", () => {
 		);
 		unsubscribe();
 
-		expect(observedPages).toHaveLength(1);
-		const observedPage = observedPages[0];
-		if (!observedPage) throw new Error("Expected one persisted page event");
-		expect(observedPage.eventId).toBeGreaterThan(0);
-		expect(observedPage.eventId).toBe(observedPage.durableId);
-		expect(observedPage.eventCount).toBe(observedPage.durableCount);
-		expect(observedPage.eventCount).toBe(1);
+		expect(manager.get(created.id)?.counters.pagesScanned).toBe(3);
+		expect(observedPages.map((page) => page.eventCount)).toEqual([1, 2]);
+		for (const observedPage of observedPages) {
+			expect(observedPage.eventId).toBeGreaterThan(0);
+			expect(observedPage.eventId).toBe(observedPage.durableId);
+			expect(observedPage.eventCount).toBe(observedPage.durableCount);
+		}
+	});
+
+	test("live page events retain the actual discovery parent across depths", async () => {
+		const { manager, eventStream } = createManager({
+			fetch: async ({ url }) =>
+				htmlResponse(
+					new URL(url).pathname === "/"
+						? '<a href="/music">Music</a>'
+						: '<a href="/single">Single</a>',
+				),
+		});
+		const id = crypto.randomUUID();
+		const edges: Array<[string, string | undefined]> = [];
+		const unsubscribe = eventStream.subscribe(id, (event) => {
+			if (event.type === "crawl.page") edges.push([event.payload.url, event.payload.parentUrl]);
+		});
+		try {
+			manager.create(id, { ...createOptions(), maxPages: 3 });
+			await waitFor(
+				() => manager.get(id),
+				(run) => run?.status === "completed",
+			);
+			expect(edges).toEqual([
+				["https://example.com/", undefined],
+				["https://example.com/music", "https://example.com/"],
+				["https://example.com/single", "https://example.com/music"],
+			]);
+		} finally {
+			unsubscribe();
+		}
 	});
 
 	test("completed event subscribers observe the terminal persisted status", async () => {
@@ -643,22 +722,7 @@ describe("crawl manager contract", () => {
 			rowAtCompletedEvent = row ? { status: row.status, eventSequence: row.eventSequence } : null;
 		});
 
-		const runtime = new CrawlRuntime({
-			crawlId,
-			options: {
-				...createOptions(),
-				target: "https://complete.example",
-			},
-			logger: silentLogger,
-			repos: storage.repos,
-			reserveStorage: reserveStorageFor(storage, crawlId),
-			eventStream,
-			httpClient,
-			robotsService: createRobotsService(httpClient),
-			resume: false,
-			eventSequence: 0,
-			onSettled: () => {},
-		});
+		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient);
 		await runtime.start();
 		unsubscribe();
 
@@ -685,22 +749,7 @@ describe("crawl manager contract", () => {
 			}
 		});
 
-		const runtime = new CrawlRuntime({
-			crawlId,
-			options: {
-				...createOptions(),
-				target: "https://complete.example",
-			},
-			logger: silentLogger,
-			repos: storage.repos,
-			reserveStorage: reserveStorageFor(storage, crawlId),
-			eventStream,
-			httpClient,
-			robotsService: createRobotsService(httpClient),
-			resume: false,
-			eventSequence: 0,
-			onSettled: () => {},
-		});
+		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient);
 		await runtime.start();
 		unsubscribe();
 
@@ -731,22 +780,7 @@ describe("crawl manager contract", () => {
 			rowAtFailedEvent = row ? { status: row.status, eventSequence: row.eventSequence } : null;
 		});
 
-		const runtime = new CrawlRuntime({
-			crawlId,
-			options: {
-				...createOptions(),
-				target: "https://fail.example",
-			},
-			logger: silentLogger,
-			repos: storage.repos,
-			reserveStorage: reserveStorageFor(storage, crawlId),
-			eventStream,
-			httpClient,
-			robotsService: createRobotsService(httpClient),
-			resume: false,
-			eventSequence: 0,
-			onSettled: () => {},
-		});
+		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient);
 		await runtime.start();
 		unsubscribe();
 
@@ -823,6 +857,55 @@ describe("crawl manager contract", () => {
 		expect(storage.repos.crawlQueue.listPending(created.id)).toHaveLength(1);
 	});
 
+	test.each(["reservation", "progress"])(
+		"a post-commit %s failure delivers the result or exposes a sequence gap",
+		async (fault) => {
+			const { manager, storage, eventStream } = createManager();
+			const id = crypto.randomUUID();
+			const events: { type: string; sequence: number; url?: string }[] = [];
+			eventStream.subscribe(id, (event) => {
+				events.push({
+					type: event.type,
+					sequence: event.sequence,
+					...(event.type === "crawl.progress" && event.payload.result
+						? { url: event.payload.result.url }
+						: {}),
+				});
+				if (event.type === "crawl.page" && fault === "progress") {
+					storage.repos.crawlRuns.advanceEventSequence = () => {
+						throw new Error("progress failed");
+					};
+				}
+			});
+			const reserve = storage.budget.reserve.bind(storage.budget);
+			storage.budget.reserve = (key, request, establish) => {
+				if (fault === "reservation" && request.pagesScanned > 0)
+					throw new Error("reservation failed");
+				reserve(key, request, establish);
+			};
+			const created = manager.create(id, createOptions());
+			const failed = await waitFor(
+				() => manager.get(id),
+				(run) => run?.status === "failed",
+			);
+			if (!failed) throw new Error("Missing failed crawl");
+			expect(failed.stopReason).toBe(`${fault} failed`);
+			expect(storage.repos.crawlItems.listResults(id)).toMatchObject([
+				{ url: created.target, outcome: "success" },
+			]);
+			expect(events.at(-1)).toEqual({ type: "crawl.failed", sequence: failed.eventSequence });
+			const page = events.find((event) => event.type === "crawl.page");
+			if (!page) throw new Error("Missing page event");
+			expect(failed.eventSequence).toBe(page.sequence + 2);
+			if (fault === "reservation")
+				expect(events.at(-2)).toEqual({
+					type: "crawl.progress",
+					sequence: page.sequence + 1,
+					url: created.target,
+				});
+			else expect(events.at(-2)).toBe(page);
+		},
+	);
 	test("item completion write failure does not persist uncommitted counters", async () => {
 		const httpClient: HttpClient = {
 			fetch: async () => htmlResponse("committed nowhere"),
@@ -855,30 +938,30 @@ describe("crawl manager contract", () => {
 	});
 
 	test("worker failure drains active workers before publishing failed terminal event", async () => {
-		let secondWorkerStarted!: () => void;
-		const secondWorkerStartedPromise = new Promise<void>((resolve) => {
-			secondWorkerStarted = resolve;
-		});
+		const secondStarted = Promise.withResolvers<void>();
+		let secondAborted = false;
 		const httpClient: HttpClient = {
-			fetch: ({ url, signal }) => {
+			async fetch({ url, signal }) {
 				if (url.endsWith("/a")) {
-					return Promise.resolve(htmlResponse("a"));
+					await secondStarted.promise;
+					return htmlResponse("a");
 				}
 				if (url.endsWith("/b")) {
-					secondWorkerStarted();
-					return new Promise<Response>((resolve, reject) => {
-						signal?.addEventListener(
+					if (!signal) throw new Error("Expected worker signal");
+					secondStarted.resolve();
+					return new Promise<Response>((_, reject) => {
+						signal.addEventListener(
 							"abort",
-							() => reject(signal.reason instanceof Error ? signal.reason : new Error("aborted")),
+							() => {
+								secondAborted = true;
+								reject(signal.reason);
+							},
 							{ once: true },
 						);
-						setTimeout(() => resolve(htmlResponse("b")), 100);
 					});
 				}
-				return Promise.resolve(
-					htmlDocumentResponse(
-						'<html><body><main>root</main><a href="/a">a</a><a href="/b">b</a></body></html>',
-					),
+				return htmlResponse(
+					'<a href="https://first.example/a">a</a><a href="https://second.example/b">b</a>',
 				);
 			},
 		};
@@ -895,19 +978,24 @@ describe("crawl manager contract", () => {
 
 		const created = createCrawl(manager, {
 			...createOptions("https://parallel.example"),
+			followExternalLinks: true,
 			crawlDepth: 1,
 			maxPages: 3,
 			maxConcurrentRequests: 2,
 		});
 		const events: string[] = [];
-		eventStream.subscribe(created.id, (event) => events.push(event.type));
-		await secondWorkerStartedPromise;
+		let abortedBeforeFailure = false;
+		eventStream.subscribe(created.id, (event) => {
+			events.push(event.type);
+			if (event.type === "crawl.failed") abortedBeforeFailure = secondAborted;
+		});
+		await secondStarted.promise;
 
 		const failed = await waitFor(
 			() => storage.repos.crawlRuns.getById(created.id),
 			(run) => run?.status === "failed",
 		);
-		await Bun.sleep(150);
+		expect(abortedBeforeFailure).toBe(true);
 
 		const failedIndex = events.indexOf("crawl.failed");
 		expect(failedIndex).toBeGreaterThanOrEqual(0);
@@ -916,7 +1004,8 @@ describe("crawl manager contract", () => {
 		const durablePages = Array.from(storage.repos.pages.iterateForExport(created.id));
 		const durableTerminals = storage.repos.crawlItems.listTerminalUrls(created.id);
 		expect(durablePages.some((page) => page.url.endsWith("/a"))).toBe(false);
-		expect(durableTerminals).toEqual([]);
+		expect(durableTerminals.map((row) => row.url)).toEqual(durablePages.map((page) => page.url));
+		expect(durableTerminals.every((row) => row.outcome === "success")).toBe(true);
 		expect(failed?.counters.pagesScanned).toBe(
 			(failed?.counters.successCount ?? 0) +
 				(failed?.counters.failureCount ?? 0) +
@@ -961,6 +1050,10 @@ describe("crawl manager contract", () => {
 			(run) => run?.status === "running",
 		);
 		const pausePromise = manager.stop(created.id);
+		expect(manager.get(created.id)).toMatchObject({
+			status: "pausing",
+			stopReason: "Pause requested",
+		});
 		releaseFetch();
 		await pausePromise;
 
@@ -971,7 +1064,7 @@ describe("crawl manager contract", () => {
 
 		expect(paused?.stopReason).toBe("Pause requested");
 		expect(paused?.resumable).toBe(true);
-		expect(events).toContain("crawl.paused");
+		expect(events.slice(-3)).toEqual(["crawl.log", "crawl.progress", "crawl.paused"]);
 		expect(rowAtPausedEvent as ObservedRunRow | null).toEqual({
 			status: "paused",
 			resumable: true,
@@ -1048,12 +1141,19 @@ describe("crawl manager contract", () => {
 			maxPages: 2,
 		});
 		let resumeType: ResumeCrawlResult["type"] | null = null;
+		const counts: number[] = [];
+		const pageCounts: number[] = [];
+		const resumedEvents: string[] = [];
 		const unsubscribe = eventStream.subscribe(created.id, (event) => {
+			if (event.type === "crawl.page") pageCounts.push(event.payload.pageCount);
 			if (event.type !== "crawl.paused" || resumeType !== null) {
 				return;
 			}
 
+			counts.push(manager.activeRuntimeCount);
 			resumeType = manager.resume(created.id).type;
+			counts.push(manager.activeRuntimeCount);
+			eventStream.subscribe(created.id, (event) => resumedEvents.push(event.type));
 		});
 
 		await waitFor(
@@ -1070,6 +1170,12 @@ describe("crawl manager contract", () => {
 			() => storage.repos.crawlRuns.getById(created.id),
 			(run) => run?.status === "completed",
 		);
+		expect(pageCounts).toEqual([1, 2]);
+		expect(storage.repos.pages.listSnapshot(created.id).count).toBe(2);
+		expect(counts).toEqual([0, 1]);
+		expect(resumedEvents.at(-1)).toBe("crawl.completed");
+		expect(manager.activeRuntimeCount).toBe(0);
+		expect(storage.budget.usage().reservedBytes).toBe(0);
 		unsubscribe();
 	});
 
@@ -1382,6 +1488,7 @@ describe("crawl manager contract", () => {
 				.sort(),
 		).toEqual(activeIds.filter((id) => !id.includes("stopping")).sort());
 		expect(manager.delete("orphan-running-crawl").type).toBe("deleted");
+		expect(manager.get("orphan-running-crawl")).toBeNull();
 	});
 
 	test("resume constructor failure preserves resumable ownership and releases resources", () => {
@@ -1631,55 +1738,148 @@ describe("crawl manager contract", () => {
 		expect(rateAttempts).toBe(2);
 	});
 
-	test("configured concurrency launches multiple active workers without exceeding the limit", async () => {
-		let activeChildren = 0;
-		let maxActiveChildren = 0;
-		let childStarts = 0;
-		const releaseChildren: Array<() => void> = [];
-		const httpClient: HttpClient = {
+	test("ready links can start while later robots batches are pending", async () => {
+		const last = Promise.withResolvers<void>();
+		const slow = Promise.withResolvers<void>();
+		const child = Promise.withResolvers<void>();
+		const { manager } = createManager({
 			fetch: async ({ url }) => {
-				if (url === "https://example.com/") {
-					return htmlDocumentResponse(
-						"<html><body><a href='https://a.example/page'>A</a><a href='https://b.example/page'>B</a><a href='https://c.example/page'>C</a><main>home</main></body></html>",
-					);
+				if (url === "https://three.example/robots.txt") {
+					slow.resolve();
+					await last.promise;
 				}
-
-				childStarts += 1;
-				activeChildren += 1;
-				maxActiveChildren = Math.max(maxActiveChildren, activeChildren);
-				return new Promise<Response>((resolve) => {
-					releaseChildren.push(() => {
-						activeChildren -= 1;
-						resolve(htmlResponse("child"));
-					});
-				});
+				if (url.endsWith("/robots.txt")) return new Response("", { status: 404 });
+				if (url === "https://example.com/")
+					return htmlResponse(
+						'<a href="https://one.example/">one</a><a href="https://two.example/">two</a><a href="https://three.example/">three</a>',
+					);
+				child.resolve();
+				return htmlResponse("result");
 			},
-		};
-
-		const { manager, storage } = createManager(httpClient);
+		});
 		const created = createCrawl(manager, {
 			...createOptions(),
-			crawlMethod: "full",
-			crawlDelay: 200,
+			followExternalLinks: true,
+			respectRobots: true,
+			maxConcurrentRequests: 2,
 			maxPages: 4,
-			maxConcurrentRequests: 3,
 		});
-
+		try {
+			await Promise.all([slow.promise, child.promise]);
+			expect(manager.get(created.id)?.status).toBe("running");
+		} finally {
+			last.resolve();
+		}
 		await waitFor(
-			() => childStarts,
-			(starts) => starts === 3,
-		);
-
-		expect(maxActiveChildren).toBeGreaterThan(1);
-		expect(maxActiveChildren).toBeLessThanOrEqual(3);
-		for (const release of releaseChildren) release();
-
-		const completed = await waitFor(
-			() => storage.repos.crawlRuns.getById(created.id),
+			() => manager.get(created.id),
 			(run) => run?.status === "completed",
 		);
-		expect(completed?.counters.successCount).toBe(4);
+		expect(manager.get(created.id)?.counters.successCount).toBe(4);
 	});
+	test("a delayed sibling starts while a slow worker still occupies another slot", async () => {
+		const slow = Promise.withResolvers<Response>();
+		const starts: string[] = [];
+		const { manager } = createManager({
+			async fetch({ url }) {
+				const path = new URL(url).pathname;
+				starts.push(path);
+				if (path === "/")
+					return htmlResponse('<a href="/slow">slow</a><a href="/sibling">sibling</a>');
+				return path === "/slow" ? slow.promise : htmlResponse("second");
+			},
+		});
+		const crawl = createCrawl(manager, {
+			...createOptions(),
+			maxPages: 3,
+			maxConcurrentRequests: 2,
+		});
+		try {
+			await waitFor(
+				() => starts.length,
+				(count) => count === 3,
+				2500,
+			);
+			expect(starts).toEqual(["/", "/slow", "/sibling"]);
+		} finally {
+			slow.resolve(htmlResponse("first"));
+			await manager.shutdownAll();
+		}
+		expect(manager.hasLiveRuntime(crawl.id)).toBe(false);
+	});
+
+	test("a failed commit stops dispatch even when the remaining jobs are delayed", async () => {
+		const starts: string[] = [];
+		const { manager, storage } = createManager({
+			async fetch({ url }) {
+				const path = new URL(url).pathname;
+				starts.push(path);
+				return path === "/"
+					? htmlResponse('<a href="/a">A</a><a href="/b">B</a>')
+					: htmlResponse("child");
+			},
+		});
+		const commit = storage.repos.crawlItems.commitCompletedItem;
+		storage.repos.crawlItems.commitCompletedItem = (input) => {
+			if (input.url.endsWith("/a")) throw new Error("failed during delay");
+			return commit(input);
+		};
+		const crawl = createCrawl(manager, {
+			...createOptions(),
+			maxPages: 3,
+			maxConcurrentRequests: 2,
+		});
+		const result = await waitFor(
+			() => manager.get(crawl.id),
+			(run) => !manager.hasLiveRuntime(crawl.id) && !!run,
+		);
+		expect(result).toMatchObject({ status: "failed", stopReason: "failed during delay" });
+		expect(starts).toEqual(["/", "/a"]);
+		expect(result?.counters.successCount).toBe(1);
+	});
+
+	test.each([2, 3])(
+		"configured concurrency runs exactly %i workers with three ready hosts",
+		async (limit) => {
+			let activeChildren = 0;
+			let maxActiveChildren = 0;
+			const full = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const httpClient: HttpClient = {
+				fetch: async ({ url }) => {
+					if (url === "https://example.com/") {
+						return htmlDocumentResponse(
+							"<html><body><a href='https://a.example/page'>A</a><a href='https://b.example/page'>B</a><a href='https://c.example/page'>C</a><main>home</main></body></html>",
+						);
+					}
+
+					maxActiveChildren = Math.max(maxActiveChildren, ++activeChildren);
+					if (activeChildren === limit) full.resolve();
+					await release.promise;
+					activeChildren--;
+					return htmlResponse("child");
+				},
+			};
+
+			const { manager, storage } = createManager(httpClient);
+			const created = createCrawl(manager, {
+				...createOptions(),
+				followExternalLinks: true,
+				crawlDelay: 200,
+				maxPages: 4,
+				maxConcurrentRequests: limit,
+			});
+			// Keep the admitted workers occupied through the dispatch turn.
+			await full.promise;
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			release.resolve();
+			const completed = await waitFor(
+				() => storage.repos.crawlRuns.getById(created.id),
+				(run) => run?.status === "completed",
+			);
+			expect(maxActiveChildren).toBe(limit);
+			expect(completed?.counters.successCount).toBe(4);
+		},
+	);
 
 	test("pause preserves pending queue and resume does not reprocess terminal URLs", async () => {
 		const requests = new Map<string, number>();
@@ -1868,8 +2068,15 @@ describe("crawl manager contract", () => {
 			(run) => run?.status === "pausing",
 		);
 
-		const stopped = await manager.stop(created.id, "force");
-		await pausePromise;
+		const forcing = manager.stop(created.id, "force");
+		expect(manager.get(created.id)).toMatchObject({
+			status: "stopping",
+			stopReason: "Force stop requested",
+		});
+		expect(storage.repos.crawlQueue.listPending(created.id)).toEqual([]);
+		const latePause = manager.stop(created.id, "pause");
+		const stopped = await forcing;
+		await Promise.all([pausePromise, latePause]);
 
 		expect(activeAbortObserved).toBe(true);
 		expect(stopped.type).toBe("stopped");
@@ -1896,19 +2103,8 @@ describe("crawl manager contract", () => {
 				return releaseFetch.promise;
 			},
 		};
-		const runtime = new CrawlRuntime({
-			crawlId,
-			options,
-			logger: silentLogger,
-			repos: storage.repos,
-			reserveStorage: reserveStorageFor(storage, crawlId),
-			eventStream,
-			httpClient,
-			robotsService: createRobotsService(httpClient),
+		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient, {
 			dynamicRenderer: createCleanupControlledRenderer(closeStarted, releaseClose),
-			resume: false,
-			eventSequence: 0,
-			onSettled: () => {},
 		});
 
 		const run = runtime.start();
@@ -1938,22 +2134,20 @@ describe("crawl manager contract", () => {
 			const crawlId = `dynamic-start-${scenario.startFails ? "failed" : "unneeded"}`;
 			const options = { ...createOptions("https://dynamic-start.example/"), dynamic: true };
 			storage.repos.crawlRuns.createRun(crawlId, options);
-			if (scenario.resume) storage.repos.crawlQueue.clear(crawlId);
+			if (scenario.resume) {
+				storage.repos.crawlQueue.clear(crawlId);
+				storage.repos.crawlRuns.transition(crawlId, "paused");
+			}
 			let enabled = true;
 			let initializations = 0;
 			const started: boolean[] = [];
+			const warnings: string[] = [];
 			eventStream.subscribe(crawlId, (event) => {
+				if (event.type === "crawl.log" && event.payload.level === "warn")
+					warnings.push(event.payload.message);
 				if (event.type === "crawl.started") started.push(event.payload.dynamicRendering);
 			});
-			const runtime = new CrawlRuntime({
-				crawlId,
-				options,
-				logger: silentLogger,
-				repos: storage.repos,
-				reserveStorage: reserveStorageFor(storage, crawlId),
-				eventStream,
-				httpClient: successfulHtmlHttpClient,
-				robotsService: createRobotsService(successfulHtmlHttpClient),
+			const runtime = runtimeFor(storage, crawlId, eventStream, successfulHtmlHttpClient, {
 				dynamicRenderer: {
 					isEnabled: () => enabled,
 					initialize: async () => {
@@ -1965,13 +2159,11 @@ describe("crawl manager contract", () => {
 					render: async () => ({ type: "staticFallback", reason: "renderer-unavailable" }),
 					close: async () => {},
 				},
-				resume: scenario.resume,
-				eventSequence: 0,
-				onSettled: () => {},
 			});
 
 			await runtime.start();
 
+			expect(warnings).toEqual(scenario.startFails ? ["Falling back to static crawling"] : []);
 			expect({ scenario: scenario.name, started, initializations }).toEqual({
 				scenario: scenario.name,
 				started: [scenario.expected],
@@ -1996,19 +2188,8 @@ describe("crawl manager contract", () => {
 				return releaseFetch.promise;
 			},
 		};
-		const runtime = new CrawlRuntime({
-			crawlId,
-			options,
-			logger: silentLogger,
-			repos: storage.repos,
-			reserveStorage: reserveStorageFor(storage, crawlId),
-			eventStream,
-			httpClient,
-			robotsService: createRobotsService(httpClient),
+		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient, {
 			dynamicRenderer: createCleanupControlledRenderer(closeStarted, releaseClose),
-			resume: false,
-			eventSequence: 0,
-			onSettled: () => {},
 		});
 
 		const run = runtime.start();
@@ -2035,19 +2216,8 @@ describe("crawl manager contract", () => {
 		const crawlId = "shutdown-cleanup-race";
 		const options = createOptions("https://shutdown-cleanup.example/");
 		storage.repos.crawlRuns.createRun(crawlId, options);
-		const runtime = new CrawlRuntime({
-			crawlId,
-			options,
-			logger: silentLogger,
-			repos: storage.repos,
-			reserveStorage: reserveStorageFor(storage, crawlId),
-			eventStream,
-			httpClient: successfulHtmlHttpClient,
-			robotsService: createRobotsService(successfulHtmlHttpClient),
+		const runtime = runtimeFor(storage, crawlId, eventStream, successfulHtmlHttpClient, {
 			dynamicRenderer: createCleanupControlledRenderer(closeStarted, releaseClose),
-			resume: false,
-			eventSequence: 0,
-			onSettled: () => {},
 		});
 
 		const run = runtime.start();
@@ -2126,4 +2296,142 @@ describe("crawl manager contract", () => {
 		expect(completed?.counters.skippedCount).toBe(0);
 		expect(Array.from(storage.repos.pages.iterateForExport(created.id))).toHaveLength(1);
 	});
+});
+
+test.each([
+	["force", "crawl.log"],
+	["force", "crawl.progress"],
+	["shutdown", "crawl.log"],
+	["shutdown", "crawl.progress"],
+] as const)(
+	"a %s request during final pause %s takes precedence before settlement",
+	async (action, frame) => {
+		const { manager, eventStream, storage } = createManager();
+		const id = "pause-notice";
+		const events: string[] = [];
+		let pauseAnnounced = false;
+		let later: Promise<unknown> | undefined;
+		eventStream.subscribe(id, (event) => {
+			events.push(event.type);
+			if (event.type === "crawl.log" && event.payload.message === "Pause requested")
+				pauseAnnounced = true;
+			if (pauseAnnounced && event.type === frame && !later) {
+				later = action === "force" ? manager.stop(id, "force") : manager.shutdownAll();
+			}
+		});
+		manager.create(id, createOptions());
+		await manager.stop(id, "pause");
+		expect(later).toBeDefined();
+		await later;
+		const run = manager.get(id);
+		expect(run?.status).toBe(action === "force" ? "stopped" : "interrupted");
+		expect(run?.stopReason).toBe(action === "force" ? "Force stop requested" : "Process shutdown");
+		expect(events).not.toContain("crawl.paused");
+		expect(events.includes("crawl.stopped")).toBe(action === "force");
+		expect(run?.eventSequence).toBe(lastPublishedSequence(eventStream, id));
+		expect(storage.repos.crawlQueue.listPending(id)).toHaveLength(action === "force" ? 0 : 1);
+		expect(storage.budget.usage().reservedBytes).toBe(0);
+	},
+);
+
+test("manager distinguishes missing, orphaned and paused commands and deletion removes the queue", async () => {
+	const { manager, storage } = createManager();
+	const id = "saved";
+	expect(await manager.stop(id)).toEqual({ type: "not-found" });
+	expect(manager.resume(id)).toEqual({ type: "not-found" });
+	expect(manager.delete(id)).toEqual({ type: "not-found" });
+	const pending = storage.repos.crawlRuns.createRun(id, createOptions());
+	expect(await manager.stop(id)).toEqual({ type: "not-active", crawl: pending });
+	const paused = storage.repos.crawlRuns.transition(id, "paused");
+	expect(await manager.stop(id, "force")).toEqual({ type: "not-active", crawl: paused });
+	expect(storage.repos.crawlQueue.listPending(id)).toHaveLength(1);
+	expect(manager.delete(id)).toEqual({ type: "deleted" });
+	expect(manager.get(id)).toBeNull();
+	expect(storage.repos.crawlQueue.listPending(id)).toEqual([]);
+});
+
+test("an absent initial checkpoint fails a new crawl before any page request", async () => {
+	const storage = createInMemoryStorage();
+	const id = "lost-checkpoint";
+	storage.repos.crawlRuns.createRun(id, createOptions());
+	storage.repos.crawlQueue.clear(id);
+	const fetch = mock(async () => htmlResponse("unexpected"));
+	const runtime = runtimeFor(storage, id, trackedEventStream(), { fetch });
+	await runtime.start();
+	expect(fetch).not.toHaveBeenCalled();
+	expect(storage.repos.crawlRuns.getById(id)).toMatchObject({
+		status: "failed",
+		stopReason: expect.stringContaining("initial queue item"),
+		eventSequence: runtime.eventSequence,
+	});
+});
+
+test.each(["force", "shutdown"] as const)(
+	"a %s request retires stalled startup without publishing a false start",
+	async (action) => {
+		const storage = createInMemoryStorage();
+		const id = "launching";
+		storage.repos.crawlRuns.createRun(id, { ...createOptions(), dynamic: true });
+		const started = Promise.withResolvers<void>();
+		const launch = Promise.withResolvers<{ dynamicEnabled: boolean }>();
+		const stream = trackedEventStream();
+		const frames: string[] = [];
+		stream.subscribe(id, (event) => frames.push(event.type));
+		const runtime = runtimeFor(storage, id, stream, successfulHtmlHttpClient, {
+			dynamicRenderer: {
+				isEnabled: () => true,
+				initialize: () => {
+					started.resolve();
+					return launch.promise;
+				},
+				close: async () => {},
+				render: async () => {
+					throw new Error("unexpected render");
+				},
+			},
+		});
+		try {
+			const finished = runtime.start();
+			await started.promise;
+			const stopping =
+				action === "force" ? runtime.requestForceStop() : runtime.interrupt("shutdown");
+			if (action === "force") expect(storage.repos.crawlRuns.getById(id)?.status).toBe("stopping");
+			await Promise.all([stopping, finished, runtime.requestPause(), runtime.requestForceStop()]);
+			expect(frames).toEqual(action === "force" ? ["crawl.stopped"] : []);
+			expect(storage.repos.crawlRuns.getById(id)).toMatchObject({
+				status: action === "force" ? "stopped" : "interrupted",
+				stopReason: action === "force" ? "Force stop requested" : "shutdown",
+			});
+			expect(storage.repos.crawlQueue.listPending(id)).toHaveLength(action === "force" ? 0 : 1);
+		} finally {
+			launch.resolve({ dynamicEnabled: true });
+			storage.close();
+		}
+	},
+);
+
+test("shutdown during pending startup does not launch a renderer after its owner closed", async () => {
+	const storage = createInMemoryStorage();
+	const id = "before-renderer";
+	storage.repos.crawlRuns.createRun(id, { ...createOptions(), dynamic: true });
+	const initialize = mock(async () => ({ dynamicEnabled: true }));
+	const runtime = runtimeFor(storage, id, trackedEventStream(), successfulHtmlHttpClient, {
+		dynamicRenderer: {
+			isEnabled: () => true,
+			initialize,
+			close: async () => {},
+			render: async () => {
+				throw new Error("unexpected render");
+			},
+		},
+	});
+	try {
+		const task = runtime.start();
+		await runtime.interrupt("shutdown");
+		await task;
+		expect(initialize).not.toHaveBeenCalled();
+		expect(storage.repos.crawlRuns.getById(id)?.status).toBe("interrupted");
+	} finally {
+		storage.close();
+	}
 });

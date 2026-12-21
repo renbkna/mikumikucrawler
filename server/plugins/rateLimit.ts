@@ -1,6 +1,6 @@
 import { Elysia } from "elysia";
 import { LRUCache } from "lru-cache";
-import type { ApiError } from "../contracts/errors.js";
+import type { ApiError } from "../contracts/http.js";
 
 interface AdmissionWindow {
 	count: number;

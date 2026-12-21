@@ -39,7 +39,9 @@ function runLoadingFallback(applicationReady = false) {
 		window: { location: { reload: () => (state.reloads += 1) } },
 	});
 
-	return { retry, retryClick: () => retryClick?.(), scheduled, state, status, title };
+	const [timer] = scheduled;
+	if (!timer) throw new Error("Fallback timer was not scheduled");
+	return { timer, retry, retryClick: () => retryClick?.(), scheduled, state, status, title };
 }
 
 describe("loading fallback", () => {
@@ -58,7 +60,7 @@ describe("loading fallback", () => {
 		const fallback = runLoadingFallback();
 
 		expect(fallback.scheduled.map(({ delayMs }) => delayMs)).toEqual([8000]);
-		fallback.scheduled[0].callback();
+		fallback.timer.callback();
 		expect(fallback.title.textContent).toBe("Application failed to start");
 		expect(fallback.status.textContent).toBe("The application bundle did not load.");
 		expect(fallback.retry.hidden).toBe(false);
@@ -69,7 +71,7 @@ describe("loading fallback", () => {
 	test("does nothing after React has declared the application ready", () => {
 		const fallback = runLoadingFallback(true);
 
-		fallback.scheduled[0].callback();
+		fallback.timer.callback();
 		expect(fallback.state.lookups).toBe(0);
 		expect(fallback.scheduled).toHaveLength(1);
 	});

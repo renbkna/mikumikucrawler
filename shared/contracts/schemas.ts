@@ -1,40 +1,42 @@
-import { t } from "elysia";
-import { CRAWL_METHODS, CRAWL_OPTION_BOUNDS } from "../crawl.js";
+import * as t from "typebox/type";
+import { CRAWL_OPTION_BOUNDS } from "../crawl.js";
 import { MAX_URL_LENGTH } from "../url.js";
-import { CRAWL_EXPORT_FORMAT_VALUES } from "./api.js";
-import { CrawlStatusValues, RESUMABLE_CRAWL_STATUS_VALUES, StopCrawlModeValues } from "./crawl.js";
-import { CRAWL_EVENT_TYPES } from "./events.js";
+import { CRAWL_EXPORT_FORMAT_VALUES, DEFAULT_EXPORT_FORMAT } from "./api.js";
 import {
-	CRAWL_PAGE_SNAPSHOT_LIMIT,
-	maxUtf16LengthForCodePoints,
-	PAGE_TEXT_LIMITS,
-} from "./pageData.js";
+	CrawlStatusValues,
+	RESUMABLE_CRAWL_STATUS_VALUES,
+	StopCrawlModeValues,
+	TERMINAL_OUTCOME_VALUES,
+} from "./crawl.js";
+import { CRAWL_PAGE_SNAPSHOT_LIMIT, PAGE_TEXT_LIMITS } from "./pageData.js";
 
+const nullableText = t.Union([t.String(), t.Null()]);
+const nullableTimestamp = t.Union([t.String({ format: "date-time" }), t.Null()]);
 const boundedInteger = (bounds: { min: number; max: number }) =>
 	t.Number({ minimum: bounds.min, maximum: bounds.max, multipleOf: 1 });
 const nonNegativeInteger = () => t.Number({ minimum: 0, multipleOf: 1 });
 
 export const CrawlStatusSchema = t.Enum(CrawlStatusValues);
 
-export const CrawlMethodValues = CRAWL_METHODS;
-export const CrawlMethodSchema = t.Enum(CrawlMethodValues);
-
 export const StopCrawlModeSchema = t.Enum(StopCrawlModeValues);
 
-export const CrawlOptionsSchema = t.Object({
-	target: t.String({ minLength: 1, maxLength: MAX_URL_LENGTH }),
-	crawlMethod: CrawlMethodSchema,
-	crawlDepth: boundedInteger(CRAWL_OPTION_BOUNDS.crawlDepth),
-	crawlDelay: boundedInteger(CRAWL_OPTION_BOUNDS.crawlDelay),
-	maxPages: boundedInteger(CRAWL_OPTION_BOUNDS.maxPages),
-	maxPagesPerDomain: boundedInteger(CRAWL_OPTION_BOUNDS.maxPagesPerDomain),
-	maxConcurrentRequests: boundedInteger(CRAWL_OPTION_BOUNDS.maxConcurrentRequests),
-	retryLimit: boundedInteger(CRAWL_OPTION_BOUNDS.retryLimit),
-	dynamic: t.Boolean(),
-	respectRobots: t.Boolean(),
-	contentOnly: t.Boolean(),
-	saveMedia: t.Boolean(),
-});
+export const CrawlOptionsSchema = t.Object(
+	{
+		target: t.String({ minLength: 1, maxLength: MAX_URL_LENGTH }),
+		followExternalLinks: t.Boolean(),
+		crawlDepth: boundedInteger(CRAWL_OPTION_BOUNDS.crawlDepth),
+		crawlDelay: boundedInteger(CRAWL_OPTION_BOUNDS.crawlDelay),
+		maxPages: boundedInteger(CRAWL_OPTION_BOUNDS.maxPages),
+		maxPagesPerDomain: boundedInteger(CRAWL_OPTION_BOUNDS.maxPagesPerDomain),
+		maxConcurrentRequests: boundedInteger(CRAWL_OPTION_BOUNDS.maxConcurrentRequests),
+		retryLimit: boundedInteger(CRAWL_OPTION_BOUNDS.retryLimit),
+		dynamic: t.Boolean(),
+		respectRobots: t.Boolean(),
+		contentOnly: t.Boolean(),
+		countMedia: t.Boolean(),
+	},
+	{ additionalProperties: false },
+);
 
 export const CrawlCountersSchema = t.Object({
 	pagesScanned: nonNegativeInteger(),
@@ -54,10 +56,10 @@ export const CrawlSummarySchema = t.Object({
 	options: CrawlOptionsSchema,
 	counters: CrawlCountersSchema,
 	createdAt: t.String({ format: "date-time" }),
-	startedAt: t.Nullable(t.String({ format: "date-time" })),
+	startedAt: nullableTimestamp,
 	updatedAt: t.String({ format: "date-time" }),
-	completedAt: t.Nullable(t.String({ format: "date-time" })),
-	stopReason: t.Nullable(t.String()),
+	completedAt: nullableTimestamp,
+	stopReason: nullableText,
 	resumable: t.Boolean(),
 });
 
@@ -76,7 +78,6 @@ export const ResumableCrawlListResponseSchema = t.Object({
 });
 
 export const CreateCrawlResponseSchema = CrawlSummarySchema;
-export const StopCrawlResponseSchema = CrawlSummarySchema;
 export const GetCrawlResponseSchema = CrawlSummarySchema;
 
 export const ClientCrawlIdSchema = t.String({
@@ -101,12 +102,15 @@ export const CrawlIdParamsSchema = t.Object({
 });
 
 export const ExportQuerySchema = t.Object({
-	format: t.Optional(t.Union(CRAWL_EXPORT_FORMAT_VALUES.map((value) => t.Literal(value)))),
+	format: t.Optional(
+		t.Enum(CRAWL_EXPORT_FORMAT_VALUES, { type: "string", default: DEFAULT_EXPORT_FORMAT }),
+	),
 });
 
 export const PageContentResponseSchema = t.Object({
+	effectiveUrl: t.String({ minLength: 1 }),
 	status: t.Literal("ok"),
-	content: t.Nullable(t.String()),
+	content: nullableText,
 });
 
 export const PageMetadataSchema = t.Object({
@@ -116,7 +120,7 @@ export const PageMetadataSchema = t.Object({
 });
 
 export const CrawlPageDetailsSchema = t.Object({
-	wordCount: t.Optional(t.Number({ minimum: 0 })),
+	wordCount: t.Optional(nonNegativeInteger()),
 	readingTime: t.Optional(t.Number({ minimum: 0 })),
 	language: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.languageBytes })),
 });
@@ -131,6 +135,7 @@ export const QueueStatsSchema = t.Object({
 export const CrawlPageDataSchema = t.Object(
 	{
 		url: t.String(),
+		parentUrl: t.Optional(t.String({ maxLength: MAX_URL_LENGTH })),
 		title: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
 		description: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
 		contentType: t.Optional(t.String()),
@@ -140,7 +145,8 @@ export const CrawlPageDataSchema = t.Object(
 	{ additionalProperties: false },
 );
 
-export const StoredPageIdSchema = t.Number({ minimum: 1, multipleOf: 1 });
+export const STORED_PAGE_ID_CONSTRAINTS = { minimum: 1, multipleOf: 1 } as const;
+export const StoredPageIdSchema = t.Number(STORED_PAGE_ID_CONSTRAINTS);
 
 export const CrawlPagePayloadSchema = t.Object(
 	{
@@ -161,25 +167,38 @@ export const CrawlPageEventPayloadSchema = t.Object(
 export const CrawlPageSummarySchema = t.Object({
 	id: StoredPageIdSchema,
 	url: t.String(),
-	title: t.Optional(
-		t.String({ maxLength: maxUtf16LengthForCodePoints(PAGE_TEXT_LIMITS.summaryTextCharacters) }),
-	),
-	description: t.Optional(
-		t.String({ maxLength: maxUtf16LengthForCodePoints(PAGE_TEXT_LIMITS.summaryTextCharacters) }),
-	),
+	title: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.summaryTextCharacters })),
+	description: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.summaryTextCharacters })),
 	contentType: t.Optional(t.String()),
 	domain: t.String(),
 	details: CrawlPageDetailsSchema,
 });
 
+const snapshotPages = t.Array(CrawlPageSummarySchema, { maxItems: CRAWL_PAGE_SNAPSHOT_LIMIT });
 export const CrawlPagesResponseSchema = t.Object({
-	pages: t.Array(CrawlPageSummarySchema, { maxItems: CRAWL_PAGE_SNAPSHOT_LIMIT }),
+	pages: snapshotPages,
 	count: nonNegativeInteger(),
 });
 
+export const CrawlResultSchema = t.Object({
+	url: t.String({ minLength: 1 }),
+	outcome: t.Enum(TERMINAL_OUTCOME_VALUES),
+	parentUrl: nullableText,
+	depth: nonNegativeInteger(),
+	effectiveUrl: nullableText,
+	// Last main-document HTTP redirect target, independent of browser history changes.
+	redirectUrl: nullableText,
+	statusCode: t.Union([t.Integer({ minimum: 100, maximum: 599 }), t.Null()]),
+	responseMs: t.Union([nonNegativeInteger(), t.Null()]),
+	retries: nonNegativeInteger(),
+	linksFound: nonNegativeInteger(),
+	reason: nullableText,
+});
+
 export const CrawlRecoverySnapshotSchema = t.Object({
+	results: t.Array(CrawlResultSchema, { maxItems: CRAWL_OPTION_BOUNDS.maxPages.max }),
 	crawl: CrawlSummarySchema,
-	pages: t.Array(CrawlPageSummarySchema, { maxItems: CRAWL_PAGE_SNAPSHOT_LIMIT }),
+	pages: snapshotPages,
 	pageCount: nonNegativeInteger(),
 });
 
@@ -191,9 +210,10 @@ export const CrawlStartedPayloadSchema = t.Object({
 });
 
 export const CrawlProgressPayloadSchema = t.Object({
+	result: t.Optional(CrawlResultSchema),
 	counters: CrawlCountersSchema,
 	queue: QueueStatsSchema,
-	stopReason: t.Nullable(t.String()),
+	stopReason: nullableText,
 });
 
 export const CrawlLogPayloadSchema = t.Object({
@@ -216,55 +236,27 @@ export const CrawlStoppedPayloadSchema = t.Object({
 });
 
 export const CrawlPausedPayloadSchema = t.Object({
-	stopReason: t.Nullable(t.String()),
+	stopReason: nullableText,
 	counters: CrawlCountersSchema,
 });
 
-const EventEnvelopeBaseSchema = {
-	crawlId: t.String(),
-	sequence: t.Number({ minimum: 1, multipleOf: 1 }),
-	timestamp: t.String({ format: "date-time" }),
-};
+function event<const Name extends string, Payload extends t.TSchema>(name: Name, payload: Payload) {
+	return t.Object({
+		type: t.Literal(name),
+		crawlId: t.String(),
+		sequence: t.Number({ minimum: 1, multipleOf: 1 }),
+		timestamp: t.String({ format: "date-time" }),
+		payload,
+	});
+}
 
 export const CrawlEventEnvelopeSchema = t.Union([
-	t.Object({
-		type: t.Literal(CRAWL_EVENT_TYPES.started),
-		...EventEnvelopeBaseSchema,
-		payload: CrawlStartedPayloadSchema,
-	}),
-	t.Object({
-		type: t.Literal(CRAWL_EVENT_TYPES.progress),
-		...EventEnvelopeBaseSchema,
-		payload: CrawlProgressPayloadSchema,
-	}),
-	t.Object({
-		type: t.Literal(CRAWL_EVENT_TYPES.page),
-		...EventEnvelopeBaseSchema,
-		payload: CrawlPageEventPayloadSchema,
-	}),
-	t.Object({
-		type: t.Literal(CRAWL_EVENT_TYPES.log),
-		...EventEnvelopeBaseSchema,
-		payload: CrawlLogPayloadSchema,
-	}),
-	t.Object({
-		type: t.Literal(CRAWL_EVENT_TYPES.completed),
-		...EventEnvelopeBaseSchema,
-		payload: CrawlCompletedPayloadSchema,
-	}),
-	t.Object({
-		type: t.Literal(CRAWL_EVENT_TYPES.failed),
-		...EventEnvelopeBaseSchema,
-		payload: CrawlFailedPayloadSchema,
-	}),
-	t.Object({
-		type: t.Literal(CRAWL_EVENT_TYPES.stopped),
-		...EventEnvelopeBaseSchema,
-		payload: CrawlStoppedPayloadSchema,
-	}),
-	t.Object({
-		type: t.Literal(CRAWL_EVENT_TYPES.paused),
-		...EventEnvelopeBaseSchema,
-		payload: CrawlPausedPayloadSchema,
-	}),
+	event("crawl.started", CrawlStartedPayloadSchema),
+	event("crawl.progress", CrawlProgressPayloadSchema),
+	event("crawl.page", CrawlPageEventPayloadSchema),
+	event("crawl.log", CrawlLogPayloadSchema),
+	event("crawl.completed", CrawlCompletedPayloadSchema),
+	event("crawl.failed", CrawlFailedPayloadSchema),
+	event("crawl.stopped", CrawlStoppedPayloadSchema),
+	event("crawl.paused", CrawlPausedPayloadSchema),
 ]);

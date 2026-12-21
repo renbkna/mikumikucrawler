@@ -1,12 +1,15 @@
 const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export function truncateUtf8Text(value: string, maximumBytes: number): string {
-	const bytes = encoder.encode(value);
-	if (bytes.byteLength <= maximumBytes) return value;
-
-	let end = maximumBytes;
-	while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
-	return new TextDecoder().decode(bytes.subarray(0, end));
+	if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
+		throw new Error("UTF-8 byte limit must be a non-negative safe integer");
+	}
+	// A UTF-16 code unit needs at most three UTF-8 bytes. encodeInto stops at a complete character.
+	if (value.length * 3 <= maximumBytes) return value;
+	const buffer = new Uint8Array(maximumBytes);
+	const { read, written } = encoder.encodeInto(value, buffer);
+	return read === value.length ? value : decoder.decode(buffer.subarray(0, written));
 }
 
 export function bytesToKilobytes(bytes: number): number {

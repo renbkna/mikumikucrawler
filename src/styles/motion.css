@@ -1,0 +1,16 @@
+@media (prefers-reduced-motion: reduce) {
+	*,
+	::before,
+	::after {
+		transition: none;
+		scroll-behavior: auto;
+	}
+	.logs li:first-child,
+	.pulse,
+	.hearts :where(svg) + svg,
+	.comic *,
+	.count,
+	.theatre {
+		animation: none;
+	}
+}

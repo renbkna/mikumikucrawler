@@ -1,44 +1,32 @@
-import { Download, ScrollText } from "lucide-react";
+import { Sticker } from "./Sticker";
 
 interface ActionButtonsProps {
 	storedPageCount: number;
-	setOpenExportDialog: (open: boolean) => void;
+	onExport: () => void;
 	showDetails: boolean;
 	setShowDetails: (show: boolean) => void;
 }
 
 export function ActionButtons({
 	storedPageCount,
-	setOpenExportDialog,
+	onExport,
 	showDetails,
 	setShowDetails,
-}: Readonly<ActionButtonsProps>) {
+}: ActionButtonsProps) {
 	return (
-		<div className="flex flex-wrap gap-2 py-1">
+		<div className="actions">
 			<button
 				type="button"
-				className={`flex items-center justify-center px-5 py-2 rounded-lg border font-semibold text-xs uppercase tracking-wide transition-colors duration-200 ${
-					storedPageCount === 0
-						? "bg-white/45 border-miku-border text-miku-text/35 cursor-not-allowed"
-						: "bg-white/70 border-miku-accent/20 text-miku-accent hover:bg-miku-accent/5"
-				}`}
-				onClick={() => setOpenExportDialog(true)}
-				disabled={storedPageCount === 0}
-			>
-				<Download className="w-4 h-4 mr-1.5" />
-				<span>Export Data</span>
-				{storedPageCount > 0 && (
-					<span className="ml-1.5 text-xs font-medium">{storedPageCount}</span>
-				)}
-			</button>
-
-			<button
-				type="button"
-				className="flex items-center justify-center px-5 py-2 rounded-lg border border-miku-teal/35 bg-miku-teal/8 text-miku-teal-dark hover:bg-miku-teal/15 font-semibold text-xs uppercase tracking-wide transition-colors duration-200"
+				className="secondary"
+				aria-expanded={showDetails}
 				onClick={() => setShowDetails(!showDetails)}
 			>
-				<ScrollText className="w-4 h-4 mr-1.5" />
-				<span>{showDetails ? "Hide Stats" : "Show Stats"}</span>
+				<Sticker name="stats" size={21} />
+				{showDetails ? "Hide stats" : "Show stats"}
+			</button>
+			<button type="button" className="primary" disabled={!storedPageCount} onClick={onExport}>
+				<Sticker name="download" size={21} />
+				Export{storedPageCount > 0 && <span>{storedPageCount}</span>}
 			</button>
 		</div>
 	);

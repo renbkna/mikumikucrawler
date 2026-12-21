@@ -112,7 +112,9 @@ describe("outbound HTTP contract", () => {
 		const fetchMock = mock(async () => new Response("ok"));
 		const httpClient = new PinnedHttpClient(resolver, fetchMock as unknown as typeof fetch);
 
+		const { signal } = new AbortController();
 		await httpClient.fetch({
+			signal,
 			url: "https://example.com/docs",
 			headers: { Accept: "text/html" },
 		});
@@ -125,6 +127,8 @@ describe("outbound HTTP contract", () => {
 		expect(url).toBe("https://93.184.216.34/docs");
 		expect(new Headers(init.headers).get("host")).toBe("example.com");
 		expect(init.tls?.serverName).toBe("example.com");
+		expect(init.redirect).toBe("manual");
+		expect(init.signal).toBe(signal);
 	});
 
 	test("preserves secure-prefixed browser cookies on the initial HTTPS request", async () => {
@@ -186,6 +190,26 @@ describe("outbound HTTP contract", () => {
 			}),
 		).rejects.toThrow("Private or reserved IP address");
 		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	test("records an HTTP redirect even when its destination cannot resolve", async () => {
+		const onRedirect = mock(() => undefined);
+		const resolver: Resolver = {
+			resolveHost: async () => ["93.184.216.34"],
+			assertPublicHostname: async () => {
+				throw new Error("unresolved");
+			},
+		};
+		const fetch = mock(
+			async () =>
+				new Response(null, { status: 302, headers: { location: "https://missing.example/final" } }),
+		);
+		const client = new PinnedHttpClient(resolver, fetch as unknown as typeof globalThis.fetch);
+		await expect(client.fetch({ url: "https://example.com/start", onRedirect })).rejects.toThrow(
+			"unresolved",
+		);
+		expect(onRedirect).toHaveBeenCalledWith("https://missing.example/final");
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
 	test("exposes the validated logical URL after redirects", async () => {
@@ -401,32 +425,35 @@ describe("outbound HTTP contract", () => {
 		expect(secondHeaders.get("host")).toBe("other.example");
 	});
 
-	for (const method of ["GET", "HEAD"] as const) {
-		test(`preserves crawler ${method} across redirects`, async () => {
-			const resolver: Resolver = {
-				resolveHost: async () => ["93.184.216.34"],
-				assertPublicHostname: async () => {},
-			};
-			const fetchMock = mock(async (url: string) =>
-				url.endsWith("/start")
-					? new Response(null, {
-							status: 302,
-							headers: { location: "/next" },
-						})
-					: new Response("ok"),
-			);
-			const httpClient = new PinnedHttpClient(resolver, fetchMock as unknown as typeof fetch);
+	test.each([
+		["GET", 302],
+		["GET", 303],
+		["HEAD", 302],
+		["HEAD", 303],
+	] as const)("preserves crawler %s across %i redirects", async (method, status) => {
+		const resolver: Resolver = {
+			resolveHost: async () => ["93.184.216.34"],
+			assertPublicHostname: async () => {},
+		};
+		const fetchMock = mock(async (url: string) =>
+			url.endsWith("/start")
+				? new Response(null, {
+						status,
+						headers: { location: "/next" },
+					})
+				: new Response("ok"),
+		);
+		const httpClient = new PinnedHttpClient(resolver, fetchMock as unknown as typeof fetch);
 
-			await httpClient.fetch({
-				url: "https://example.com/start",
-				method,
-			});
-
-			expect(fetchMock).toHaveBeenCalledTimes(2);
-			const [, secondInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
-			expect(secondInit.method).toBe(method);
+		await httpClient.fetch({
+			url: "https://example.com/start",
+			method,
 		});
-	}
+
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		const [, secondInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+		expect(secondInit.method).toBe(method);
+	});
 
 	for (const [method, status, expected] of [
 		["POST", 302, "GET"],
@@ -513,7 +540,28 @@ describe("outbound HTTP contract", () => {
 				url: "https://example.com/0",
 			}),
 		).rejects.toThrow("Too many redirects");
-		expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
-		expect(fetchMock.mock.calls.length).toBeLessThan(20);
+		// One initial request plus ten followed redirects.
+		expect(fetchMock).toHaveBeenCalledTimes(11);
 	});
+});
+
+test("address fallback stops at the first response and preserves redirects without Location", async () => {
+	const resolver: Resolver = {
+		resolveHost: async () => ["192.0.2.1", "192.0.2.2", "192.0.2.3"],
+		assertPublicHostname: async () => {},
+	};
+	const calls: string[] = [];
+	const fetch = async (url: string, options: RequestInit) => {
+		calls.push(url);
+		expect(new Headers(options.headers).get("host")).toBe("example.com:8080");
+		if (calls.length === 1) throw new Error("unavailable");
+		return new Response(null, { status: 302 });
+	};
+	const response = await new PinnedHttpClient(
+		resolver,
+		fetch as unknown as typeof globalThis.fetch,
+	).fetch({ url: "http://example.com:8080/a" });
+	expect(calls).toEqual(["http://192.0.2.1:8080/a", "http://192.0.2.2:8080/a"]);
+	expect(response.status).toBe(302);
+	expect(response.url).toBe("http://example.com:8080/a");
 });

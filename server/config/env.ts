@@ -6,6 +6,7 @@
  */
 
 import packageJson from "../../package.json" with { type: "json" };
+import { CRAWL_OPTION_BOUNDS } from "../../shared/crawl.js";
 import { parseIntegerSetting, resolveBackendPort } from "../../shared/deploymentDefaults.js";
 
 const getEnv = (key: string, defaultValue: string): string => {
@@ -103,6 +104,13 @@ export function allowsLocalhostTargets(environment: string): boolean {
 	return environment === "development";
 }
 
+// This ceiling is shared across crawls. Each run still enforces its own Parallel jobs setting.
+export function browserPageLimit(environment: string, render: boolean) {
+	return environment === "development" && !render
+		? CRAWL_OPTION_BOUNDS.maxConcurrentRequests.max
+		: 5;
+}
+
 export const config = {
 	env,
 	isDevelopment: allowsLocalhostTargets(env),
@@ -115,10 +123,11 @@ export const config = {
 	userAgent,
 	robotsProductToken,
 	isRender,
-	// Browser-rendering RSS admission threshold (350MB on Render, 600MB elsewhere).
+	// Browser admission threshold in MiB (container usage when available, otherwise process RSS).
 	memoryThreshold,
 	maxStorageBytes: storageBudgetMb * 1024 * 1024,
 	browser: {
+		pageLimit: browserPageLimit(env, isRender),
 		executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
 	},
 } as const;

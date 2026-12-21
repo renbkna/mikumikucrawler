@@ -1,6 +1,5 @@
 import type { Static, TSchema } from "typebox";
-import { Value } from "typebox/value";
-import type { CrawlMethod } from "../crawl.js";
+import { Check } from "typebox/value";
 import type {
 	CrawlCounters,
 	CrawlOptions,
@@ -25,27 +24,11 @@ import {
 import { type SearchResponse, SearchResponseSchema } from "./search.js";
 
 function check<T extends TSchema>(schema: T, value: unknown): value is Static<T> {
-	return Value.Check(schema, value);
-}
-
-export function crawlMethodSupportsSavedMedia(crawlMethod: CrawlMethod): boolean {
-	return crawlMethod !== "links";
-}
-
-export function hasValidCrawlOptionSemantics(options: CrawlOptions): boolean {
-	return crawlMethodSupportsSavedMedia(options.crawlMethod) || !options.saveMedia;
-}
-
-export function normalizeCrawlOptions(options: CrawlOptions): CrawlOptions {
-	if (hasValidCrawlOptionSemantics(options)) {
-		return options;
-	}
-
-	return { ...options, saveMedia: false };
+	return Check(schema, value);
 }
 
 export function isCrawlOptions(value: unknown): value is CrawlOptions {
-	return check(CrawlOptionsSchema, value) && hasValidCrawlOptionSemantics(value);
+	return check(CrawlOptionsSchema, value);
 }
 
 export function hasValidCrawlCounterIdentity(counters: CrawlCounters): boolean {
@@ -60,9 +43,7 @@ export function isCrawlCounters(value: unknown): value is CrawlCounters {
 
 function hasValidCrawlSummarySemantics(summary: CrawlSummary): boolean {
 	return (
-		hasValidCrawlOptionSemantics(summary.options) &&
-		hasValidCrawlCounterIdentity(summary.counters) &&
-		summary.target === summary.options.target
+		hasValidCrawlCounterIdentity(summary.counters) && summary.target === summary.options.target
 	);
 }
 
@@ -110,7 +91,11 @@ export function isCrawlEventEnvelope(value: unknown): value is CrawlEventEnvelop
 		return false;
 	}
 
-	return !("counters" in value.payload) || hasValidCrawlCounterIdentity(value.payload.counters);
+	// Open payloads such as crawl.log can have extra fields. Only the event
+	// kind establishes whether counters were validated by the schema.
+	if (value.type === "crawl.log" || value.type === "crawl.started" || value.type === "crawl.page")
+		return true;
+	return hasValidCrawlCounterIdentity(value.payload.counters);
 }
 
 export function parseCrawlEventEnvelope(raw: string): CrawlEventEnvelope | null {

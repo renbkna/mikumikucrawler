@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { load } from "cheerio";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CrawlerForm } from "../CrawlerForm";
 
@@ -7,33 +8,39 @@ test("uses native form submission for the primary crawl action", () => {
 		<CrawlerForm
 			target="https://example.com/"
 			setTarget={() => undefined}
-			crawlOptions={{
-				target: "https://example.com/",
-				crawlMethod: "links",
-				crawlDepth: 1,
-				crawlDelay: 0,
-				maxPages: 1,
-				maxPagesPerDomain: 0,
-				maxConcurrentRequests: 1,
-				retryLimit: 0,
-				dynamic: false,
-				respectRobots: true,
-				contentOnly: false,
-				saveMedia: false,
-			}}
-			isAttacking={false}
 			canStart={true}
-			canForceStop={false}
-			canPause={false}
-			startAttack={() => undefined}
-			pauseAttack={() => undefined}
-			forceStopAttack={() => undefined}
-			setOpenedConfig={() => undefined}
-			connectionState="connected"
+			onStart={() => undefined}
+			onConfigure={() => undefined}
 		/>,
 	);
 
 	expect(markup).toStartWith("<form");
 	expect(markup).toContain('type="submit"');
-	expect(markup).toContain('aria-label="Start Miku Beam Crawl"');
+	expect(markup).toContain("Miku Miku Beam!");
+});
+
+test.each([
+	["", true, true],
+	["   ", true, true],
+	["example.com", true, false],
+	["example.com", false, true],
+	["ftp://invalid", true, false],
+] as const)("launch availability for target %p and canStart=%p", (target, canStart, disabled) => {
+	const $ = load(
+		renderToStaticMarkup(
+			<CrawlerForm
+				target={target}
+				canStart={canStart}
+				setTarget={() => {}}
+				onStart={() => {}}
+				onConfigure={() => {}}
+			/>,
+		),
+	);
+	expect($("#target-url").is(":disabled")).toBe(!canStart);
+	expect($("#target-url").attr("spellcheck")).toBe("false");
+	expect($(".launch-actions button:disabled")).toHaveLength(disabled ? 2 : 0);
+	expect($("[role=alert], #target-url[aria-invalid], #target-url[aria-describedby]")).toHaveLength(
+		0,
+	);
 });

@@ -41,7 +41,6 @@ function readPageMetric(
 
 /** Owns process-wide durable capacity reservations and terminal-run retention. */
 export class DurableStorageBudget {
-	private readonly protectedCrawlIds = new Set<string>();
 	private readonly reservations = new Map<string, number>();
 	private readonly maxBytes: number;
 	private readonly pageReservationBytes: number;
@@ -129,7 +128,7 @@ export class DurableStorageBudget {
 						ORDER BY COALESCE(completed_at, updated_at) ASC, updated_at ASC, id ASC
 					`)
 						.all(crawlId) as Array<{ id: string }>
-				).find((row) => !this.protectedCrawlIds.has(row.id));
+				).find((row) => !this.reservations.has(row.id));
 				if (!candidate) {
 					throw new DurableStorageCapacityError(
 						requestedBytes,
@@ -141,13 +140,11 @@ export class DurableStorageBudget {
 			establish();
 		})();
 
-		this.protectedCrawlIds.add(crawlId);
-		if (requestedBytes > 0) this.reservations.set(crawlId, requestedBytes);
-		else this.reservations.delete(crawlId);
+		// Zero bytes still protects a settling runtime until its owner releases it.
+		this.reservations.set(crawlId, requestedBytes);
 	}
 
 	release(crawlId: string): void {
-		this.protectedCrawlIds.delete(crawlId);
 		this.reservations.delete(crawlId);
 	}
 }

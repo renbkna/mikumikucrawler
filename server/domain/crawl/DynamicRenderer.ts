@@ -1,50 +1,46 @@
-import { type Browser, chromium, type Page } from "playwright";
+import type { Browser, Page } from "playwright";
 import { normalizeCanonicalHttpUrl } from "../../../shared/url.js";
-import { resolveChromiumExecutable } from "../../config/browser.js";
-import { config } from "../../config/env.js";
 import type { Logger } from "../../config/logging.js";
 import { DYNAMIC_RENDERER_CONSTANTS, FETCH_HEADERS, TIMEOUT_CONSTANTS } from "../../constants.js";
 import type { HttpClient } from "../../outbound/HttpClient.js";
-import { onAbort, raceAbort } from "../../utils/abort.js";
+import { onAbort } from "../../utils/abort.js";
 import { getErrorMessage } from "../../utils/helpers.js";
+import { disposeResponseBody } from "../../utils/responseBody.js";
+import { AcquisitionDeadline } from "./AcquisitionDeadline.js";
 import { isUnresolvedStrictConsentWall } from "./consent.js";
+import { BrowserHost } from "./rendering/BrowserHost.js";
 import {
 	extractRenderedSnapshot,
 	isClosedBrowserTargetError,
 	isRecoverableBrowserError,
 	openBrowserPageWithRetry,
-	type RenderedSnapshot,
+	waitForReadableBody,
 } from "./rendering/browserPage.js";
 import { handleConsentModals } from "./rendering/consentInteraction.js";
 import type {
 	CrawlRenderer,
-	DestinationAuthorizer,
+	DocumentNavigation,
 	DynamicRenderAttempt,
 	InitializeResult,
 } from "./rendering/contracts.js";
 import {
 	configurePinnedBrowserContext,
 	createDynamicBrowserContextOptions,
-	createDynamicBrowserLaunchArgs,
 	type DynamicDocumentResponse,
 	type DynamicRouteResult,
 } from "./rendering/pinnedBrowserNetwork.js";
-
-type BrowserLauncher = (options: Parameters<typeof chromium.launch>[0]) => Promise<Browser>;
 
 function classifyDocumentRouteFailure(
 	result: DynamicRouteResult,
 	itemUrl: string,
 ): DynamicRenderAttempt | undefined {
+	if (result.type === "raw") return result;
 	if (result.type !== "aborted") return undefined;
 	if (result.reason === "policy" || result.reason === "unsupported-method") {
 		return {
 			type: "policyBlocked",
 			message: result.message ?? `Dynamic document navigation denied for ${itemUrl}`,
 		};
-	}
-	if (result.reason === "static-representation") {
-		return { type: "staticFallback", reason: "non-html", targetUrl: result.url };
 	}
 	if (result.reason === "unsupported-content") {
 		return {
@@ -60,7 +56,7 @@ function classifyDocumentRouteFailure(
 		};
 	}
 	if (result.reason === "response-budget" || result.reason === "response-too-large") {
-		return { type: "tooLarge" };
+		return { type: "tooLarge", statusCode: result.statusCode ?? 0 };
 	}
 	return {
 		type: "transportFailure",
@@ -75,7 +71,7 @@ const RENDERER_UNAVAILABLE: DynamicRenderAttempt = {
 
 /**
  * Dynamic renderer contract:
- * - owns one crawl-scoped browser and one isolated context per rendered page
+ * - leases a shared browser and owns one isolated context per rendered page
  * - classifies dynamic fetches as success, consentBlocked, or static fallback
  * - never uses Playwright's native HTTP(S) network path; browser requests are
  *   fulfilled through the same pinned HTTP client used by static crawling
@@ -87,17 +83,18 @@ export interface DynamicRendererDependencies {
 	httpClient: HttpClient;
 	/** The seed URL granted the localhost capability on its first document request, if any. */
 	localSeedUrl?: string;
-	launch?: BrowserLauncher;
+	host?: BrowserHost;
 }
 
 export class DynamicRenderer implements CrawlRenderer {
 	private readonly logger: Logger;
 	private readonly httpClient: HttpClient;
 	private readonly localSeedUrl: string | undefined;
-	private readonly launch: BrowserLauncher;
+	private readonly host: BrowserHost;
+	private releaseHost: (() => Promise<void>) | undefined;
 	private browser: Browser | null = null;
 	private enabled: boolean;
-	private launchPromise: Promise<void> | null = null;
+
 	private closePromise: Promise<void> | null = null;
 	private closed = false;
 
@@ -106,18 +103,16 @@ export class DynamicRenderer implements CrawlRenderer {
 		this.logger = deps.logger;
 		this.httpClient = deps.httpClient;
 		this.localSeedUrl = deps.localSeedUrl;
-		this.launch = deps.launch ?? ((launchOptions) => chromium.launch(launchOptions));
+		this.host = deps.host ?? new BrowserHost(deps.logger);
 	}
 
 	isEnabled(): boolean {
 		return this.enabled;
 	}
 
-	private disableDynamic(reason?: string): void {
+	private disableDynamic(reason: string): void {
 		this.enabled = false;
-		if (reason) {
-			this.logger.warn(reason);
-		}
+		this.logger.warn(reason);
 	}
 
 	async initialize(signal?: AbortSignal): Promise<InitializeResult> {
@@ -127,26 +122,9 @@ export class DynamicRenderer implements CrawlRenderer {
 			return { dynamicEnabled: false };
 		}
 
-		const memoryUsage = process.memoryUsage();
-		const rssMb = Math.round(memoryUsage.rss / 1024 / 1024);
-		const heapUsedMb = Math.round(memoryUsage.heapUsed / 1024 / 1024);
-		const isLowMemory = rssMb > config.memoryThreshold;
-		this.logger.info(
-			`${isLowMemory ? "⚠️" : "✅"} Memory: ${rssMb}MB RSS | Heap: ${heapUsedMb}MB | ${isLowMemory ? `RSS exceeds the configured ${config.memoryThreshold}MB browser threshold` : "Memory levels OK for dynamic crawling"}`,
-		);
-
-		if (isLowMemory) {
-			this.disableDynamic("Skipping Playwright due to constrained memory");
-			return {
-				dynamicEnabled: false,
-				fallbackLog:
-					"Falling back to static crawling: environment lacks sufficient memory for dynamic rendering",
-			};
-		}
-
 		using _closeOnAbort = onAbort(signal, () => void this.close());
 		try {
-			await this.launchBrowser(signal);
+			await this.connect(signal);
 			signal?.throwIfAborted();
 			return { dynamicEnabled: this.isEnabled() };
 		} catch (err) {
@@ -160,71 +138,10 @@ export class DynamicRenderer implements CrawlRenderer {
 		}
 	}
 
-	private async launchBrowser(signal?: AbortSignal): Promise<void> {
-		signal?.throwIfAborted();
-		if (!this.isEnabled() || this.closed) {
-			return;
-		}
-
-		if (this.browser?.isConnected()) {
-			return;
-		}
-
-		this.launchPromise ??= this.acquireBrowser(signal).finally(() => {
-			this.launchPromise = null;
-		});
-		await raceAbort(this.launchPromise, signal);
-		signal?.throwIfAborted();
-	}
-
-	private async acquireBrowser(signal?: AbortSignal): Promise<void> {
-		if (!this.isEnabled() || this.closed || this.browser?.isConnected()) return;
-		this.browser = null;
-
-		this.logger.info("Launching Playwright (Chromium)...");
-		const browserExecutable = resolveChromiumExecutable(
-			config.browser.executablePath,
-			chromium.executablePath(),
-		);
-		if (browserExecutable.source === "invalid-configured") {
-			throw new Error(
-				`Configured Chromium executable does not exist: ${browserExecutable.executablePath}`,
-			);
-		}
-		if (browserExecutable.source === "missing") {
-			throw new Error(
-				"No Chromium executable found. Run `bunx playwright install chromium` or set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH.",
-			);
-		}
-		if (browserExecutable.source === "system") {
-			this.logger.info(`Using system Chromium executable: ${browserExecutable.executablePath}`);
-		}
-		const executablePath =
-			browserExecutable.source === "configured" || browserExecutable.source === "system"
-				? browserExecutable.executablePath
-				: undefined;
-
-		const browser = await this.launch({
-			chromiumSandbox: true,
-			headless: true,
-			timeout: TIMEOUT_CONSTANTS.DOCUMENT_FETCH,
-			args: createDynamicBrowserLaunchArgs(),
-			...(executablePath !== undefined ? { executablePath } : {}),
-		});
-		if (this.closed || signal?.aborted) {
-			await browser.close().catch(() => undefined);
-			signal?.throwIfAborted();
-			throw new Error("Dynamic renderer closed during browser acquisition");
-		}
-		this.browser = browser;
-
-		const warmupPage = await this.openPage(signal);
-		try {
-			if (this.closed) throw new Error("Dynamic renderer closed during browser warmup");
-		} finally {
-			await this.closePageSafely(warmupPage);
-		}
-		this.logger.info("Playwright launched successfully");
+	private async connect(signal?: AbortSignal) {
+		this.releaseHost ??= this.host.retain();
+		const browser = await this.host.connect(signal);
+		if (!this.closed) this.browser = browser;
 	}
 
 	private async openPage(signal?: AbortSignal): Promise<Page> {
@@ -269,7 +186,8 @@ export class DynamicRenderer implements CrawlRenderer {
 		url: string,
 		signal?: AbortSignal,
 		onDocumentResult?: (result: DynamicRouteResult, url: string) => void,
-		authorizeDocumentDestination?: DestinationAuthorizer,
+		navigation?: DocumentNavigation,
+		onDocumentStatus?: (statusCode: number) => void,
 	): Promise<void> {
 		await page.setViewportSize(DYNAMIC_RENDERER_CONSTANTS.VIEWPORT);
 		await page.setExtraHTTPHeaders({
@@ -286,7 +204,10 @@ export class DynamicRenderer implements CrawlRenderer {
 			...(signal ? { signal } : {}),
 			...(url === this.localSeedUrl ? { seedUrl: url } : {}),
 			...(onDocumentResult ? { onDocumentResult } : {}),
-			...(authorizeDocumentDestination ? { authorizeDocumentDestination } : {}),
+			...(onDocumentStatus ? { onDocumentStatus } : {}),
+			...(navigation
+				? { authorizeDocumentDestination: navigation.authorize, onRedirect: navigation.onRedirect }
+				: {}),
 		});
 
 		page.on("dialog", (dialog) => {
@@ -296,36 +217,18 @@ export class DynamicRenderer implements CrawlRenderer {
 		});
 	}
 
-	private async safeExtractContent(
-		page: Page,
-		signal?: AbortSignal,
-	): Promise<RenderedSnapshot | "tooLarge" | null> {
-		try {
-			if (page.isClosed()) {
-				return null;
-			}
-			return await extractRenderedSnapshot(page, signal);
-		} catch (err) {
-			if (isRecoverableBrowserError(err)) {
-				this.logger.debug(`Content extraction failed for page: ${getErrorMessage(err)}`);
-				return null;
-			}
-
-			throw err;
-		}
-	}
-
 	async render(
 		url: string,
 		signal?: AbortSignal,
-		authorizeDestination?: DestinationAuthorizer,
+		navigation?: DocumentNavigation,
+		onDocumentStatus?: (statusCode: number) => void,
 	): Promise<DynamicRenderAttempt> {
 		signal?.throwIfAborted();
 		if (!this.isEnabled()) return RENDERER_UNAVAILABLE;
 
 		if (!this.browser?.isConnected()) {
 			try {
-				await this.launchBrowser(signal);
+				await this.connect(signal);
 			} catch (err) {
 				signal?.throwIfAborted();
 				await this.closeResources();
@@ -335,9 +238,23 @@ export class DynamicRenderer implements CrawlRenderer {
 		}
 		if (!this.browser) return RENDERER_UNAVAILABLE;
 
-		const page = await this.openPage(signal);
+		return this.host.withPage(
+			signal,
+			() => this.openPage(signal),
+			(page) => this.renderPage(page, url, signal, navigation, onDocumentStatus),
+		);
+	}
+
+	private async renderPage(
+		page: Page,
+		url: string,
+		signal?: AbortSignal,
+		navigation?: DocumentNavigation,
+		onDocumentStatus?: (statusCode: number) => void,
+	): Promise<DynamicRenderAttempt> {
 		let abortCleanup: Promise<void> | undefined;
 		let documentRouteFailure: DynamicRenderAttempt | undefined;
+		let acceptingRoutes = true;
 		const documentState: { response: DynamicDocumentResponse | null; url: string } = {
 			response: null,
 			url,
@@ -358,44 +275,71 @@ export class DynamicRenderer implements CrawlRenderer {
 			using _closeOnAbort = onAbort(signal, () => {
 				abortCleanup ??= this.closePageSafely(page);
 			});
-			await this.configurePage(
-				page,
-				url,
-				signal,
-				(result, routedUrl) => {
-					documentState.response =
-						result.type === "fulfilled" ? (result.documentResponse ?? null) : null;
-					documentState.url = documentState.response?.url ?? routedUrl;
-					documentRouteFailure ??= classifyDocumentRouteFailure(result, routedUrl);
-				},
-				authorizeDestination,
-			);
-			signal?.throwIfAborted();
+			{
+				using clock = new AcquisitionDeadline(TIMEOUT_CONSTANTS.DOCUMENT_FETCH, signal);
+				using _stopNavigation = onAbort(clock.signal, () => {
+					abortCleanup ??= this.closePageSafely(page);
+				});
+				await this.configurePage(
+					page,
+					url,
+					clock.signal,
+					(result, routedUrl) => {
+						if (
+							!acceptingRoutes ||
+							documentRouteFailure ||
+							(result.type === "raw" && clock.signal.aborted)
+						) {
+							if (result.type === "raw") void disposeResponseBody(result.response);
+							return;
+						}
+						documentState.response =
+							result.type === "fulfilled" ? (result.documentResponse ?? null) : null;
+						documentState.url = documentState.response?.url ?? routedUrl;
+						documentRouteFailure = classifyDocumentRouteFailure(result, routedUrl);
+					},
+					clock.wrap(navigation),
+					(status) => {
+						if (acceptingRoutes && !documentRouteFailure) onDocumentStatus?.(status);
+					},
+				);
+				signal?.throwIfAborted();
 
-			await page.goto(url, {
-				waitUntil: "domcontentloaded",
-				timeout: TIMEOUT_CONSTANTS.DOCUMENT_FETCH,
-			});
+				await page.goto(url, {
+					waitUntil: "domcontentloaded",
+					timeout: 0,
+				});
+				clock.signal.throwIfAborted();
+			}
 			const navigationFailure = routeFailure();
 			if (navigationFailure) return navigationFailure;
+
+			await waitForReadableBody(page, "navigation", signal);
+			const readinessFailure = routeFailure();
+			if (readinessFailure) return readinessFailure;
 
 			const consentBypass = await handleConsentModals(page, documentState.url, this.logger, signal);
 			const consentFailure = routeFailure();
 			if (consentFailure) return consentFailure;
+			if (consentBypass.bypassed) {
+				await waitForReadableBody(page, "consent", signal);
+				const reloadFailure = routeFailure();
+				if (reloadFailure) return reloadFailure;
+			}
 			if (isUnresolvedStrictConsentWall(consentBypass, documentState.url)) {
-				const statusCode = documentState.response?.statusCode ?? 200;
 				return {
 					type: "consentBlocked",
 					message: `Consent wall could not be bypassed for ${documentState.url}`,
-					statusCode: statusCode >= 400 ? statusCode : 403,
+					statusCode: documentState.response?.statusCode ?? 0,
 				};
 			}
 
 			const finalDocumentResponse = documentState.response;
-			const extracted = await this.safeExtractContent(page, signal);
+			const extracted = page.isClosed() ? null : await extractRenderedSnapshot(page, signal);
 			const extractionFailure = routeFailure();
 			if (extractionFailure) return extractionFailure;
-			if (extracted === "tooLarge") return { type: "tooLarge" };
+			if (extracted === "tooLarge")
+				return { type: "tooLarge", statusCode: finalDocumentResponse?.statusCode ?? 0 };
 			// A navigation after the snapshot began makes the snapshot's document unknown.
 			if (!extracted || finalDocumentResponse !== documentState.response) {
 				return contentUnavailable();
@@ -407,12 +351,10 @@ export class DynamicRenderer implements CrawlRenderer {
 			return {
 				type: "success",
 				result: {
-					content: extracted.content,
+					...extracted,
 					effectiveUrl: normalizedEffectiveUrl.url,
 					statusCode: finalDocumentResponse?.statusCode ?? 200,
 					contentType: finalDocumentResponse?.contentType ?? "text/html",
-					title: extracted.title,
-					description: extracted.description,
 					xRobotsTag: finalDocumentResponse?.xRobotsTag ?? null,
 					retryAfter: finalDocumentResponse?.retryAfter ?? null,
 				},
@@ -432,7 +374,11 @@ export class DynamicRenderer implements CrawlRenderer {
 			}
 			return contentUnavailable();
 		} finally {
+			// Routes can still finish during context.close. The selected result is already fixed.
+			acceptingRoutes = false;
 			await (abortCleanup ?? this.closePageSafely(page));
+			if (signal?.aborted && documentRouteFailure?.type === "raw")
+				await disposeResponseBody(documentRouteFailure.response);
 		}
 	}
 
@@ -454,15 +400,9 @@ export class DynamicRenderer implements CrawlRenderer {
 	}
 
 	private async closeResources(): Promise<void> {
-		const browser = this.browser;
 		this.browser = null;
-		try {
-			if (browser) {
-				await browser.close();
-				this.logger.info("Playwright closed.");
-			}
-		} catch (err) {
-			this.logger.warn(`Browser close failed: ${getErrorMessage(err)}`);
-		}
+		const release = this.releaseHost;
+		this.releaseHost = undefined;
+		await release?.();
 	}
 }

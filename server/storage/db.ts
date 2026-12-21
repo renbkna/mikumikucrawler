@@ -44,7 +44,7 @@ export class DatabaseOwnershipError extends Error {
 	}
 }
 
-function configurePragmas(db: Database, databasePath: string): void {
+function claimDatabase(db: Database, databasePath: string): void {
 	db.exec(`
 		PRAGMA busy_timeout = 0;
 		PRAGMA locking_mode = EXCLUSIVE;
@@ -56,8 +56,35 @@ function configurePragmas(db: Database, databasePath: string): void {
 		if (db.inTransaction) db.exec("ROLLBACK");
 		throw new DatabaseOwnershipError(databasePath, { cause: error });
 	}
+}
 
-	db.exec(`
+function describeSchema(db: Database) {
+	return db
+		.query(
+			"SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name",
+		)
+		.all();
+}
+
+function openCurrentDatabase(databasePath: string): Database {
+	const schemaSql = readFileSync(schemaPath, "utf8");
+	const db = new Database(databasePath, { create: true, strict: true });
+	try {
+		claimDatabase(db, databasePath);
+		const existing = describeSchema(db);
+		if (existing.length) {
+			using canonical = new Database(":memory:");
+			canonical.exec(schemaSql);
+			if (!Bun.deepEquals(existing, describeSchema(canonical), true)) {
+				throw new Error(
+					`Incompatible database at ${databasePath}. Set DB_PATH to a new file to start a fresh crawl database.`,
+				);
+			}
+			if (db.query("PRAGMA foreign_key_check").get())
+				throw new Error("Broken crawler database references");
+		}
+
+		db.exec(`
 		PRAGMA journal_mode = WAL;
 		PRAGMA synchronous = NORMAL;
 		PRAGMA cache_size = -16000;
@@ -66,96 +93,11 @@ function configurePragmas(db: Database, databasePath: string): void {
 		PRAGMA busy_timeout = 5000;
 		PRAGMA foreign_keys = ON;
 	`);
-}
 
-interface SchemaObject {
-	type: string;
-	name: string;
-	tableName: string;
-	sql: string | null;
-}
-
-function normalizeSchemaSql(sql: string | null): string | null {
-	return (
-		sql
-			?.replaceAll('"', "")
-			.replace(/\s+/g, " ")
-			.replace(/\s*([(),])\s*/g, "$1")
-			.trim() ?? null
-	);
-}
-
-function describeSchema(db: Database): SchemaObject[] {
-	return (
-		db
-			.query(
-				"SELECT type, name, tbl_name AS tableName, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
-			)
-			.all() as SchemaObject[]
-	).map((object) => ({ ...object, sql: normalizeSchemaSql(object.sql) }));
-}
-
-function hasCurrentSchema(db: Database, schemaSql: string): boolean {
-	const canonical = new Database(":memory:");
-	try {
-		canonical.exec(schemaSql);
-		return (
-			JSON.stringify(describeSchema(db)) === JSON.stringify(describeSchema(canonical)) &&
-			db.query("PRAGMA foreign_key_check").all().length === 0
-		);
-	} finally {
-		canonical.close();
-	}
-}
-
-function openDatabase(databasePath: string): Database {
-	const db = new Database(databasePath);
-	try {
-		configurePragmas(db, databasePath);
+		if (!existing.length) db.transaction(() => db.exec(schemaSql))();
 		return db;
 	} catch (error) {
-		db.close();
-		throw error;
-	}
-}
-
-function createSchema(db: Database, schemaSql: string): void {
-	db.transaction(() => db.exec(schemaSql))();
-}
-
-function resetSchema(db: Database, schemaSql: string): void {
-	// Keep the exclusive connection and file identity throughout the reset.
-	db.exec("PRAGMA foreign_keys = OFF");
-	try {
-		db.transaction(() => {
-			for (const type of ["trigger", "view", "table"]) {
-				// Re-read after each drop: virtual tables remove their own shadow tables.
-				while (true) {
-					const object = describeSchema(db).find((entry) => entry.type === type);
-					if (!object) break;
-					db.exec(`DROP ${type} "${object.name.replaceAll('"', '""')}"`);
-				}
-			}
-			db.exec(schemaSql);
-		})();
-	} finally {
-		db.exec("PRAGMA foreign_keys = ON");
-	}
-}
-
-function openCurrentDatabase(databasePath: string): Database {
-	const schemaSql = readFileSync(schemaPath, "utf8");
-	const db = openDatabase(databasePath);
-	try {
-		if (describeSchema(db).length === 0) {
-			createSchema(db, schemaSql);
-			return db;
-		}
-		if (hasCurrentSchema(db, schemaSql)) return db;
-		resetSchema(db, schemaSql);
-		return db;
-	} catch (error) {
-		db.close();
+		db.close(true);
 		throw error;
 	}
 }
@@ -180,7 +122,7 @@ export function createStorage(
 			repos: {
 				crawlRuns: createCrawlRunRepo(db, crawlQueue),
 				crawlQueue,
-				crawlItems: createCrawlItemPersistence(db, pages),
+				crawlItems: createCrawlItemPersistence(db),
 				crawlDomainState: createCrawlDomainStateRepo(db),
 				pages,
 				search: createSearchRepo(db),

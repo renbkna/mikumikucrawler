@@ -18,6 +18,7 @@ test.serial(
 		try {
 			const starting = await fetch(`http://127.0.0.1:${port}/ready`);
 			expect(starting.status).toBe(503);
+			expect(await starting.json()).toEqual({ error: "Server is starting" });
 
 			const application = new Elysia().get("/ready", () => "ready");
 			await application.modules;

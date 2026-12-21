@@ -1,16 +1,19 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { silentLogger } from "../../__tests__/runtimeFixture.js";
 import { processContent } from "../ContentProcessor.js";
+import { maxProcessableDocumentBytes } from "../contentTypes.js";
+import * as extraction from "../extractionUtils.js";
+import { extractHtml } from "../htmlExtraction.js";
 
 /**
  * CONTRACT: ContentProcessor.processContent
  *
- * Input: (content: string | Buffer, url: string, contentType: string)
+ * Input: document bytes or text, URL, content type and media-counting policy
  * Output: { type: "processed", content } or { type: "failed", message }
  *
  * Dispatch rules:
  *   - text/html/application/xhtml+xml → HTML extraction pipeline (main content, metadata, links, media count, analysis)
- *   - application/json → JSON processing (mainContent from parsed JSON)
+ *   - application/json → JSON processing (lossless document text, decoded string roots)
  *   - application/pdf → PDF extraction (text extraction, metadata)
  *   - other → failed (callers only process supported document types)
  *
@@ -20,7 +23,7 @@ import { processContent } from "../ContentProcessor.js";
  */
 
 const processTestContent = (content: string | Buffer, url: string, contentType: string) =>
-	processContent(content, url, contentType, silentLogger);
+	processContent(content, url, contentType, { countMedia: true }, silentLogger);
 
 async function processOk(content: string | Buffer, url: string, contentType: string) {
 	const result = await processTestContent(content, url, contentType);
@@ -44,12 +47,60 @@ describe("ContentProcessor dispatch contract", () => {
 				"<html><main>late</main></html>",
 				"https://example.com/late",
 				"text/html",
+				{ countMedia: true },
 				silentLogger,
 				controller.signal,
 			),
 		).rejects.toThrow("item deadline");
 	});
 
+	test.each([false, true])(
+		"countMedia=%p controls both scanning and the reported count",
+		async (countMedia) => {
+			using scan = spyOn(extraction, "extractMediaCount");
+			const source = '<main>Article</main><img src="/photo.png"><a href="/more">More</a>';
+			const url = "https://example.com/";
+			const expected = extractHtml({ source, url, countMedia });
+			expect(scan).toHaveBeenCalledTimes(countMedia ? 1 : 0);
+			const result = await processContent(source, url, "text/html", { countMedia }, silentLogger);
+			expect(result).toEqual({ type: "processed", content: expected });
+			expect(result).toMatchObject({
+				type: "processed",
+				content: {
+					mediaCount: countMedia ? 1 : 0,
+					links: [{ url: "https://example.com/more", nofollow: false }],
+				},
+			});
+		},
+	);
+	test("aborting busy HTML workers cannot leak a late reply into queued work", async () => {
+		const controller = new AbortController();
+		const html = `<main>${"<p>Long catalog entry</p>".repeat(3000)}</main>`;
+		const busy = Array.from({ length: 2 }, () =>
+			processContent(
+				html,
+				"https://shop.example/",
+				"text/html",
+				{ countMedia: false },
+				silentLogger,
+				controller.signal,
+			),
+		);
+		const queued = processOk("<main>New document</main>", "https://fresh.example/", "text/html");
+		// Let permit acquisition and the worker dispatch microtasks run,
+		// then cancel before the next task can deliver a message.
+		await Promise.resolve();
+		await Promise.resolve();
+		controller.abort(new Error("stop extraction"));
+		for (const result of await Promise.allSettled(busy)) {
+			expect(result.status).toBe("rejected");
+			if (result.status === "rejected") expect(result.reason.message).toBe("stop extraction");
+		}
+		expect((await queued).mainContent).toBe("New document");
+		expect(
+			(await processOk("<main>Next</main>", "https://fresh.example/", "text/html")).mainContent,
+		).toBe("Next");
+	});
 	test("HTML → extracts main content and populates analysis", async () => {
 		const html = `<html><head><title>Test</title></head>
 			<body><main><h1>Hello World</h1><p>Crawler test content here.</p></main></body></html>`;
@@ -84,6 +135,21 @@ describe("ContentProcessor dispatch contract", () => {
 		expect(result.analysis.wordCount).toBeGreaterThan(0);
 	});
 
+	test("text and binary acquisitions have separate byte limits", () => {
+		for (const kind of ["html", "json", null] as const)
+			expect(maxProcessableDocumentBytes(kind)).toBe(2097152);
+		expect(maxProcessableDocumentBytes("pdf")).toBe(52428800);
+	});
+
+	test("document buffers are decoded before HTML extraction and JSON root-string analysis", async () => {
+		const url = "https://example.com/";
+		const html = await processOk(Buffer.from("<main>雪</main>"), url, "text/html");
+		expect(html.mainContent).toBe("雪");
+		const json = await processOk(Buffer.from('  "雪"  '), url, "application/json");
+		expect(json.mainContent).toBe("雪");
+		expect(json.links).toEqual([]);
+	});
+
 	test("JSON → mainContent contains serialized data", async () => {
 		const json = JSON.stringify({ key: "value", nested: { data: 123 } });
 
@@ -105,6 +171,17 @@ describe("ContentProcessor dispatch contract", () => {
 		expect(result.analysis.wordCount).toBeGreaterThan(0);
 	});
 
+	test("JSON indexing preserves numeric lexemes, escapes, duplicate keys and long malformed input", async () => {
+		for (const source of [
+			'{"id":9007199254740993,"n":1e400,"n":0}',
+			String.raw`{"value":"\u0041"}`,
+			`"${"a".repeat(600)}`,
+		]) {
+			expect(
+				(await processOk(source, "https://example.com/", "application/json")).mainContent,
+			).toBe(source);
+		}
+	});
 	test("JSON primitives preserve parsed values instead of truthy fallback", async () => {
 		const [zero, bool, nil] = await Promise.all([
 			processOk("0", "https://api.example.com/zero", "application/json"),

@@ -1,0 +1,99 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      scopes: ${{ steps.plan.outputs.scopes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bunx --no-install playwright install --with-deps chromium
+      - run: bun run verify
+      - name: Summarize Bun coverage
+        run: |
+          awk -F: '
+            /^LF:/ { lines += $2 }
+            /^LH:/ { hit += $2 }
+            /^FNF:/ { functions += $2 }
+            /^FNH:/ { called += $2 }
+            END {
+              if (!lines || !functions) exit 1
+              printf "### Bun coverage\nLines: %.2f%% (%d/%d) · Functions: %.2f%% (%d/%d)\n", 100*hit/lines, hit, lines, 100*called/functions, called, functions
+            }
+          ' coverage/lcov.info >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bun-coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 14
+      - name: Plan launch, weekly or manual mutation testing
+        id: plan
+        if: github.event_name != 'pull_request'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Run once on the push introducing Stryker, even if it includes multiple commits.
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && git cat-file -e "$BEFORE:stryker.config.mjs" 2>/dev/null; then
+            exit 0
+          fi
+          bun -e 'import { scopes } from "./stryker.config.mjs"; console.log("scopes=" + JSON.stringify(Object.keys(scopes)))' >> "$GITHUB_OUTPUT"
+
+  mutation:
+    needs: verify
+    if: needs.verify.outputs.scopes != ''
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        scope: ${{ fromJSON(needs.verify.outputs.scopes) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    env:
+      MUTATION_SCOPE: ${{ matrix.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      # Renderer unit tests resolve the Chromium executable before injecting a mock launcher.
+      - if: matrix.scope == 'crawl'
+        run: bunx --no-install playwright install chromium
+      - run: bun run mutate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: mutation-${{ matrix.scope }}
+          path: reports/mutation/${{ matrix.scope }}/
+          if-no-files-found: error
+          retention-days: 14

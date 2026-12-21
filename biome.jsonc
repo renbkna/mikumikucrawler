@@ -1,5 +1,5 @@
 {
-	"$schema": "https://biomejs.dev/schemas/2.6.2/schema.json",
+	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
 	"root": true,
 
 	"vcs": {
@@ -12,7 +12,7 @@
 		"ignoreUnknown": true,
 		"includes": [
 			"**",
-			"!!seccomp_profile.json",
+			"!!docker/seccomp_profile.json",
 			"!!**/dist",
 			"!!**/coverage",
 			"!!**/node_modules",
@@ -46,12 +46,16 @@
 			"preset": "recommended",
 
 			"correctness": {
+				"noUndeclaredDependencies": "error",
+				"noUnusedPrivateClassMembers": "error",
 				"noUnusedImports": "error",
 				"noUnusedVariables": "error",
 				"noUnusedFunctionParameters": "error"
 			},
 
 			"suspicious": {
+				"noImportCycles": "error",
+				"noImplicitAnyLet": "error",
 				"noExplicitAny": "error",
 				"noTsIgnore": "error",
 				"noConsole": "error",
@@ -62,10 +66,12 @@
 			},
 
 			"style": {
+				"useImportType": "error",
+				"useExportType": "error",
 				"noNonNullAssertion": "error",
 				"useThrowOnlyError": "error",
 				"useThrowNewError": "error",
-				"useErrorCause": "warn"
+				"useErrorCause": "error"
 			},
 
 			"complexity": {
@@ -74,13 +80,13 @@
 			},
 
 			"performance": {
-				"noBarrelFile": "warn"
+				"noBarrelFile": "error"
 			},
 
 			"nursery": {
-				"noFloatingPromises": "warn",
-				"noMisusedPromises": "warn",
-				"useExhaustiveSwitchCases": "warn"
+				"noFloatingPromises": "error",
+				"noMisusedPromises": "error",
+				"useExhaustiveSwitchCases": "error"
 			}
 		}
 	}

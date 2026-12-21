@@ -1,28 +1,20 @@
+import { getEncoding } from "encoding-sniffer";
+import { type DocumentKind, documentKind } from "../../../shared/documentKind.js";
 import type { Logger } from "../../config/logging.js";
-import {
-	DYNAMIC_RENDER_TIMEOUT_MS,
-	FETCH_HEADERS,
-	RETRY_CONSTANTS,
-	TIMEOUT_CONSTANTS,
-} from "../../constants.js";
+import { DYNAMIC_RENDER_TIMEOUT_MS, FETCH_HEADERS, TIMEOUT_CONSTANTS } from "../../constants.js";
 import { type HttpClient, isOutboundPolicyError } from "../../outbound/HttpClient.js";
-import {
-	isPdfContentType,
-	isSupportedDocumentContentType,
-	maxProcessableDocumentBytes,
-} from "../../processors/contentTypes.js";
+import { maxProcessableDocumentBytes } from "../../processors/contentTypes.js";
 import { getErrorMessage } from "../../utils/helpers.js";
 import { disposeResponseBody, readLimitedResponseBody } from "../../utils/responseBody.js";
 import type { AcquireWork, WorkLease } from "../../utils/WorkPermitPool.js";
-import type { QueueItem } from "./CrawlQueue.js";
+import { AcquisitionDeadline } from "./AcquisitionDeadline.js";
 import {
 	isAccessBlockedStatus,
-	isPermanentFetchFailureStatus,
 	isRateLimitedStatus,
 	isTransientFetchFailureStatus,
 } from "./httpStatusPolicy.js";
 import type {
-	DestinationAuthorizer,
+	DocumentNavigation,
 	DocumentRenderer,
 	DynamicDocumentAttempt,
 	DynamicRenderAttempt,
@@ -32,6 +24,7 @@ export type FetchResult =
 	| {
 			type: "success";
 			content: string | Buffer;
+			analysisHtml?: string;
 			effectiveUrl: string;
 			statusCode: number;
 			contentType: string;
@@ -66,55 +59,88 @@ export type FetchResult =
 			reason?: string;
 	  };
 
+// RFC 9110 §5.6.7 requires both obsolete HTTP date forms as well as IMF-fixdate.
+// Normalize them to the UTC wire format before asking Date to validate the calendar.
+function httpDate(value: string, now: number): string {
+	const asctime = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) ( [1-9]|[0-9]{2}) (\d{2}:\d{2}:\d{2}) (\d{4})$/;
+	const rfc850 =
+		/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/;
+	if (!value.includes(","))
+		return value.replace(
+			asctime,
+			(_, day: string, month: string, date: string, time: string, year: string) =>
+				`${day}, ${date.replace(" ", "0")} ${month} ${year} ${time} GMT`,
+		);
+	return value.replace(
+		rfc850,
+		(_, day: string, date: string, month: string, year: string, time: string) => {
+			const cutoff = new Date(now);
+			const lastYear = cutoff.getUTCFullYear() + 50;
+			const cutoffMonth = cutoff.getUTCMonth();
+			cutoff.setUTCFullYear(lastYear);
+			// Feb 29 has no counterpart 50 years later. March is already past the cutoff.
+			if (cutoff.getUTCMonth() !== cutoffMonth) cutoff.setUTCHours(0, 0, 0, -1);
+			const candidate = lastYear - ((lastYear - Number(year)) % 100);
+			const format = (fullYear: number) =>
+				`${day.slice(0, 3)}, ${date} ${month} ${fullYear} ${time} GMT`;
+			const stamp = format(candidate);
+			return Date.parse(stamp) > cutoff.getTime() ? format(candidate - 100) : stamp;
+		},
+	);
+}
+
 function parseRetryAfter(value: string | null): number | undefined {
-	if (!value) return undefined;
-	if (/^\d+$/.test(value.trim())) {
-		return Math.min(Number.parseInt(value, 10) * 1000, RETRY_CONSTANTS.MAX_DELAY);
-	}
-
-	const parsedDate = Date.parse(value);
-	if (!Number.isNaN(parsedDate)) {
-		return Math.min(Math.max(parsedDate - Date.now(), 0), RETRY_CONSTANTS.MAX_DELAY);
-	}
-
-	return undefined;
+	const field = value?.trim();
+	if (!field) return undefined;
+	if (/^\d+$/.test(field)) return Number(field) * 1000;
+	const now = Date.now();
+	const stamp = httpDate(field, now);
+	const date = new Date(stamp);
+	// Date.parse also accepts decimal numbers, ISO dates and overflowing calendar days.
+	if (!Number.isFinite(date.getTime()) || date.toUTCString() !== stamp) return undefined;
+	return Math.max(date.getTime() - now, 0);
 }
 
 async function readResponseContent(
 	response: Response,
+	kind: DocumentKind,
 	contentType: string,
 	signal?: AbortSignal,
 ): Promise<
 	{ type: "content"; content: string | Buffer; contentLength: number } | { type: "tooLarge" }
 > {
-	const body = await readLimitedResponseBody(
-		response,
-		maxProcessableDocumentBytes(contentType),
-		signal,
-	);
+	const body = await readLimitedResponseBody(response, maxProcessableDocumentBytes(kind), signal);
 	if (body.type === "tooLarge") {
 		return { type: "tooLarge" };
 	}
 
-	return isPdfContentType(contentType)
-		? {
-				type: "content",
-				content: Buffer.from(body.bytes.buffer, body.bytes.byteOffset, body.bytes.byteLength),
-				contentLength: body.bytes.byteLength,
-			}
-		: {
-				type: "content",
-				content: decodeDocumentBytes(body.bytes, contentType),
-				contentLength: body.bytes.byteLength,
-			};
+	return {
+		type: "content",
+		content:
+			kind === "pdf"
+				? Buffer.from(body.bytes.buffer, body.bytes.byteOffset, body.bytes.byteLength)
+				: decodeDocumentBytes(body.bytes, contentType, kind),
+		contentLength: body.bytes.byteLength,
+	};
 }
 
-function decodeDocumentBytes(bytes: Uint8Array, contentType: string): string {
+function decodeDocumentBytes(
+	bytes: Uint8Array,
+	contentType: string,
+	kind: "html" | "json",
+): string {
 	const match = /(?:^|;)\s*charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]*))/i.exec(contentType);
 	const declared = match?.[1] ?? match?.[2] ?? match?.[3];
-	if (declared) {
+	const encoding =
+		kind === "html"
+			? getEncoding(bytes, {
+					defaultEncoding: "utf-8",
+					...(declared ? { transportLayerEncodingLabel: declared } : {}),
+				})
+			: declared;
+	if (encoding) {
 		try {
-			return new TextDecoder(declared).decode(bytes);
+			return new TextDecoder(encoding).decode(bytes);
 		} catch {
 			// Unsupported labels fall back to the platform's replacement-mode UTF-8 decoder.
 		}
@@ -132,26 +158,32 @@ interface DocumentResponseFacts {
 
 type FetchFailure = Exclude<FetchResult, { type: "success" }>;
 
-const TRANSPORT_FAILURE: FetchFailure = { type: "transientFailure", statusCode: 0 };
+function interruptedResponse(statusCode: number): FetchFailure {
+	return { type: "transientFailure", statusCode };
+}
 
-function responseTooLarge(requestUrl: string): FetchFailure {
-	return { type: "blocked", statusCode: 413, reason: `Response too large for ${requestUrl}` };
+function responseTooLarge(requestUrl: string, statusCode: number): FetchFailure {
+	return { type: "blocked", statusCode, reason: `Response too large for ${requestUrl}` };
 }
 
 /** The single policy that decides whether a final document response is crawlable content. */
-function classifyDocumentResponse(facts: DocumentResponseFacts): FetchFailure | null {
+function classifyDocumentResponse(facts: DocumentResponseFacts): DocumentKind | FetchFailure {
 	const { requestUrl, statusCode, contentType } = facts;
-	if (isRateLimitedStatus(statusCode)) {
-		return { type: "rateLimited", statusCode, retryAfterMs: parseRetryAfter(facts.retryAfter) };
-	}
-	if (isPermanentFetchFailureStatus(statusCode)) {
-		return { type: "permanentFailure", statusCode };
-	}
-	if (isTransientFetchFailureStatus(statusCode)) {
+	const rateLimited = isRateLimitedStatus(statusCode);
+	if (rateLimited || isTransientFetchFailureStatus(statusCode)) {
+		const retryAfterMs = parseRetryAfter(facts.retryAfter);
+		// Decline retries beyond the representable date range instead of polling early.
+		if (retryAfterMs !== undefined && retryAfterMs > 8_640_000_000_000_000 - Date.now()) {
+			return {
+				type: "blocked",
+				statusCode,
+				reason: "Retry-After exceeds the supported date range",
+			};
+		}
 		return {
-			type: "transientFailure",
+			type: rateLimited ? "rateLimited" : "transientFailure",
 			statusCode,
-			retryAfterMs: parseRetryAfter(facts.retryAfter),
+			...(retryAfterMs === undefined ? {} : { retryAfterMs }),
 		};
 	}
 	if (isAccessBlockedStatus(statusCode)) {
@@ -167,15 +199,13 @@ function classifyDocumentResponse(facts: DocumentResponseFacts): FetchFailure | 
 	if (statusCode < 200 || statusCode >= 300) {
 		return { type: "permanentFailure", statusCode };
 	}
-	if (!isSupportedDocumentContentType(contentType)) {
-		return { type: "unsupported", statusCode, contentType };
-	}
-	return null;
+	return documentKind(contentType) ?? { type: "unsupported", statusCode, contentType };
 }
 
 export interface FetchServiceDependencies {
 	httpClient: HttpClient;
 	dynamicRenderer: DocumentRenderer;
+	onAcquisition?: (mode: "Browser" | "HTTP", url: string) => void;
 	logger: Logger;
 	/** The seed URL granted the localhost capability on its first request, if any. */
 	localSeedUrl?: string;
@@ -195,59 +225,78 @@ export class FetchService {
 	}
 
 	async fetch(
-		item: QueueItem,
+		requestUrl: string,
 		signal?: AbortSignal,
-		authorizeDestination?: DestinationAuthorizer,
+		navigation?: DocumentNavigation,
 	): Promise<FetchResult> {
-		// Each acquisition owns its deadline, so a slow render cannot spend the static fallback's.
-		const deadline = (timeoutMs: number) =>
-			signal
-				? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-				: AbortSignal.timeout(timeoutMs);
-		let staticUrl = item.url;
+		let staticUrl = requestUrl;
+		let repeatDispatch = false;
 		if (this.deps.dynamicRenderer.isEnabled()) {
-			const renderSignal = deadline(this.deadlines.renderMs);
+			this.deps.onAcquisition?.("Browser", requestUrl);
+			using renderClock = new AcquisitionDeadline(this.deadlines.renderMs, signal);
+			const renderSignal = renderClock.signal;
+			// Headers can arrive before an interrupted body, or before the render deadline.
+			let receivedStatus = 0;
 			let dynamicResult: DynamicRenderAttempt | undefined;
 			try {
 				dynamicResult = await this.deps.dynamicRenderer.render(
-					item.url,
+					requestUrl,
 					renderSignal,
-					authorizeDestination,
+					renderClock.wrap(navigation),
+					(status) => {
+						repeatDispatch = true;
+						receivedStatus = status;
+					},
 				);
 			} catch (error) {
 				signal?.throwIfAborted();
-				if (renderSignal.aborted) return TRANSPORT_FAILURE;
+				if (renderSignal.aborted) return interruptedResponse(receivedStatus);
 				this.deps.logger.warn(
-					`[Fetch] Dynamic render failed for ${item.url}; falling back to static crawl: ${getErrorMessage(error)}`,
+					`[Fetch] Dynamic render failed for ${requestUrl}; falling back to static crawl: ${getErrorMessage(error)}`,
+				);
+			}
+			if (dynamicResult?.type === "raw") {
+				return await this.consumeResponse(
+					dynamicResult.response,
+					dynamicResult.url,
+					requestUrl,
+					renderSignal,
+					signal,
 				);
 			}
 			if (renderSignal.aborted) {
 				signal?.throwIfAborted();
-				return TRANSPORT_FAILURE;
+				return interruptedResponse(receivedStatus);
 			}
 			if (dynamicResult?.type === "staticFallback") {
-				staticUrl = dynamicResult.targetUrl ?? item.url;
+				staticUrl = dynamicResult.targetUrl ?? requestUrl;
+				repeatDispatch ||= dynamicResult.reason === "content-unavailable";
 			} else if (dynamicResult) {
-				return this.dynamicFetchResult(item, dynamicResult);
+				return this.dynamicFetchResult(requestUrl, dynamicResult, receivedStatus);
 			}
 		}
 
 		// Consent-sensitive domains should not silently degrade to static junk when
 		// the dynamic path already proved access is blocked by an interstitial wall.
+		this.deps.onAcquisition?.("HTTP", staticUrl);
 		this.deps.logger.info(`[Fetch] Static crawl for ${staticUrl}`);
-		const documentSignal = deadline(this.deadlines.documentMs);
-		const documentTimedOut = () => documentSignal.aborted && signal?.aborted !== true;
+		using clock = new AcquisitionDeadline(this.deadlines.documentMs, signal);
+		const documentSignal = clock.signal;
+		const destination = clock.wrap(navigation);
 		let response: Response;
 		try {
+			// A render that reached the site already used its dispatch slot.
+			if (repeatDispatch) await destination?.authorize(staticUrl, documentSignal);
 			response = await this.deps.httpClient.fetch({
 				url: staticUrl,
 				headers: FETCH_HEADERS,
 				signal: documentSignal,
 				allowLocalhostOnInitialRequest: staticUrl === this.deps.localSeedUrl,
-				...(authorizeDestination
+				...(destination
 					? {
+							onRedirect: destination.onRedirect,
 							authorizeRedirect: (hop, redirectSignal) =>
-								authorizeDestination(hop.toUrl, redirectSignal),
+								destination.authorize(hop.toUrl, redirectSignal),
 						}
 					: {}),
 			});
@@ -257,51 +306,63 @@ export class FetchService {
 				return { type: "blocked", statusCode: 0, reason: error.message };
 			}
 			this.deps.logger.warn(
-				`[Fetch] Transient fetch failure for ${item.url}: ${getErrorMessage(error)}`,
+				`[Fetch] Transient fetch failure for ${requestUrl}: ${getErrorMessage(error)}`,
 			);
-			return TRANSPORT_FAILURE;
+			return interruptedResponse(0);
 		}
+		return await this.consumeResponse(response, staticUrl, requestUrl, documentSignal, signal);
+	}
+
+	private async consumeResponse(
+		response: Response,
+		staticUrl: string,
+		requestUrl: string,
+		documentSignal: AbortSignal,
+		signal?: AbortSignal,
+	): Promise<FetchResult> {
 		if (documentSignal.aborted) {
 			await disposeResponseBody(response);
 			signal?.throwIfAborted();
-			return TRANSPORT_FAILURE;
+			return interruptedResponse(response.status);
 		}
 
 		const contentType = response.headers.get("content-type") ?? "";
-		const failure = classifyDocumentResponse({
-			requestUrl: item.url,
+		const kind = classifyDocumentResponse({
+			requestUrl,
 			statusCode: response.status,
 			contentType,
 			retryAfter: response.headers.get("retry-after"),
 		});
-		if (failure) {
+		if (typeof kind !== "string") {
 			await disposeResponseBody(response);
-			return failure;
+			return kind;
 		}
 
 		let releasePdfWork: WorkLease | undefined;
 		try {
-			if (isPdfContentType(contentType) && this.deps.acquirePdfWork) {
+			if (kind === "pdf" && this.deps.acquirePdfWork) {
 				releasePdfWork = await this.deps.acquirePdfWork(documentSignal);
 			}
 		} catch (error) {
 			await disposeResponseBody(response);
 			signal?.throwIfAborted();
-			if (documentTimedOut()) return TRANSPORT_FAILURE;
+			if (documentSignal.aborted) return interruptedResponse(response.status);
 			throw error;
 		}
 		let readContent: Awaited<ReturnType<typeof readResponseContent>>;
 		try {
-			readContent = await readResponseContent(response, contentType, documentSignal);
+			readContent = await readResponseContent(response, kind, contentType, documentSignal);
 		} catch (error) {
 			releasePdfWork?.();
 			signal?.throwIfAborted();
-			if (documentTimedOut()) return TRANSPORT_FAILURE;
-			throw error;
+			this.deps.logger.warn(
+				`[Fetch] Response interrupted for ${requestUrl}: ${getErrorMessage(error)}`,
+			);
+			return interruptedResponse(response.status);
 		}
 		if (readContent.type === "tooLarge") {
 			releasePdfWork?.();
-			return responseTooLarge(item.url);
+			return responseTooLarge(requestUrl, response.status);
 		}
 		return {
 			type: "success",
@@ -317,7 +378,11 @@ export class FetchService {
 		};
 	}
 
-	private dynamicFetchResult(item: QueueItem, attempt: DynamicDocumentAttempt): FetchResult {
+	private dynamicFetchResult(
+		requestUrl: string,
+		attempt: DynamicDocumentAttempt,
+		receivedStatus: number,
+	): FetchResult {
 		switch (attempt.type) {
 			case "consentBlocked":
 				this.deps.logger.warn(attempt.message);
@@ -326,11 +391,11 @@ export class FetchService {
 				return { type: "blocked", statusCode: 0, reason: attempt.message };
 			case "transportFailure":
 				this.deps.logger.warn(
-					`[Fetch] Dynamic document transport failed for ${item.url}: ${attempt.message}`,
+					`[Fetch] Dynamic document transport failed for ${requestUrl}: ${attempt.message}`,
 				);
-				return TRANSPORT_FAILURE;
+				return interruptedResponse(receivedStatus);
 			case "tooLarge":
-				return responseTooLarge(item.url);
+				return responseTooLarge(requestUrl, attempt.statusCode);
 			case "unsupported":
 				return {
 					type: "unsupported",
@@ -339,16 +404,17 @@ export class FetchService {
 				};
 			case "success": {
 				const page = attempt.result;
-				const failure = classifyDocumentResponse({
-					requestUrl: item.url,
+				const kind = classifyDocumentResponse({
+					requestUrl,
 					statusCode: page.statusCode,
 					contentType: page.contentType,
 					retryAfter: page.retryAfter ?? null,
 				});
-				if (failure) return failure;
+				if (typeof kind !== "string") return kind;
 				return {
 					type: "success",
 					content: page.content,
+					...(page.analysisHtml !== undefined ? { analysisHtml: page.analysisHtml } : {}),
 					effectiveUrl: page.effectiveUrl,
 					statusCode: page.statusCode,
 					contentType: page.contentType,

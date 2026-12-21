@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 124" stroke="#381830" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none">
+ <title>Saved crawls</title>
+ <path d="M56 92L46 33Q45 28 51 27L78 25L90 35L165 28Q171 28 171 33L175 92Z" fill="#128caa"/>
+ <path d="M59 60L71 32L158 21L165 58Z" fill="#fffdf8"/>
+ <path d="M44 76Q21 76 21 65L27 64Q12 61 11 51Q29 57 45 53M176 76Q199 76 199 65L193 64Q208 61 209 51Q191 57 175 53" fill="#fff"/>
+ <path d="M43 40H177L166 103Q165 110 157 110H63Q55 110 54 103Z" fill="#53efdc" stroke-width="5"/>
+ <path d="M55 92Q109 111 166 82L163 101Q162 107 157 107H63Q57 107 57 102Z" stroke="none" fill="#12c0bc"/>
+ <path d="M110 97C64 70 95 43 110 61C126 43 155 70 110 97Z" fill="#ff5796"/>
+ <path d="M94 69Q94 64 100 63" stroke="#ffe0ec" stroke-width="4"/>
+ <path d="M110 65Q111 74 119 74Q111 75 110 85Q109 75 101 74Q109 74 110 65Z" fill="#fff" stroke="none"/>
+ <g fill="#ffe2cb" stroke-width="3.3">
+  <path d="M52 37C55 25 78 22 84 36Q88 47 81 48L78 46Q75 52 69 49Q65 54 59 48Q49 50 52 37Z"/>
+  <path d="M168 37C165 25 142 22 136 36Q132 47 139 48L142 46Q145 52 151 49Q155 54 161 48Q171 50 168 37Z"/>
+  <path d="M59 48L61 40M69 49V40M78 46L77 39M161 48L159 40M151 49V40M142 46L143 39" stroke-width="2.4"/>
+ </g>
+ <path d="M26 3Q27 18 39 19Q28 21 26 34Q25 21 13 19Q25 18 26 3ZM189 78Q190 90 200 91Q190 92 189 104Q188 92 178 91Q188 90 189 78Z" fill="#fff372" stroke-width="3"/>
+ <path d="M190 34C168 20 182 8 190 17C201 5 211 23 190 34Z" fill="#ff85b4" stroke-width="3"/>
+ <path d="M44 85L35 91M42 97L37 103M181 40L189 43" stroke-width="3.4"/>
+</svg>

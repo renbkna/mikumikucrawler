@@ -1,25 +1,21 @@
 import type {
 	ActiveCrawlStatus,
-	CrawlCounters,
 	CrawlEventMap,
 	CrawlEventType,
 	CrawlLogLevel,
-	CrawlOptions,
+	CrawlResult,
+	CrawlSummary,
 } from "../../shared/contracts/index.js";
-import { isActiveCrawlStatus } from "../../shared/contracts/index.js";
+import { isResumableCrawlStatus, isSettledCrawlEventType } from "../../shared/contracts/index.js";
 import type { Logger } from "../config/logging.js";
-import { CRAWL_QUEUE_CONSTANTS } from "../constants.js";
+import { DOMAIN_DELAY_CONSTANTS } from "../constants.js";
 import { CrawlQueue, type QueueItem } from "../domain/crawl/CrawlQueue.js";
-import type { DomainStateRecord } from "../domain/crawl/CrawlState.js";
 import { CrawlState } from "../domain/crawl/CrawlState.js";
 import { DynamicRenderer } from "../domain/crawl/DynamicRenderer.js";
 import { FetchService } from "../domain/crawl/FetchService.js";
-import {
-	PagePipeline,
-	PagePipelineError,
-	type PageProcessResult,
-} from "../domain/crawl/PagePipeline.js";
+import { PagePipeline, type PageProcessResult } from "../domain/crawl/PagePipeline.js";
 import type { RobotsService } from "../domain/crawl/RobotsService.js";
+import type { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
 import type { CrawlRenderer } from "../domain/crawl/rendering/contracts.js";
 import type { HttpClient } from "../outbound/HttpClient.js";
 import type { StorageRepos } from "../storage/db.js";
@@ -28,9 +24,7 @@ import { getErrorMessage, toError } from "../utils/helpers.js";
 import type { AcquireWork } from "../utils/WorkPermitPool.js";
 import type { EventStream } from "./EventStream.js";
 
-export interface CrawlRuntimeDependencies {
-	crawlId: string;
-	options: CrawlOptions;
+interface CrawlRuntimeDependencies {
 	logger: Logger;
 	repos: StorageRepos;
 	/** Re-reserves durable capacity for the pages this crawl may still store. */
@@ -39,15 +33,9 @@ export interface CrawlRuntimeDependencies {
 	httpClient: HttpClient;
 	robotsService: RobotsService;
 	dynamicRenderer?: CrawlRenderer;
+	browserHost?: BrowserHost;
 	acquirePdfWork?: AcquireWork;
 	allowLocalhostSeed?: boolean;
-	initialCounters?: CrawlCounters;
-	initialStartedAtMs?: number;
-	initialDomainStates?: DomainStateRecord[];
-	resume: boolean;
-	/** The last durable event sequence; this runtime numbers its events after it. */
-	eventSequence: number;
-	onInactive?: () => void;
 	onSettled: () => void;
 }
 
@@ -78,46 +66,42 @@ export class CrawlRuntime {
 	private readonly queue: CrawlQueue;
 	private readonly dynamicRenderer: CrawlRenderer;
 	private readonly pipeline: PagePipeline;
-	private readonly activeTasks = new Map<string, Promise<void>>();
-	private readonly activeControllers = new Map<string, AbortController>();
+	private readonly activeTasks = new Set<Promise<void>>();
+	private wakeScheduler: (() => void) | undefined;
 	private readonly lifecycleController = new AbortController();
 	private runPromise: Promise<void> | null = null;
 	private phase: RuntimePhase = "initializing";
 	private stopIntent: StopIntent | null = null;
-	private activeTaskFailure: unknown = null;
+	private activeTaskFailure: Error | undefined;
 	private sequence: number;
+	private readonly resume: boolean;
 
-	constructor(private readonly deps: CrawlRuntimeDependencies) {
-		this.sequence = deps.eventSequence;
-		this.state = new CrawlState(deps.options, {
-			...(deps.initialCounters === undefined ? {} : { initialCounters: deps.initialCounters }),
-			...(deps.initialDomainStates === undefined
-				? {}
-				: { initialDomainStates: deps.initialDomainStates }),
-			...(deps.initialStartedAtMs === undefined ? {} : { startedAtMs: deps.initialStartedAtMs }),
-			onDomainStateChanged: (record) => deps.repos.crawlDomainState.upsert(deps.crawlId, record),
+	constructor(
+		private readonly initial: CrawlSummary,
+		private readonly deps: CrawlRuntimeDependencies,
+	) {
+		const { id, options, status, startedAt } = initial;
+		this.resume = isResumableCrawlStatus(status);
+		if (status !== "pending" && !this.resume) {
+			throw new Error(`Cannot start runtime from ${status} crawl ${id}`);
+		}
+		this.sequence = initial.eventSequence;
+		this.state = new CrawlState(options, {
+			initialCounters: initial.counters,
+			initialDomainStates: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
+			...(startedAt === null ? {} : { startedAtMs: Date.parse(startedAt) }),
+			onDomainStateChanged: (record) =>
+				this.persistScheduling(() => deps.repos.crawlDomainState.upsert(id, record)),
 		});
-		const localSeedUrl = deps.allowLocalhostSeed ? deps.options.target : undefined;
+		const seed = deps.allowLocalhostSeed ? { localSeedUrl: options.target } : {};
+		const transport = { logger: deps.logger, httpClient: deps.httpClient, ...seed };
 		this.dynamicRenderer =
 			deps.dynamicRenderer ??
 			new DynamicRenderer({
-				enabled: deps.options.dynamic,
-				logger: deps.logger,
-				httpClient: deps.httpClient,
-				...(localSeedUrl === undefined ? {} : { localSeedUrl }),
+				enabled: options.dynamic,
+				...(deps.browserHost ? { host: deps.browserHost } : {}),
+				...transport,
 			});
-		const fetchService = new FetchService({
-			httpClient: deps.httpClient,
-			dynamicRenderer: this.dynamicRenderer,
-			logger: deps.logger,
-			...(localSeedUrl === undefined ? {} : { localSeedUrl }),
-			...(deps.acquirePdfWork === undefined ? {} : { acquirePdfWork: deps.acquirePdfWork }),
-		});
-		this.queue = new CrawlQueue(deps.options, this.state, {
-			enqueueMany: (items) => deps.repos.crawlQueue.enqueueMany(deps.crawlId, items),
-			reschedule: (item) => deps.repos.crawlQueue.reschedule(deps.crawlId, item),
-			clear: () => deps.repos.crawlQueue.clear(deps.crawlId),
-		});
 		const eventSink = {
 			log: (message: string, level: CrawlLogLevel = "info") =>
 				this.publish("crawl.log", {
@@ -125,48 +109,76 @@ export class CrawlRuntime {
 					level,
 				}),
 		};
+		const fetchService = new FetchService({
+			onAcquisition: (mode, url) => eventSink.log(`[${mode}] ${url}`),
+			...transport,
+			dynamicRenderer: this.dynamicRenderer,
+			...(deps.acquirePdfWork === undefined ? {} : { acquirePdfWork: deps.acquirePdfWork }),
+		});
+		this.queue = new CrawlQueue(
+			options,
+			this.state,
+			{
+				enqueueMany: (items) =>
+					this.persistScheduling(() => deps.repos.crawlQueue.enqueueMany(id, items)),
+				reschedule: (item) =>
+					this.persistScheduling(() => deps.repos.crawlQueue.reschedule(id, item)),
+				clear: () => deps.repos.crawlQueue.clear(id),
+			},
+			() => this.wakeScheduler?.(),
+		);
 		this.pipeline = new PagePipeline({
-			options: deps.options,
+			options,
 			state: this.state,
 			queue: this.queue,
 			fetchService,
 			robotsService: deps.robotsService,
 			eventSink,
 			logger: deps.logger,
-			...(localSeedUrl === undefined ? {} : { localSeedUrl }),
+			...seed,
 		});
 	}
 
-	/** The sequence of the last event this runtime published (or restored from storage). */
+	// Scheduling writes also run inside transport callbacks. Abort at the owner
+	// before a transport can turn a storage error into a retry or page failure.
+	private persistScheduling(write: () => void): void {
+		try {
+			write();
+		} catch (error) {
+			if (!this.lifecycleController.signal.aborted) {
+				this.stopIntent = "interrupt";
+				this.state.requestStop(`Scheduling persistence failed: ${getErrorMessage(error)}`, {
+					overrideReason: true,
+				});
+				this.lifecycleController.abort(this.stopSignalReason);
+				this.wakeScheduler?.();
+			}
+			throw error;
+		}
+	}
+
+	/** Last allocated sequence, including any delivery gap clients must recover. */
 	get eventSequence(): number {
 		return this.sequence;
 	}
 
-	/** Allocates the next event sequence, persists it, then delivers the event. */
+	/** Page and settlement transactions already committed the sequence with their data. */
 	private publish<TType extends CrawlEventType>(type: TType, payload: CrawlEventMap[TType]) {
 		const sequence = this.sequence + 1;
-		this.deps.repos.crawlRuns.advanceEventSequence(this.deps.crawlId, sequence);
+		if (type !== "crawl.page" && !isSettledCrawlEventType(type)) {
+			this.deps.repos.crawlRuns.advanceEventSequence(this.initial.id, sequence);
+		}
 		this.sequence = sequence;
-		return this.deps.eventStream.publish(this.deps.crawlId, sequence, type, payload);
+		return this.deps.eventStream.publish(this.initial.id, sequence, type, payload);
 	}
 
 	private get stopSignalReason(): Error {
 		return new RuntimeStopSignalError(this.state.stopReason ?? "Runtime stop requested");
 	}
 
-	private throwIfForceStopped(): void {
-		if (this.stopIntent === "force-stop") {
-			throw this.stopSignalReason;
-		}
-	}
-
-	private awaitStartupStep<T>(step: Promise<T>): Promise<T> {
-		return raceAbort(step, this.lifecycleController.signal, () => this.stopSignalReason);
-	}
-
 	private persistActiveStatus(status: Exclude<ActiveCrawlStatus, "pending">): void {
 		const stopReason = status === "pausing" || status === "stopping" ? this.state.stopReason : null;
-		this.deps.repos.crawlRuns.transition(this.deps.crawlId, status, {
+		this.deps.repos.crawlRuns.transition(this.initial.id, status, {
 			stopReason,
 			eventSequence: this.sequence,
 		});
@@ -177,30 +189,32 @@ export class CrawlRuntime {
 		status: "paused" | "completed" | "stopped" | "failed",
 		stopReason: string | null,
 	) {
-		return this.deps.repos.crawlRuns.transition(this.deps.crawlId, status, {
+		const settled = this.deps.repos.crawlRuns.transition(this.initial.id, status, {
 			stopReason,
 			eventSequence: this.sequence + 1,
 		});
+		this.phase = "inactive";
+		return settled;
 	}
 
-	private emitProgress() {
-		this.publish(
-			"crawl.progress",
-			this.state.buildProgress({
+	private emitProgress(result?: CrawlResult) {
+		this.publish("crawl.progress", {
+			...(result ? { result } : {}),
+			...this.state.buildProgress({
 				activeRequests: this.queue.activeCount,
 				queueLength: this.queue.pendingCount,
 			}),
-		);
+		});
 	}
 
 	private async seedInitialQueue(): Promise<void> {
-		if (this.deps.resume) {
-			const terminalUrls = this.deps.repos.crawlItems.listTerminalUrls(this.deps.crawlId);
+		if (this.resume) {
+			const terminalUrls = this.deps.repos.crawlItems.listTerminalUrls(this.initial.id);
 			this.state.restoreTerminals(terminalUrls);
 		}
 
-		const pending = this.deps.repos.crawlQueue.listPending(this.deps.crawlId);
-		if (pending.length === 0 && !this.deps.resume) {
+		const pending = this.deps.repos.crawlQueue.listPending(this.initial.id);
+		if (pending.length === 0 && !this.resume) {
 			throw new Error("New crawl is missing its durably committed initial queue item");
 		}
 		this.queue.restore(pending);
@@ -222,7 +236,7 @@ export class CrawlRuntime {
 
 		this.stopIntent = "pause";
 		this.state.requestStop(reason);
-		this.queue.deferPendingToDomainDelays();
+		this.wakeScheduler?.();
 		if (this.phase === "crawling") {
 			this.persistActiveStatus("pausing");
 		}
@@ -237,13 +251,11 @@ export class CrawlRuntime {
 		this.stopIntent = "force-stop";
 		this.state.requestStop(reason, { overrideReason: true });
 		this.lifecycleController.abort(this.stopSignalReason);
-		this.queue.discard();
-		for (const controller of this.activeControllers.values()) {
-			controller.abort(new Error(reason));
-		}
-		if (this.phase === "crawling") {
+		this.wakeScheduler?.();
+		if (this.phase === "crawling" || this.phase === "initializing") {
 			this.persistActiveStatus("stopping");
 		}
+		this.queue.discard();
 		await this.dynamicRenderer.close();
 		await this.waitUntilSettled();
 	}
@@ -253,140 +265,121 @@ export class CrawlRuntime {
 		if (!forceStopping) this.stopIntent = "interrupt";
 		this.state.requestStop(reason, { overrideReason: !forceStopping });
 		this.lifecycleController.abort(this.stopSignalReason);
-		this.queue.deferPendingToDomainDelays();
-		for (const controller of this.activeControllers.values()) {
-			controller.abort(new Error(reason));
-		}
+		this.wakeScheduler?.();
+
 		await this.dynamicRenderer.close();
 	}
 
-	private async launchWork(item: Parameters<PagePipeline["process"]>[0]): Promise<void> {
-		const controller = new AbortController();
-		this.activeControllers.set(item.url, controller);
-		let finalized = false;
-		const task = this.executeItem(item, controller.signal)
-			.then((processResult) => {
-				if (this.phase !== "crawling") return;
-				this.finalizeItem(item, processResult);
-				finalized = true;
-			})
-			.catch((error) => {
-				this.activeTaskFailure ??= error;
-			})
-			.finally(() => {
-				this.activeTasks.delete(item.url);
-				this.activeControllers.delete(item.url);
-				if (finalized && this.phase === "crawling") {
-					this.emitProgress();
-				}
-			});
-
-		this.activeTasks.set(item.url, task);
+	private launchWork(item: QueueItem): void {
+		const task = this.runWorker(item).finally(() => {
+			this.activeTasks.delete(task);
+			this.wakeScheduler?.();
+		});
+		this.activeTasks.add(task);
 	}
 
-	private async executeItem(
-		item: QueueItem,
-		externalSignal?: AbortSignal,
-	): Promise<PageProcessResult> {
+	private async runWorker(item: QueueItem): Promise<void> {
+		const { signal } = this.lifecycleController;
 		try {
-			return await this.pipeline.process(item, externalSignal);
+			const result = await this.pipeline.process(item, signal).catch((error: unknown) => {
+				if (!signal.aborted) throw error;
+				return null;
+			});
+			if (this.phase !== "crawling" || this.activeTaskFailure) return;
+			this.finalizeItem(item, signal.aborted ? null : result);
 		} catch (error) {
-			if (externalSignal?.aborted) {
-				return { aborted: true };
-			}
-
-			this.deps.logger.error(`[Runtime] Failed to process ${item.url}: ${getErrorMessage(error)}`);
-			this.publish("crawl.log", { message: `[Crawler] Failure: ${item.url}`, level: "error" });
-			return {
-				terminalOutcome: "failure",
-				terminalEffects: {
-					chargeDomainBudget: true,
-					...(error instanceof PagePipelineError && error.chargedDomain
-						? { chargedDomain: error.chargedDomain }
-						: {}),
-				},
-			};
+			// Record a failed commit before another ready worker can apply its result.
+			this.activeTaskFailure ??= toError(error);
 		}
 	}
 
-	private finalizeItem(item: QueueItem, processResult: PageProcessResult): void {
-		if (processResult.aborted || processResult.rescheduled) {
+	/** One cancellable wait for the next eligible page, worker settlement or stop request. */
+	private async dispatch(): Promise<void> {
+		while (true) {
+			if (this.activeTaskFailure) throw this.activeTaskFailure;
+			let waitMs = 0;
+			if (
+				!this.state.isStopRequested &&
+				this.queue.activeCount < this.initial.options.maxConcurrentRequests
+			) {
+				const ready = this.queue.nextReady();
+				if (ready.item) {
+					this.launchWork(ready.item);
+					continue;
+				}
+				waitMs = ready.waitMs;
+			}
+			if (!waitMs && this.activeTasks.size === 0) return;
+
+			const wake = Promise.withResolvers<void>();
+			this.wakeScheduler = wake.resolve;
+			const timer =
+				waitMs > 0
+					? setTimeout(wake.resolve, Math.min(waitMs, DOMAIN_DELAY_CONSTANTS.MAX_MS))
+					: undefined;
+			await wake.promise;
+			clearTimeout(timer);
+			this.wakeScheduler = undefined;
+		}
+	}
+
+	private finalizeItem(item: QueueItem, result: PageProcessResult | null): void {
+		if (!result || result.outcome === "rescheduled") {
 			this.state.releaseAttempt(item.url);
 			this.queue.markDone(item);
+			this.emitProgress();
 			return;
 		}
-
-		const terminalEffects = processResult.terminalEffects;
-		if (this.state.hasVisited(item.url)) {
-			throw new Error(`Cannot complete already-terminal URL: ${item.url}`);
-		}
-		const domainBudgetCharged = terminalEffects.chargeDomainBudget;
-		const pendingPageEvent = processResult.page ? 1 : 0;
-		const commitBase = {
-			crawlId: this.deps.crawlId,
+		const pageSequence = this.sequence + (result.outcome === "success" ? 1 : 0);
+		const commit = this.deps.repos.crawlItems.commitCompletedItem({
+			crawlId: this.initial.id,
 			url: item.url,
-			domainBudgetCharged,
-			...(domainBudgetCharged
-				? { chargedDomain: terminalEffects.chargedDomain ?? item.domain }
-				: {}),
-			eventSequence: this.sequence + pendingPageEvent,
-		};
-		const itemCommit = (() => {
-			if (processResult.page) {
-				return this.deps.repos.crawlItems.commitCompletedItem({
-					...commitBase,
-					outcome: "success",
-					page: processResult.page.pageData,
+			eventSequence: pageSequence,
+			...result,
+		});
+		try {
+			this.state.applyCommittedTerminal(commit);
+			if (result.outcome === "success") {
+				if (commit.type !== "page-persisted")
+					throw new Error("Page completion did not return its persisted identity");
+				this.publish("crawl.page", {
+					...result.eventPayload,
+					id: commit.pageId,
+					// Each success inserts one page and increments this counter in the same transaction.
+					pageCount: commit.counters.successCount,
 				});
 			}
-
-			return this.deps.repos.crawlItems.commitCompletedItem({
-				...commitBase,
-				outcome: processResult.terminalOutcome,
-			});
-		})();
-		this.deps.reserveStorage(itemCommit.counters.pagesScanned);
-
-		this.state.applyCommittedTerminal(item.url, processResult.terminalOutcome, itemCommit);
-
-		if (processResult.page) {
-			if (itemCommit.type !== "page-persisted") {
-				throw new Error("Page completion did not return its persisted identity");
-			}
-			this.publish("crawl.page", {
-				...processResult.page.eventPayload,
-				id: itemCommit.pageId,
-				pageCount: itemCommit.pageCount,
-			});
+			this.queue.markDone(item);
+			this.emitProgress(commit.result);
+		} catch (error) {
+			// The result is durable. Never reuse its missing progress sequence for
+			// crawl.failed, which would leave subscribers unaware they need a snapshot.
+			this.sequence = pageSequence + 1;
+			throw error;
 		}
-
-		this.queue.markDone(item);
+		this.deps.reserveStorage(commit.counters.pagesScanned);
 	}
 
 	private async initializeRuntime(): Promise<void> {
+		const { signal } = this.lifecycleController;
+		signal.throwIfAborted();
 		this.persistActiveStatus("starting");
-		if (this.stopIntent !== "force-stop") {
-			await this.seedInitialQueue();
-		}
-		this.throwIfForceStopped();
+		await this.seedInitialQueue();
+		signal.throwIfAborted();
 		if (this.queue.pendingCount > 0) {
-			const initResult = await this.awaitStartupStep(
-				this.dynamicRenderer.initialize(this.lifecycleController.signal),
-			);
-			this.throwIfForceStopped();
+			const initResult = await raceAbort(this.dynamicRenderer.initialize(signal), signal);
+			signal.throwIfAborted();
 			if (!initResult.dynamicEnabled && initResult.fallbackLog) {
 				this.publish("crawl.log", { message: initResult.fallbackLog, level: "warn" });
 			}
 		}
+		// A fallback notification can synchronously initiate shutdown.
+		signal.throwIfAborted();
 		this.phase = "crawling";
-		if (this.state.isStopRequested) {
-			this.persistActiveStatus(this.stopIntent === "force-stop" ? "stopping" : "pausing");
-		} else {
-			this.persistActiveStatus("running");
-		}
+		this.persistActiveStatus(this.state.isStopRequested ? "pausing" : "running");
 		this.publish("crawl.started", {
-			target: this.deps.options.target,
-			resume: this.deps.resume,
+			target: this.initial.options.target,
+			resume: this.resume,
 			// A renderer that never had work to start stays available; only a failed start disables it.
 			dynamicRendering: this.dynamicRenderer.isEnabled(),
 		});
@@ -394,40 +387,49 @@ export class CrawlRuntime {
 	}
 
 	private finishStopped(): void {
-		this.queue.discard();
 		const stopReason = this.state.stopReason ?? "Crawl stopped";
 		const stopped = this.persistSettledStatus("stopped", stopReason);
-		this.markInactive();
 		this.publish("crawl.stopped", {
 			stopReason,
 			counters: stopped.counters,
 		});
 	}
 
-	private markInactive(): void {
-		if (this.phase === "inactive") return;
-		this.phase = "inactive";
-		this.deps.onInactive?.();
+	get isActive(): boolean {
+		return this.phase !== "inactive";
 	}
 
 	/** Settles a run that ended by request; false when nothing requested an early end. */
 	private finalizeRequestedLifecycle(): boolean {
 		if (this.phase === "inactive") return true;
+		// Subscribers can escalate a pause during either synchronous notification.
+		// Read the winning intent only after both notifications have returned.
+		if (this.stopIntent === "pause") {
+			this.publish("crawl.log", {
+				message: this.state.stopReason ?? "Crawl paused",
+				level: "info",
+			});
+			this.emitProgress();
+		}
 		switch (this.stopIntent) {
 			case "force-stop":
 				this.finishStopped();
 				return true;
 			case "interrupt":
-				this.queue.deferPendingToDomainDelays();
-				this.deps.repos.crawlRuns.transition(this.deps.crawlId, "interrupted", {
+				this.deps.repos.crawlRuns.transition(this.initial.id, "interrupted", {
 					stopReason: this.state.stopReason ?? "Process shutdown",
 					eventSequence: this.sequence,
 				});
-				this.markInactive();
+				this.phase = "inactive";
 				return true;
-			case "pause":
-				this.finishPaused();
+			case "pause": {
+				const paused = this.persistSettledStatus("paused", this.state.stopReason);
+				this.publish("crawl.paused", {
+					stopReason: this.state.stopReason,
+					counters: paused.counters,
+				});
 				return true;
+			}
 			case null:
 				// The crawl state can stop itself (page budget, circuit breaker) without a request.
 				if (!this.state.isStopRequested) return false;
@@ -436,87 +438,38 @@ export class CrawlRuntime {
 		}
 	}
 
-	private finishPaused(): void {
-		this.queue.deferPendingToDomainDelays();
-		this.publish("crawl.log", { message: this.state.stopReason ?? "Crawl paused", level: "info" });
-		this.emitProgress();
-		const paused = this.persistSettledStatus("paused", this.state.stopReason);
-		this.markInactive();
-		this.publish("crawl.paused", { stopReason: this.state.stopReason, counters: paused.counters });
-	}
-
 	private async run(): Promise<void> {
 		try {
 			await this.initializeRuntime();
 
-			while (
-				(!this.state.isStopRequested && this.queue.pendingCount > 0) ||
-				this.queue.activeCount > 0
-			) {
-				while (
-					!this.state.isStopRequested &&
-					this.queue.activeCount < this.deps.options.maxConcurrentRequests
-				) {
-					const { item, waitMs } = this.queue.nextReady();
-					if (!item) {
-						if (waitMs > 0) {
-							await Bun.sleep(Math.min(waitMs, CRAWL_QUEUE_CONSTANTS.DEFAULT_SLEEP_MS));
-						}
-						break;
-					}
-
-					await this.launchWork(item);
-				}
-
-				if (this.activeTasks.size === 0) {
-					if (this.state.isStopRequested || this.queue.pendingCount === 0) {
-						break;
-					}
-					await Bun.sleep(CRAWL_QUEUE_CONSTANTS.DEFAULT_SLEEP_MS);
-					continue;
-				}
-
-				await Promise.race(this.activeTasks.values());
-				if (this.activeTaskFailure) {
-					throw this.activeTaskFailure;
-				}
-			}
-
-			await Promise.allSettled(this.activeTasks.values());
+			await this.dispatch();
 			await this.dynamicRenderer.close();
 			if (this.finalizeRequestedLifecycle()) return;
 
-			this.queue.discard();
-
 			const completed = this.persistSettledStatus("completed", null);
-			this.markInactive();
 			this.publish("crawl.completed", {
 				counters: completed.counters,
 			});
 		} catch (error) {
-			if (this.phase !== "inactive") this.phase = "settling";
-			for (const controller of this.activeControllers.values()) {
-				controller.abort(toError(error));
-			}
-			await Promise.allSettled(this.activeTasks.values());
+			if (!this.isActive) throw error;
+			this.phase = "settling";
+			this.lifecycleController.abort(toError(error));
+			await Promise.allSettled(this.activeTasks);
 			await this.dynamicRenderer.close();
-			if (error instanceof RuntimeStopSignalError && this.finalizeRequestedLifecycle()) {
+			if (
+				(error instanceof RuntimeStopSignalError || this.stopIntent === "interrupt") &&
+				this.finalizeRequestedLifecycle()
+			) {
 				return;
 			}
 			const message = getErrorMessage(error);
 			const failed = this.persistSettledStatus("failed", message);
-			this.queue.discard();
-			this.markInactive();
 			this.publish("crawl.failed", {
 				error: message,
 				counters: failed.counters,
 			});
 		} finally {
-			const persisted = this.deps.repos.crawlRuns.getById(this.deps.crawlId);
-			if (!persisted || !isActiveCrawlStatus(persisted.status)) {
-				this.markInactive();
-				this.deps.onSettled();
-			}
+			if (!this.isActive) this.deps.onSettled();
 		}
 	}
 }

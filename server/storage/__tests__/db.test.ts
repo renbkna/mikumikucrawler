@@ -1,19 +1,48 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { closeSync, fstatSync, mkdtempSync, openSync, rmSync, statSync } from "node:fs";
+import { mkdtempDisposableSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { persistPageFixture } from "../../__tests__/pageFixture.js";
+import { createCrawlOptionsFixture } from "../../__tests__/runtimeFixture.js";
 import {
-	createCrawlOptionsFixture,
 	createInMemoryStorage,
 	createStorageFixture,
 	getTestDatabase,
 } from "../../__tests__/storageFixture.js";
+import { CrawlQueue } from "../../domain/crawl/CrawlQueue.js";
+import { CrawlState } from "../../domain/crawl/CrawlState.js";
 import { DurableStorageBudget } from "../DurableStorageBudget.js";
 import { createStorage, DatabaseOwnershipError } from "../db.js";
 
 describe("storage contract", () => {
+	test("rejects prior and mixed settings without converting saved options", () => {
+		const storage = createInMemoryStorage();
+		try {
+			const options = createCrawlOptionsFixture();
+			storage.repos.crawlRuns.createRun("old", options);
+			const { countMedia: _, followExternalLinks: __, ...rest } = options;
+			const update = getTestDatabase(storage).query(
+				"UPDATE crawl_runs SET options_json=? WHERE id='old'",
+			);
+			for (const invalid of [
+				{ ...rest, crawlMethod: "links", saveMedia: false },
+				{ ...rest, crawlMethod: "media", saveMedia: true },
+				{ ...rest, crawlMethod: "full", saveMedia: false },
+				{ ...rest, crawlMethod: "links", saveMedia: true },
+				{ ...rest, crawlMethod: "unknown", saveMedia: false },
+				{ ...options, crawlMethod: "full", saveMedia: false },
+			]) {
+				update.run(JSON.stringify(invalid));
+				expect(() => storage.repos.crawlRuns.getById("old")).toThrow(
+					"outside the current contract",
+				);
+			}
+		} finally {
+			storage.close();
+		}
+	});
+
 	test("creates the current schema without a migration ledger", () => {
 		const storage = createInMemoryStorage();
 		expect(
@@ -72,6 +101,62 @@ describe("storage contract", () => {
 		).toBe(1);
 	});
 
+	test("the current format reopens with complete results, page content, search and pending work", () => {
+		using directory = mkdtempDisposableSync(path.join(tmpdir(), "miku-current-"));
+		const file = path.join(directory.path, "crawl.db");
+		const storage = createStorageFixture(file);
+		const options = createCrawlOptionsFixture({ followExternalLinks: false, countMedia: true });
+		let pageId: number;
+		try {
+			const { crawlRuns } = storage.repos;
+			const { target } = crawlRuns.createRun("saved", options);
+			pageId = persistPageFixture(storage, {
+				crawlId: "saved",
+				url: target,
+				effectiveUrl: "https://example.com/final",
+				content: "<main>sakurarchive</main>",
+				mainContent: "sakurarchive",
+			});
+			crawlRuns.transition("saved", "completed");
+			crawlRuns.createRun("pending", options);
+			crawlRuns.transition("pending", "paused");
+		} finally {
+			storage.close();
+		}
+		const reopened = createStorageFixture(file);
+		try {
+			const { crawlItems, crawlRuns, crawlQueue, pages, search } = reopened.repos;
+			expect(crawlRuns.listResumable(1)[0]?.options).toEqual(options);
+			expect(crawlQueue.listPending("pending")).toHaveLength(1);
+			expect(search.search("saved", "sakurarchive", 10).count).toBe(1);
+			expect(pages.getContentById("saved", pageId)).toEqual({
+				content: "<main>sakurarchive</main>",
+				effectiveUrl: "https://example.com/final",
+			});
+			expect(crawlItems.listResults("saved")).toEqual([
+				{
+					url: options.target,
+					effectiveUrl: "https://example.com/final",
+					outcome: "success",
+					parentUrl: null,
+					depth: 0,
+					retries: 0,
+					statusCode: 200,
+					responseMs: 50,
+					redirectUrl: null,
+					linksFound: 0,
+					reason: null,
+				},
+			]);
+			expect(getTestDatabase(reopened).query("PRAGMA foreign_key_check").all()).toEqual([]);
+			expect(getTestDatabase(reopened).query("PRAGMA foreign_keys").get()).toEqual({
+				foreign_keys: 1,
+			});
+		} finally {
+			reopened.close();
+		}
+	});
+
 	test("one live process owns the database while matching-schema data survives restart", () => {
 		const databasePath = path.join(
 			mkdtempSync(path.join(tmpdir(), "miku-owned-db-")),
@@ -81,6 +166,17 @@ describe("storage contract", () => {
 		owner.repos.crawlRuns.createRun("preserved-run", createCrawlOptionsFixture());
 
 		expect(() => createStorage(databasePath)).toThrow(DatabaseOwnershipError);
+		const competitor = Bun.spawnSync([
+			process.execPath,
+			"--eval",
+			`import {createStorage,DatabaseOwnershipError} from ${JSON.stringify(path.resolve(import.meta.dir, "../db.ts"))};
+try {createStorage(process.argv[1]).close();process.exit(1);}
+catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
+			databasePath,
+		]);
+		expect(competitor.stderr.toString()).toBe("");
+		expect(competitor.exitCode).toBe(0);
+
 		owner.close();
 		const nextOwner = createStorage(databasePath);
 		expect(() => owner.repos.crawlRuns.list({ limit: 25 })).toThrow();
@@ -88,61 +184,37 @@ describe("storage contract", () => {
 		nextOwner.close();
 	});
 
-	test("resets incompatible schemas without replacing the owned database file", () => {
-		const directory = mkdtempSync(path.join(tmpdir(), "miku-incompatible-db-"));
-		const databasePath = path.join(directory, "crawler.db");
-		const incompatible = new Database(databasePath);
-		incompatible.exec(`
-			PRAGMA foreign_keys = ON;
-			CREATE TABLE legacy_data (id INTEGER PRIMARY KEY, value TEXT);
-			CREATE TABLE child (parent_id INTEGER REFERENCES legacy_data(id));
-			INSERT INTO legacy_data VALUES (1, 'old');
-			INSERT INTO child VALUES (1);
-			CREATE VIEW "legacy""view" AS SELECT * FROM legacy_data;
-			CREATE TRIGGER legacy_trigger AFTER INSERT ON child BEGIN
-				UPDATE legacy_data SET value = 'changed' WHERE id = NEW.parent_id;
-			END;
-			CREATE VIRTUAL TABLE legacy_fts USING fts5(value);
-			INSERT INTO legacy_fts VALUES ('indexed');
-		`);
-		incompatible.close();
-
-		// Hold the old inode open so unlink/recreate cannot reuse it and fool this proof.
-		const originalFile = openSync(databasePath, "r");
-		const storage = createStorageFixture(databasePath);
+	test.each(["crawl_runs", "unrelated"])(
+		"rejects incompatible %s databases without rewriting data",
+		(table) => {
+			using directory = mkdtempDisposableSync(path.join(tmpdir(), "miku-incompatible-"));
+			const file = path.join(directory.path, "crawler.db");
+			const db = new Database(file);
+			db.exec(`CREATE TABLE ${table}(value TEXT); INSERT INTO ${table} VALUES ('preserve me');`);
+			db.close();
+			const bytes = readFileSync(file);
+			expect(() => createStorage(file)).toThrow("Incompatible database");
+			expect(readFileSync(file)).toEqual(bytes);
+		},
+	);
+	test("rejects a partial crawler schema instead of repairing it", () => {
+		using directory = mkdtempDisposableSync(path.join(tmpdir(), "miku-partial-"));
+		const file = path.join(directory.path, "crawler.db");
+		const storage = createStorageFixture(file);
 		try {
-			expect(statSync(databasePath).ino).toBe(fstatSync(originalFile).ino);
-			expect(
-				getTestDatabase(storage)
-					.query("SELECT name FROM sqlite_master WHERE name LIKE 'legacy%' OR name = 'child'")
-					.all(),
-			).toEqual([]);
-			expect(getTestDatabase(storage).query("PRAGMA foreign_keys").get()).toEqual({
-				foreign_keys: 1,
-			});
-			expect(getTestDatabase(storage).query("PRAGMA foreign_key_check").all()).toEqual([]);
-			storage.repos.crawlRuns.createRun("after-reset", createCrawlOptionsFixture());
-			const competitor = Bun.spawnSync([
-				process.execPath,
-				"--eval",
-				`import { createStorage, DatabaseOwnershipError } from ${JSON.stringify(path.resolve(import.meta.dir, "../db.ts"))};
-				try { createStorage(process.argv[1]).close(); process.exit(1); }
-				catch (error) { if (!(error instanceof DatabaseOwnershipError)) throw error; }`,
-				databasePath,
-			]);
-			expect(competitor.stderr.toString()).toBe("");
-			expect(competitor.exitCode).toBe(0);
+			storage.repos.crawlRuns.createRun("preserved", createCrawlOptionsFixture());
+			getTestDatabase(storage).exec("ALTER TABLE crawl_queue_items DROP COLUMN redirect_url");
 		} finally {
 			storage.close();
-			closeSync(originalFile);
 		}
-		const reopened = createStorage(databasePath);
-		try {
-			expect(reopened.repos.crawlRuns.getById("after-reset")).not.toBeNull();
-		} finally {
-			reopened.close();
-			rmSync(directory, { recursive: true, force: true });
-		}
+		expect(() => createStorage(file)).toThrow("Incompatible database");
+		using db = new Database(file, { readonly: true });
+		expect(db.query("SELECT id FROM crawl_runs").get()).toEqual({ id: "preserved" });
+		expect(
+			db
+				.query("SELECT name FROM pragma_table_info('crawl_queue_items') WHERE name='redirect_url'")
+				.get(),
+		).toBeNull();
 	});
 
 	test("durable capacity reclaims the oldest terminal run and protects resumable state", () => {
@@ -312,6 +384,12 @@ describe("storage contract", () => {
 			.query("UPDATE crawl_runs SET updated_at = '2026-01-01 00:00:00' WHERE id = ?")
 			.run(run.id);
 
+		expect(
+			storage.repos.crawlRuns.list({ from: "2026-01-01T01:00:00.000000001+01:00", limit: 25 }),
+		).toEqual([]);
+		expect(
+			storage.repos.crawlRuns.list({ from: "2026-01-01T00:00:00.000000000Z", limit: 25 }),
+		).toHaveLength(1);
 		expect(storage.repos.crawlRuns.list({ from: "2026-01-01T00:00:00.001Z", limit: 25 })).toEqual(
 			[],
 		);
@@ -334,11 +412,22 @@ describe("storage contract", () => {
 				)
 				.run("crawl-runtime-constraints", "https://db.example/bad-depth", -1, 0, "db.example", 0),
 		).toThrow();
+		const id = persistPageFixture(storage, {
+			crawlId: "crawl-runtime-constraints",
+			url: "https://db.example/",
+		});
 		expect(() =>
-			getTestDatabase(storage)
-				.query("INSERT INTO pages (crawl_id, url, domain, word_count) VALUES (?, ?, ?, ?)")
-				.run("crawl-runtime-constraints", "https://db.example/page", "db.example", -1),
-		).toThrow();
+			getTestDatabase(storage).query("UPDATE pages SET word_count=-1 WHERE id=?").run(id),
+		).toThrow("CHECK constraint");
+		expect(() =>
+			getTestDatabase(storage).exec("UPDATE crawl_terminal_urls SET depth=NULL"),
+		).toThrow("NOT NULL");
+		expect(() =>
+			getTestDatabase(storage).exec("UPDATE crawl_terminal_urls SET effective_url=NULL"),
+		).toThrow("CHECK constraint");
+		expect(() =>
+			getTestDatabase(storage).exec("UPDATE crawl_terminal_urls SET charged_domain=NULL"),
+		).toThrow("CHECK constraint");
 		expect(() =>
 			storage.repos.crawlDomainState.upsert("crawl-runtime-constraints", {
 				delayKey: "https://db.example",
@@ -422,6 +511,65 @@ describe("storage contract", () => {
 		expect(storage.repos.crawlQueue.listPending(crawl.id)).toEqual([]);
 	});
 
+	test("one durable hostname update protects active, pending and later admissions on restart", () => {
+		const storage = createInMemoryStorage();
+		try {
+			const { crawlRuns, crawlQueue, crawlDomainState } = storage.repos;
+			const id = "dispatch-recovery";
+			const options = createCrawlOptionsFixture({
+				followExternalLinks: true,
+				crawlDelay: 1000,
+				retryLimit: 1,
+			});
+			crawlRuns.createRun(id, options);
+			const state = new CrawlState(options, {
+				onDomainStateChanged: (record) => crawlDomainState.upsert(id, record),
+			});
+			const persistence = {
+				enqueueMany: (items: Parameters<typeof crawlQueue.enqueueMany>[1]) =>
+					crawlQueue.enqueueMany(id, items),
+				reschedule: (item: Parameters<typeof crawlQueue.reschedule>[1]) =>
+					crawlQueue.reschedule(id, item),
+				clear: () => crawlQueue.clear(id),
+			};
+			const queue = new CrawlQueue(options, state, persistence);
+			queue.restore(crawlQueue.listPending(id));
+			const item = { domain: "example.com", depth: 1, retries: 0, availableAt: 100 };
+			queue.enqueueNormalized({ ...item, url: "https://example.com/b" });
+			queue.enqueueNormalized({ ...item, url: "https://other.example/c", domain: "other.example" });
+			crawlQueue.enqueueMany(id, [
+				{ ...item, url: "https://example.com/retry", retries: 1, availableAt: 1800 },
+			]);
+			const changes = getTestDatabase(storage).query<{ n: number }, []>(
+				"SELECT total_changes() AS n",
+			);
+			const before = changes.get()?.n;
+			if (before === undefined) throw new Error("Missing SQLite change count");
+			expect(queue.nextReady(100).item?.url).toBe(options.target);
+			expect(changes.get()?.n).toBe(before + 1);
+			queue.enqueueNormalized({ ...item, url: "https://example.com/d" });
+			const pending = crawlQueue.listPending(id);
+			expect(pending.map(({ url, availableAt }) => [url, availableAt])).toEqual([
+				["https://other.example/c", 100],
+				[options.target, 1100],
+				["https://example.com/b", 1100],
+				["https://example.com/d", 1100],
+				["https://example.com/retry", 1800],
+			]);
+			const recovered = new CrawlQueue(
+				options,
+				new CrawlState(options, { initialDomainStates: crawlDomainState.listByCrawlId(id) }),
+				persistence,
+			);
+			recovered.restore(pending);
+			expect(recovered.nextReady(100).item?.domain).toBe("other.example");
+			expect(recovered.nextReady(1099)).toEqual({ item: null, waitMs: 1 });
+			expect(recovered.nextReady(1100).item?.url).toBe(options.target);
+		} finally {
+			storage.close();
+		}
+	});
+
 	test("domain delay state restores only for the requested crawlId", () => {
 		const storage = createInMemoryStorage();
 		storage.repos.crawlRuns.createRun(
@@ -467,11 +615,15 @@ describe("storage contract", () => {
 		const committed = storage.repos.crawlItems.commitCompletedItem({
 			crawlId: "crawl-typed",
 			url: "https://typed.example/",
+			statusCode: 200,
+			redirectUrl: null,
+			responseMs: 50,
 			outcome: "success",
-			domainBudgetCharged: true,
+			chargedDomain: "typed.example",
 			page: {
 				contentType: "text/html",
 				contentLength: 1_536,
+				effectiveUrl: "https://typed.example/",
 				title: "Typed aggregate",
 				description: "",
 				content: "<main>Typed aggregate</main>",
@@ -502,7 +654,14 @@ describe("storage contract", () => {
 			totalDataKb: 1.5,
 		});
 		expect(storage.repos.crawlQueue.listPending("crawl-typed")).toEqual([]);
-		expect(storage.repos.crawlItems.listTerminalUrls("crawl-typed")).toEqual([]);
+		expect(storage.repos.crawlItems.listResults("crawl-typed")).toEqual([committed.result]);
+		expect(committed.result).toMatchObject({
+			outcome: "success",
+			depth: 0,
+			redirectUrl: null,
+			responseMs: 50,
+			statusCode: 200,
+		});
 		expect(storage.repos.crawlDomainState.listByCrawlId("crawl-typed")).toEqual([]);
 	});
 
@@ -534,13 +693,14 @@ describe("storage contract", () => {
 		});
 
 		const rows = Array.from(storage.repos.pages.iterateForExport(created.id));
-		const rawRow = rows[0] as unknown as Record<string, unknown>;
+		const [row] = rows;
+		if (!row) throw new Error("Expected an exported row");
 		expect(rows).toHaveLength(1);
-		expect(rows[0].contentType).toBe("text/html");
-		expect(typeof rows[0].crawledAt).toBe("string");
-		expect(rows[0].crawledAt.length).toBeGreaterThan(0);
-		expect(rawRow.content_type).toBeUndefined();
-		expect(rawRow.crawled_at).toBeUndefined();
+		expect(row.contentType).toBe("text/html");
+		expect(typeof row.crawledAt).toBe("string");
+		expect(row.crawledAt.length).toBeGreaterThan(0);
+		expect(row).not.toHaveProperty("content_type");
+		expect(row).not.toHaveProperty("crawled_at");
 	});
 
 	test("overlapping exports keep independent membership and permit writes between pulls", () => {
@@ -782,11 +942,12 @@ describe("storage contract", () => {
 		const page = {
 			contentType: "text/html",
 			contentLength: 2048,
+			effectiveUrl: "https://item.example/final",
 			title: "Item page",
 			description: "Item description",
 			content: "<main>Item</main>",
 			mainContent: "Item",
-			wordCount: 1,
+			wordCount: 37,
 			readingTime: 1,
 			language: "en",
 			mediaCount: 2,
@@ -795,8 +956,11 @@ describe("storage contract", () => {
 		const result = storage.repos.crawlItems.commitCompletedItem({
 			crawlId: "crawl-item",
 			url: "https://item.example/page",
+			statusCode: 200,
+			redirectUrl: "https://item.example/hop",
+			responseMs: 50,
 			outcome: "success",
-			domainBudgetCharged: true,
+			chargedDomain: "item.example",
 			page,
 			eventSequence: 7,
 		});
@@ -806,7 +970,7 @@ describe("storage contract", () => {
 			throw new Error("Expected the page-persisted completion variant");
 		}
 		expect(result.pageId).toBeGreaterThan(0);
-		expect(result.pageCount).toBe(1);
+		expect(storage.repos.pages.listSnapshot("crawl-item").count).toBe(result.counters.successCount);
 		expect(result.counters).toEqual({
 			pagesScanned: 1,
 			successCount: 1,
@@ -818,15 +982,40 @@ describe("storage contract", () => {
 		});
 		expect(Array.from(storage.repos.pages.iterateForExport("crawl-item"))).toHaveLength(1);
 		expect(storage.repos.pages.listSnapshot("crawl-item").pages[0]?.details).toEqual({
-			wordCount: 1,
+			wordCount: 37,
 			readingTime: 1,
 			language: "en",
 		});
+		expect(storage.repos.pages.getContentById("crawl-item", result.pageId)).toEqual({
+			content: page.content,
+			effectiveUrl: page.effectiveUrl,
+		});
+		expect(storage.repos.pages.listSnapshot("crawl-item").pages[0]).toMatchObject({
+			title: page.title,
+			description: page.description,
+			domain: "item.example",
+			url: "https://item.example/page",
+			contentType: page.contentType,
+		});
+		expect(storage.repos.crawlItems.listResults("crawl-item")).toEqual([
+			{
+				url: "https://item.example/page",
+				outcome: "success",
+				parentUrl: null,
+				depth: 0,
+				retries: 0,
+				effectiveUrl: page.effectiveUrl,
+				redirectUrl: "https://item.example/hop",
+				statusCode: 200,
+				responseMs: 50,
+				linksFound: 3,
+				reason: null,
+			},
+		]);
 		expect(storage.repos.crawlItems.listTerminalUrls("crawl-item")).toEqual([
 			{
 				url: "https://item.example/page",
 				outcome: "success",
-				domainBudgetCharged: true,
 				chargedDomain: "item.example",
 			},
 		]);
@@ -848,8 +1037,10 @@ describe("storage contract", () => {
 			storage.repos.crawlItems.commitCompletedItem({
 				crawlId: "crawl-item",
 				url: "https://item.example/page",
+				statusCode: 200,
+				redirectUrl: null,
+				responseMs: 50,
 				outcome: "success",
-				domainBudgetCharged: true,
 				chargedDomain: "item.example",
 				page: { ...page, title: "Duplicate item page" },
 				eventSequence: 8,
@@ -859,8 +1050,13 @@ describe("storage contract", () => {
 			storage.repos.crawlItems.commitCompletedItem({
 				crawlId: "crawl-item",
 				url: "https://item.example/never-queued",
+				statusCode: null,
+				redirectUrl: null,
+				responseMs: null,
+				reason: "Fixture",
+				effectiveUrl: null,
 				outcome: "failure",
-				domainBudgetCharged: true,
+				chargedDomain: "item.example",
 				eventSequence: 8,
 			}),
 		).toThrow("Cannot complete non-pending crawl URL: https://item.example/never-queued");
@@ -874,10 +1070,62 @@ describe("storage contract", () => {
 			{
 				url: "https://item.example/page",
 				outcome: "success",
-				domainBudgetCharged: true,
 				chargedDomain: "item.example",
 			},
 		]);
+	});
+
+	test("one charged hostname represents a domain charge and null represents no charge", () => {
+		const storage = createInMemoryStorage();
+		try {
+			const id = "charge-contract";
+			const { crawlItems, crawlRuns } = storage.repos;
+			const { target } = crawlRuns.createRun(id, createCrawlOptionsFixture());
+			expect(() =>
+				crawlItems.commitCompletedItem({
+					crawlId: id,
+					url: target,
+					statusCode: null,
+					redirectUrl: null,
+					responseMs: null,
+					reason: "Fixture",
+					effectiveUrl: null,
+					outcome: "failure",
+					chargedDomain: "invalid/domain",
+					eventSequence: 0,
+				}),
+			).toThrow("Invalid charged domain");
+			const commit = crawlItems.commitCompletedItem({
+				crawlId: id,
+				url: target,
+				statusCode: null,
+				redirectUrl: null,
+				responseMs: null,
+				reason: "Fixture",
+				effectiveUrl: null,
+				outcome: "failure",
+				chargedDomain: "redirect.example",
+				eventSequence: 0,
+			});
+			expect(commit).toMatchObject({
+				url: target,
+				outcome: "failure",
+				chargedDomain: "redirect.example",
+			});
+			expect(crawlItems.listTerminalUrls(id)).toEqual([
+				{ url: target, outcome: "failure", chargedDomain: "redirect.example" },
+			]);
+			const db = getTestDatabase(storage);
+			expect(() => db.exec("UPDATE crawl_terminal_urls SET charged_domain=''")).toThrow(
+				"CHECK constraint",
+			);
+			db.exec("UPDATE crawl_terminal_urls SET charged_domain=NULL");
+			expect(crawlItems.listTerminalUrls(id)).toEqual([
+				{ url: target, outcome: "failure", chargedDomain: null },
+			]);
+		} finally {
+			storage.close();
+		}
 	});
 
 	test("terminal URL restore order follows insertion sequence inside one timestamp", () => {
@@ -906,15 +1154,25 @@ describe("storage contract", () => {
 		storage.repos.crawlItems.commitCompletedItem({
 			crawlId: "crawl-terminal-order",
 			url: "https://order.example/z-skip",
+			statusCode: null,
+			redirectUrl: null,
+			responseMs: null,
+			reason: "Fixture",
+			effectiveUrl: null,
 			outcome: "skip",
-			domainBudgetCharged: true,
+			chargedDomain: "order.example",
 			eventSequence: 1,
 		});
 		storage.repos.crawlItems.commitCompletedItem({
 			crawlId: "crawl-terminal-order",
 			url: "https://order.example/a-failure",
+			statusCode: null,
+			redirectUrl: null,
+			responseMs: null,
+			reason: "Fixture",
+			effectiveUrl: null,
 			outcome: "failure",
-			domainBudgetCharged: false,
+			chargedDomain: null,
 			eventSequence: 2,
 		});
 
@@ -922,13 +1180,11 @@ describe("storage contract", () => {
 			{
 				url: "https://order.example/z-skip",
 				outcome: "skip",
-				domainBudgetCharged: true,
 				chargedDomain: "order.example",
 			},
 			{
 				url: "https://order.example/a-failure",
 				outcome: "failure",
-				domainBudgetCharged: false,
 				chargedDomain: null,
 			},
 		]);
@@ -954,11 +1210,15 @@ describe("storage contract", () => {
 			storage.repos.crawlItems.commitCompletedItem({
 				crawlId: "crawl-item-rollback",
 				url: "https://rollback.example/page",
+				statusCode: 200,
+				redirectUrl: null,
+				responseMs: 50,
 				outcome: "success",
-				domainBudgetCharged: true,
+				chargedDomain: "rollback.example",
 				page: {
 					contentType: "text/html",
 					contentLength: 100,
+					effectiveUrl: "https://rollback.example/page",
 					title: "Rollback page",
 					description: "",
 					content: "<main>Rollback</main>",
@@ -980,4 +1240,264 @@ describe("storage contract", () => {
 		).toEqual(["https://rollback.example/", "https://rollback.example/page"]);
 		expect(storage.repos.crawlRuns.getById("crawl-item-rollback")?.eventSequence).toBe(0);
 	});
+});
+
+test("concurrent reservations replace their own allowance and keep prior capacity on rollback", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const db = getTestDatabase(storage);
+		const used = storage.budget.usage().usedBytes;
+		const unit = 8192;
+		const budget = new DurableStorageBudget(db, {
+			maxBytes: used + 5 * unit,
+			pageReservationBytes: unit,
+		});
+		const reserve = (id: string, maxPages: number, pagesScanned = 0) =>
+			budget.reserve(id, { maxPages, pagesScanned });
+		reserve("a", 4);
+		reserve("b", 1);
+		expect(budget.usage()).toEqual({
+			maxBytes: used + 5 * unit,
+			usedBytes: used,
+			reservedBytes: 5 * unit,
+		});
+		expect(() => reserve("b", 2)).toThrow("Insufficient durable storage capacity");
+		expect(budget.usage().reservedBytes).toBe(5 * unit);
+		reserve("a", 4, 2);
+		reserve("b", 3);
+		budget.release("a");
+		budget.release("a");
+		expect(budget.usage().reservedBytes).toBe(3 * unit);
+		expect(() => reserve("c", Number.MAX_SAFE_INTEGER)).toThrow("safe integer range");
+		for (const n of [-1, 0.5, NaN]) {
+			expect(() => reserve("c", n)).toThrow("valid page counters");
+			expect(() => reserve("c", 4, n)).toThrow("valid page counters");
+		}
+	} finally {
+		storage.close();
+	}
+});
+
+test("run lists isolate statuses, use UTC bounds and reject sequence gaps without changing the checkpoint", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const runs = storage.repos.crawlRuns;
+		const db = getTestDatabase(storage);
+		const stamp = db.prepare("UPDATE crawl_runs SET updated_at=? WHERE id=?");
+		const statuses = ["paused", "running", "interrupted", "completed"] as const;
+		for (const [index, status] of statuses.entries()) {
+			const created = runs.createRun(
+				status,
+				createCrawlOptionsFixture({ target: "https://EXAMPLE.com:443/a#hash" }),
+			);
+			expect(created.target).toBe("https://example.com/a");
+			expect(created.startedAt).toBeNull();
+			const changed = runs.transition(status, status, {
+				eventSequence: 7,
+				stopReason: "checkpoint",
+			});
+			expect(changed.startedAt).not.toBeNull();
+			expect(changed.completedAt !== null).toBe(status === "completed");
+			expect(changed.stopReason).toBe("checkpoint");
+			stamp.run(`2025-02-0${index + 1} 00:00:00`, status);
+		}
+		expect(runs.listActive().map((run) => run.id)).toEqual(["running"]);
+		expect(runs.listResumable(1).map((run) => run.id)).toEqual(["interrupted"]);
+		expect(runs.listResumable(3).map((run) => run.id)).toEqual(["interrupted", "paused"]);
+		expect(
+			runs
+				.list({
+					from: "2025-02-02T01:00:00+01:00",
+					to: "2025-02-04T00:00:00Z",
+					status: "running",
+					limit: 2,
+				})
+				.map((run) => run.id),
+		).toEqual(["running"]);
+		expect(
+			runs
+				.list({
+					from: "2025-02-01T00:00:00.000000001Z",
+					to: "2025-02-03T00:00:00.000000001Z",
+					limit: 4,
+				})
+				.map((run) => run.id),
+		).toEqual(["interrupted", "running"]);
+		for (const invalid of [-1, 0, 1.5, 7, 9])
+			expect(() => runs.advanceEventSequence("running", invalid)).toThrow();
+		expect(runs.getById("running")?.eventSequence).toBe(7);
+		runs.advanceEventSequence("running", 8);
+		expect(runs.getById("running")?.eventSequence).toBe(8);
+	} finally {
+		storage.close();
+	}
+});
+
+test("a failed open releases the database and never repairs a broken checkpoint silently", () => {
+	using directory = mkdtempDisposableSync(path.join(tmpdir(), "crawl-open-"));
+	const filename = path.join(directory.path, "nested", "db.sqlite");
+	expect(() => createStorage(filename, { pageReservationBytes: 0 })).toThrow("page reservation");
+	const storage = createStorageFixture(filename, { pageReservationBytes: 40 });
+	storage.budget.reserve("booked", { maxPages: 3, pagesScanned: 1 });
+	expect(storage.budget.usage().reservedBytes).toBe(80);
+	storage.repos.crawlRuns.createRun("missing", createCrawlOptionsFixture());
+	const db = getTestDatabase(storage);
+	db.exec("PRAGMA foreign_keys=OFF");
+	db.exec("DELETE FROM crawl_runs");
+	storage.close();
+	storage.close();
+	expect(() => createStorage(filename)).toThrow("Broken crawler database references");
+	using check = new Database(filename);
+	expect(check.query("PRAGMA foreign_key_check").all()).toHaveLength(1);
+});
+
+test("a restored retry keeps discovery and redirect history until the owner clears its queue", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const { crawlRuns: runs, crawlQueue: queue } = storage.repos;
+		const { id, target } = runs.createRun("saved", createCrawlOptionsFixture({ retryLimit: 2 }));
+		const item = {
+			url: `${target}child`,
+			parentUrl: target,
+			domain: "example.com",
+			depth: 1,
+			retries: 1,
+			availableAt: 7,
+			redirectUrl: `${target}first`,
+		};
+		queue.enqueueMany(id, [item]);
+		expect(queue.listPending(id)[1]).toEqual(item);
+		const retry = { ...item, retries: 2, availableAt: 15, redirectUrl: `${target}last` };
+		queue.reschedule(id, retry);
+		expect(queue.listPending(id)[1]).toEqual(retry);
+		runs.transition(id, "paused");
+		expect(() => persistPageFixture(storage, { crawlId: id, url: item.url })).toThrow(
+			"inactive crawl",
+		);
+		expect(queue.listPending(id)[1]).toEqual(retry);
+		queue.clear(id);
+		expect(queue.listPending(id)).toEqual([]);
+	} finally {
+		storage.close();
+	}
+});
+
+test("search treats quoted and NUL-separated terms literally and ignores blank queries", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const { id, target } = storage.repos.crawlRuns.createRun("terms", createCrawlOptionsFixture());
+		persistPageFixture(storage, { crawlId: id, url: target, mainContent: "music festival" });
+		persistPageFixture(storage, { crawlId: id, url: `${target}second`, mainContent: "music only" });
+		const search = (q: string) => storage.repos.search.search(id, q, 10);
+		for (const q of ["", " \t ", "\0"]) expect(search(q)).toEqual({ count: 0, results: [] });
+		for (const q of ["mus\0fest", 'mus  "fest"', "mus\t\nfest"])
+			expect(search(q).results.map((row) => row.url)).toEqual([target]);
+	} finally {
+		storage.close();
+	}
+});
+
+test("summary projection omits absent measurements and rejects fractional word counts", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const { id, target } = storage.repos.crawlRuns.createRun(
+			"metrics",
+			createCrawlOptionsFixture(),
+		);
+		expect(() => persistPageFixture(storage, { crawlId: id, url: target, wordCount: 1.5 })).toThrow(
+			"invalid page details",
+		);
+		expect(storage.repos.crawlQueue.listPending(id)).toHaveLength(1);
+		expect(storage.repos.crawlRuns.getById(id)?.counters.pagesScanned).toBe(0);
+		const pageId = persistPageFixture(storage, { crawlId: id, url: target });
+		const db = getTestDatabase(storage);
+		db.run("UPDATE pages SET word_count=NULL, reading_time=NULL, language=NULL WHERE id=?", [
+			pageId,
+		]);
+		expect(storage.repos.pages.listSnapshot(id).pages[0]?.details).toEqual({});
+		db.run("UPDATE pages SET word_count=1.5 WHERE id=?", [pageId]);
+		expect(() => storage.repos.pages.listSnapshot(id)).toThrow("Stored page details");
+	} finally {
+		storage.close();
+	}
+});
+
+test("the storage ceiling rounds down to whole SQLite pages and holds concurrent page reservations", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const db = getTestDatabase(storage);
+		const { usedBytes } = storage.budget.usage();
+		const { page_size: size } = db.query<{ page_size: number }, []>("PRAGMA page_size").get() ?? {
+			page_size: 0,
+		};
+		expect(size).toBeGreaterThan(0);
+		const maxBytes = usedBytes + 8 * 1024 * 1024 + size - 1;
+		const budget = new DurableStorageBudget(db, { maxBytes });
+		expect(db.query("PRAGMA max_page_count").get()).toEqual({
+			max_page_count: Math.floor(maxBytes / size),
+		});
+		budget.reserve("a", { maxPages: 1, pagesScanned: 0 });
+		expect(budget.usage().reservedBytes).toBe(8 * 1024 * 1024);
+		expect(() => budget.reserve("b", { maxPages: 1, pagesScanned: 0 })).toThrow(
+			`${size - 1} bytes available`,
+		);
+		budget.release("a");
+		budget.reserve("b", { maxPages: 1, pagesScanned: 0 });
+	} finally {
+		storage.close();
+	}
+});
+
+test("storage rejects invalid byte budgets before changing SQLite limits", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const db = getTestDatabase(storage);
+		for (const invalid of [-1, 0, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+			expect(() => new DurableStorageBudget(db, { maxBytes: invalid })).toThrow("maxBytes");
+			expect(
+				() => new DurableStorageBudget(db, { maxBytes: 1024, pageReservationBytes: invalid }),
+			).toThrow("page reservation");
+		}
+		const budget = new DurableStorageBudget(db, { maxBytes: 1, pageReservationBytes: 1 });
+		expect(budget.usage().maxBytes).toBe(1);
+	} finally {
+		storage.close();
+	}
+});
+
+test("a rejected reservation reports available bytes after subtracting live owners and allocated pages", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const used = storage.budget.usage().usedBytes;
+		const budget = new DurableStorageBudget(getTestDatabase(storage), {
+			maxBytes: used + 100,
+			pageReservationBytes: 1,
+		});
+		budget.reserve("a", { maxPages: 70, pagesScanned: 0 });
+		for (const requested of [31, used + 101]) {
+			expect(() => budget.reserve("b", { maxPages: requested, pagesScanned: 0 })).toThrow(
+				"30 bytes available",
+			);
+			expect(budget.usage().reservedBytes).toBe(70);
+		}
+	} finally {
+		storage.close();
+	}
+});
+
+test("startup and settlement timestamps reflect when the runtime actually started", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const runs = storage.repos.crawlRuns;
+		for (const phase of ["starting", "pausing", "stopping", "stopped", "failed"] as const) {
+			runs.createRun(phase, createCrawlOptionsFixture());
+			const saved = runs.transition(phase, phase);
+			expect(saved.startedAt === null, phase).toBe(phase === "pausing" || phase === "stopping");
+			expect(saved.completedAt !== null, phase).toBe(phase === "stopped" || phase === "failed");
+		}
+		expect(() => runs.transition("missing", "running")).toThrow("does not exist");
+		expect(() => runs.list({ from: "yesterday", limit: 1 })).toThrow("not a date-time");
+	} finally {
+		storage.close();
+	}
 });

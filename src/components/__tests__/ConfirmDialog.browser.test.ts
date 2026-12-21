@@ -131,3 +131,22 @@ test("without closedby, a click outside a nested confirmation closes only the co
 		expect(await page.evaluate("document.querySelectorAll('dialog[open]').length")).toBe(1);
 	});
 });
+
+test("a closing dialog keeps the first decision until its exit finishes", async () => {
+	await withDialog(async (page) => {
+		await page.addStyleTag({
+			content: "@keyframes exit { to { opacity: 0 } } dialog[inert] { animation: exit 1s paused }",
+		});
+		await open(page);
+		await page.getByRole("button", { name: "Delete" }).click();
+		const closing = page.locator("dialog[inert]");
+		await closing.waitFor();
+		await page.keyboard.press("Escape");
+		expect(await isOpen(page)).toBe(true);
+		expect(await page.evaluate("outcomes")).toEqual([]);
+		await closing.evaluate((dialog) => {
+			for (const animation of dialog.getAnimations()) animation.finish();
+		});
+		expect(await outcomes(page)).toEqual(["confirm"]);
+	});
+});

@@ -1,0 +1,43 @@
+@font-face {
+	font-family: Inter;
+	src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
+	font-weight: 100 900;
+	font-display: swap;
+}
+@font-face {
+	font-family: Meter;
+	src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+	font-display: swap;
+}
+:root {
+	color-scheme: light;
+	--kawaii-bg: #fffaf0;
+	--miku-teal: #42dfcf;
+	--miku-pink: #cb145c;
+	--miku-text: #381830;
+	--miku-border: #dfc3cf;
+	--miku-border-strong: #927087;
+	--miku-teal-deep: #006960;
+	--miku-teal-dark: #16c6b8;
+	--miku-pink-dark: #960f45;
+	--soft: #6a4e63;
+	--surface: #fffdf9;
+	--soda: #feaec9;
+	--mint: #53efdc;
+	--lemon: #fff372;
+	--ink: var(--miku-text);
+	--line: 3px solid var(--ink);
+	--gutter: clamp(1rem, 4.2vw, 6rem);
+	--dots: radial-gradient(circle, #fff7f2 17%, transparent 19%) 0 0 / 1rem 1rem;
+}
+@theme {
+	--font-sans: Inter, system-ui, sans-serif;
+	--font-mono: Meter, monospace;
+	--color-miku-teal: var(--miku-teal);
+	--color-miku-teal-deep: var(--miku-teal-deep);
+	--color-miku-teal-dark: var(--miku-teal-dark);
+	--color-miku-pink: var(--miku-pink);
+	--color-miku-pink-dark: var(--miku-pink-dark);
+	--color-miku-text: var(--miku-text);
+	--color-miku-border: var(--miku-border);
+}

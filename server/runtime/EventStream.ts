@@ -28,16 +28,17 @@ export class EventStream {
 	private subscriberCount = 0;
 	private closed = false;
 
-	private removeSubscriber(crawlId: string, subscriber: StreamSubscriber): void {
+	private removeSubscriber(crawlId: string, subscriber: StreamSubscriber): boolean {
 		const subscribers = this.subscribersByCrawl.get(crawlId);
-		if (!subscribers?.delete(subscriber)) return;
+		if (!subscribers?.delete(subscriber)) return false;
 		if (subscribers.size === 0) this.subscribersByCrawl.delete(crawlId);
 		this.subscriberCount -= 1;
 		if (subscriber.clientKey) this.subscriberCountsByClient.decrement(subscriber.clientKey);
+		return true;
 	}
 
 	private closeSubscriber(crawlId: string, subscriber: StreamSubscriber): void {
-		this.removeSubscriber(crawlId, subscriber);
+		if (!this.removeSubscriber(crawlId, subscriber)) return;
 		try {
 			subscriber.onClose();
 		} catch {}
@@ -56,7 +57,11 @@ export class EventStream {
 			timestamp: new Date().toISOString(),
 			payload: structuredClone(payload),
 		};
-		for (const subscriber of Array.from(this.subscribersByCrawl.get(crawlId) ?? [])) {
+		const subscribers = this.subscribersByCrawl.get(crawlId);
+		if (!subscribers) return event;
+		// A callback can remove a peer or subscribe a replacement during delivery.
+		for (const subscriber of Array.from(subscribers)) {
+			if (!subscribers.has(subscriber)) continue;
 			try {
 				subscriber.onEvent(structuredClone(event as CrawlEventEnvelope));
 			} catch {

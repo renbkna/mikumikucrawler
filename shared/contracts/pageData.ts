@@ -18,9 +18,6 @@ export const PAGE_TEXT_LIMITS = {
 	searchSnippetCharacters: 512,
 } as const;
 
-/** TypeBox measures strings in UTF-16 units; SQLite projections count Unicode code points. */
-export const maxUtf16LengthForCodePoints = (limit: number): number => limit * 2;
-
 export type PageContentResponse = Static<typeof PageContentResponseSchema>;
 export type PageMetadata = Static<typeof PageMetadataSchema>;
 export type QueueStats = Static<typeof QueueStatsSchema>;

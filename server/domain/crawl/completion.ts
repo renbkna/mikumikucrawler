@@ -1,9 +1,34 @@
-import type { CrawlCounters } from "../../../shared/contracts/index.js";
+import type { CrawlCounters, CrawlResult } from "../../../shared/contracts/index.js";
 import { bytesToKilobytes } from "../../../shared/text.js";
 
 /** Completion data and counter policy shared by runtime state and durable transactions. */
-export const TERMINAL_OUTCOME_VALUES = ["success", "failure", "skip"] as const;
-export type TerminalOutcome = (typeof TERMINAL_OUTCOME_VALUES)[number];
+export type TerminalOutcome = CrawlResult["outcome"];
+export type Acquisition = Pick<CrawlResult, "statusCode" | "responseMs" | "redirectUrl">;
+
+/** The requested URL owns the page. A redirect can charge a different hostname. */
+export interface PageSuccess {
+	outcome: "success";
+	chargedDomain: string;
+	page: CompletedPageData;
+}
+
+export interface NonPageCompletion {
+	outcome: Exclude<TerminalOutcome, "success">;
+	/** No charge when the attempt ended before fetching. */
+	chargedDomain: string | null;
+	page?: never;
+	reason: string;
+	effectiveUrl: string | null;
+	discoveredLinkCount?: number;
+}
+
+export type PageCompletion = (PageSuccess | NonPageCompletion) & Acquisition;
+
+export interface TerminalRecord {
+	url: string;
+	outcome: TerminalOutcome;
+	chargedDomain: string | null;
+}
 
 export interface TerminalCounterEffects {
 	dataBytes?: number;
@@ -12,10 +37,9 @@ export interface TerminalCounterEffects {
 }
 
 /** Durable facts consumed as one transition by the in-memory crawl state. */
-export interface CommittedTerminal {
+export interface CommittedTerminal extends TerminalRecord {
 	counters: CrawlCounters;
 	effects: TerminalCounterEffects;
-	chargedDomain: string | null;
 }
 
 function requireCounterIncrement(count: number, label: string): number {
@@ -52,7 +76,8 @@ export function deriveTerminalCounters(
 	return counters;
 }
 
-export interface CompletedPageData {
+export type CompletedPageData = {
+	effectiveUrl: string;
 	contentType: string;
 	contentLength: number;
 	title: string;
@@ -64,4 +89,4 @@ export interface CompletedPageData {
 	language: string;
 	mediaCount: number;
 	discoveredLinkCount: number;
-}
+};

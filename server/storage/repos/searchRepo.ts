@@ -4,7 +4,10 @@ import type { SearchResult } from "../../../shared/contracts/search.js";
 
 /** Builds an FTS5 query that prefix-matches every whitespace-separated term literally. */
 function buildFtsQuery(text: string): string | null {
+	// FTS5 treats NUL as the end of its MATCH expression. In indexed
+	// text it separates tokens, just like whitespace.
 	const terms = text
+		.replaceAll("\0", " ")
 		.trim()
 		.split(/\s+/)
 		.filter(Boolean)

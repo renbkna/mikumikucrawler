@@ -4,8 +4,8 @@ import { truncateUtf8Text } from "../../shared/text.js";
 import type { Logger } from "../config/logging.js";
 import { PDF_CONSTANTS } from "../constants.js";
 import type { ProcessedContent } from "../types.js";
-import { onAbort } from "../utils/abort.js";
-import { getErrorMessage } from "../utils/helpers.js";
+import { onAbort, raceAbort } from "../utils/abort.js";
+import { getErrorMessage, toError } from "../utils/helpers.js";
 import { runWithTimeout } from "../utils/timeout.js";
 import { analyzeContent } from "./analysisUtils.js";
 
@@ -29,7 +29,7 @@ export async function processPdfContent(
 	let loadingTask: PDFDocumentLoadingTask | undefined;
 	let currentPage: PDFPageProxy | undefined;
 	let destroyPromise: Promise<void> | undefined;
-	let failure: unknown;
+	let failure: Error | undefined;
 	let processed: ProcessedContent | undefined;
 	const cleanupCurrentPage = (): void => {
 		const page = currentPage;
@@ -37,7 +37,7 @@ export async function processPdfContent(
 		try {
 			page?.cleanup();
 		} catch (error) {
-			failure ??= error;
+			failure ??= toError(error);
 		}
 	};
 
@@ -84,12 +84,14 @@ export async function processPdfContent(
 					try {
 						operationSignal.throwIfAborted();
 						currentPage = await pdfDocument.getPage(pageNum);
+						operationSignal.throwIfAborted();
 						const reader = currentPage.streamTextContent().getReader();
 						let streamDone = false;
 						try {
 							while (!streamDone) {
 								operationSignal.throwIfAborted();
-								const chunk = await reader.read();
+								// Destroying the document need not settle an outstanding text read.
+								const chunk = await raceAbort(reader.read(), operationSignal);
 								operationSignal.throwIfAborted();
 								streamDone = chunk.done;
 								if (!chunk.value) continue;
@@ -120,20 +122,20 @@ export async function processPdfContent(
 					} finally {
 						cleanupCurrentPage();
 					}
+					if (failure) throw failure;
 				}
 
 				const mainContent = textParts.join("");
-				let metadata: { title?: string; description?: string } = {};
+				let title: unknown;
+				let description: unknown;
 
 				try {
 					const metadataResult = await pdfDocument.getMetadata();
 					operationSignal.throwIfAborted();
 					if (metadataResult?.info && typeof metadataResult.info === "object") {
-						const info = metadataResult.info as Record<string, string | undefined>;
-						metadata = {
-							title: info.Title,
-							description: info.Subject,
-						};
+						const { info } = metadataResult;
+						if ("Title" in info) title = info.Title;
+						if ("Subject" in info) description = info.Subject;
 					}
 				} catch (error) {
 					operationSignal.throwIfAborted();
@@ -144,8 +146,8 @@ export async function processPdfContent(
 					mainContent,
 					analysis: analyzeContent(mainContent),
 					metadata: {
-						title: cleanPdfMetadata(metadata.title),
-						description: cleanPdfMetadata(metadata.description),
+						title: cleanPdfMetadata(title),
+						description: cleanPdfMetadata(description),
 					},
 					mediaCount: 0,
 					links: [],
@@ -153,13 +155,13 @@ export async function processPdfContent(
 			},
 		});
 	} catch (error) {
-		failure = error;
+		failure = toError(error);
 	}
 
 	try {
 		await destroyOwnedResource();
 	} catch (error) {
-		failure ??= error;
+		failure ??= toError(error);
 	}
 
 	signal?.throwIfAborted();

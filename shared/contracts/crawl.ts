@@ -4,9 +4,13 @@ import type {
 	CrawlCountersSchema,
 	CrawlOptionsSchema,
 	CrawlRecoverySnapshotSchema,
+	CrawlResultSchema,
 	CrawlSummarySchema,
 	ResumableCrawlListResponseSchema,
 } from "./schemas.js";
+
+export const TERMINAL_OUTCOME_VALUES = ["success", "failure", "skip"] as const;
+export type CrawlResult = Static<typeof CrawlResultSchema>;
 
 export type CrawlOptions = Static<typeof CrawlOptionsSchema>;
 
@@ -72,24 +76,4 @@ export type CrawlSummary = Static<typeof CrawlSummarySchema>;
 export type CrawlRecoverySnapshot = Static<typeof CrawlRecoverySnapshotSchema>;
 export type ResumableCrawlListResponse = Static<typeof ResumableCrawlListResponseSchema>;
 
-export interface ResumableSessionSummary {
-	id: string;
-	target: string;
-	status: ResumableCrawlStatus;
-	pagesScanned: number;
-	createdAt: string;
-	updatedAt: string;
-}
-
-export function toResumableSessionSummary(
-	crawl: ResumableCrawlListResponse["crawls"][number],
-): ResumableSessionSummary {
-	return {
-		id: crawl.id,
-		target: crawl.target,
-		status: crawl.status,
-		pagesScanned: crawl.counters.pagesScanned,
-		createdAt: crawl.createdAt,
-		updatedAt: crawl.updatedAt,
-	};
-}
+export type ResumableSessionSummary = ResumableCrawlListResponse["crawls"][number];

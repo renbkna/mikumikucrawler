@@ -2,8 +2,7 @@ pre-commit:
   commands:
     check:
       glob: "*.{ts,tsx,js,jsx,json,jsonc,css}"
-      run: ./node_modules/.bin/biome check --write --files-ignore-unknown=true --no-errors-on-unmatched {staged_files}
-      stage_fixed: true
+      run: ./node_modules/.bin/biome ci --error-on-warnings --files-ignore-unknown=true --no-errors-on-unmatched {staged_files}
 
 pre-push:
   commands:

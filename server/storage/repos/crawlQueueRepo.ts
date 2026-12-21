@@ -1,19 +1,12 @@
 import type { Database } from "bun:sqlite";
-
-export interface QueueItemRecord {
-	url: string;
-	depth: number;
-	retries: number;
-	parentUrl?: string;
-	domain: string;
-	availableAt: number;
-}
+import type { QueueItem } from "../../domain/crawl/CrawlQueue.js";
 
 interface QueueItemRow {
 	url: string;
 	depth: number;
 	retries: number;
 	parent_url: string | null;
+	redirect_url: string | null;
 	domain: string;
 	available_at: number;
 }
@@ -21,37 +14,34 @@ interface QueueItemRow {
 export function createCrawlQueueRepo(db: Database) {
 	const insertItem = db.prepare<
 		never,
-		[string, string, number, number, string | null, string, number]
+		[string, string, number, number, string | null, string, number, string | null]
 	>(`
 		INSERT INTO crawl_queue_items (
-			crawl_id, url, depth, retries, parent_url, domain, available_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?)
+			crawl_id, url, depth, retries, parent_url, domain, available_at, redirect_url
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`);
-	const updateItem = db.prepare<
-		never,
-		[number, number, string | null, string, number, string, string]
-	>(`
+	const updateItem = db.prepare<never, [number, number, string | null, string, string]>(`
 		UPDATE crawl_queue_items
 		SET
-			depth = ?,
 			retries = ?,
-			parent_url = ?,
-			domain = ?,
 			available_at = ?,
+			redirect_url = ?,
 			created_at = CURRENT_TIMESTAMP
 		WHERE crawl_id = ? AND url = ?
 	`);
 	const listItems = db.prepare<QueueItemRow, [string]>(`
-		SELECT url, depth, retries, parent_url, domain, available_at
-		FROM crawl_queue_items
-		WHERE crawl_id = ?
-		ORDER BY available_at ASC, created_at ASC, id ASC
+		SELECT q.url, q.depth, q.retries, q.parent_url, q.redirect_url, q.domain,
+			MAX(q.available_at, COALESCE(d.next_allowed_at, 0)) AS available_at
+		FROM crawl_queue_items q
+		LEFT JOIN crawl_domain_state d ON d.crawl_id = q.crawl_id AND d.delay_key = q.domain
+		WHERE q.crawl_id = ?
+		ORDER BY available_at ASC, q.created_at ASC, q.id ASC
 	`);
 	const clearItems = db.prepare<never, [string]>(
 		"DELETE FROM crawl_queue_items WHERE crawl_id = ?",
 	);
 
-	const insertManyTransaction = db.transaction((crawlId: string, items: QueueItemRecord[]) => {
+	const insertManyTransaction = db.transaction((crawlId: string, items: QueueItem[]) => {
 		for (const item of items) {
 			insertItem.run(
 				crawlId,
@@ -61,32 +51,32 @@ export function createCrawlQueueRepo(db: Database) {
 				item.parentUrl ?? null,
 				item.domain,
 				item.availableAt,
+				item.redirectUrl ?? null,
 			);
 		}
 	});
 
 	return {
-		enqueueMany(crawlId: string, items: QueueItemRecord[]): void {
+		enqueueMany(crawlId: string, items: QueueItem[]): void {
 			if (items.length === 0) return;
 			insertManyTransaction(crawlId, items);
 		},
-		listPending(crawlId: string): QueueItemRecord[] {
+		listPending(crawlId: string): QueueItem[] {
 			return listItems.all(crawlId).map((row) => ({
 				url: row.url,
 				depth: row.depth,
 				retries: row.retries,
 				domain: row.domain,
 				availableAt: row.available_at,
+				...(row.redirect_url === null ? {} : { redirectUrl: row.redirect_url }),
 				...(row.parent_url === null ? {} : { parentUrl: row.parent_url }),
 			}));
 		},
-		reschedule(crawlId: string, item: QueueItemRecord): void {
+		reschedule(crawlId: string, item: QueueItem): void {
 			const result = updateItem.run(
-				item.depth,
 				item.retries,
-				item.parentUrl ?? null,
-				item.domain,
 				item.availableAt,
+				item.redirectUrl ?? null,
 				crawlId,
 				item.url,
 			);

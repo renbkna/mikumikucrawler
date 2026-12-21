@@ -1,7 +1,7 @@
 import { Elysia, t } from "elysia";
 import { API_PATHS, CRAWL_ROUTE_SEGMENTS } from "../../shared/contracts/index.js";
 import { CrawlIdParamsSchema } from "../../shared/contracts/schemas.js";
-import { ApiErrorSchema } from "../contracts/errors.js";
+import { ApiErrorSchema } from "../contracts/http.js";
 import { createCrawlEventStream } from "../plugins/sse.js";
 import type { RouteServicesPlugin } from "./context.js";
 
@@ -21,6 +21,8 @@ export function sseApi(services: RouteServicesPlugin) {
 			detail: {
 				tags: ["Crawls"],
 				summary: "Subscribe to crawl events",
+				description:
+					"Delivers events published after the subscription opens. On connect or reconnect, recover earlier state from the crawl snapshot endpoint.",
 			},
 		},
 		({ crawlManager, eventStream, keepOpen, params, resolveClientKey, request, set, status }) => {

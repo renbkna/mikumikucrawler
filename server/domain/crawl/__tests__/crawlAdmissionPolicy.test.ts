@@ -1,171 +1,193 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { CrawlOptions } from "../../../../shared/contracts/index.js";
-import { CrawlAdmissionPolicy } from "../CrawlAdmissionPolicy.js";
-import type { QueueItem } from "../CrawlQueue.js";
+import { createCrawlOptionsFixture, queueItem } from "../../../__tests__/runtimeFixture.js";
+import {
+	admitDiscoveredLinks,
+	evaluateRobotsGate,
+	type RobotsPolicyEvaluator,
+} from "../CrawlAdmissionPolicy.js";
+import { CrawlQueue, type QueueItem } from "../CrawlQueue.js";
+import { CrawlState } from "../CrawlState.js";
+import { getCrawlUrlIdentity } from "../UrlPolicy.js";
 
-function makeOptions(overrides: Partial<CrawlOptions> = {}): CrawlOptions {
-	return {
-		target: "https://example.com",
-		crawlMethod: "links",
-		crawlDepth: 2,
-		crawlDelay: 200,
-		maxPages: 10,
-		maxPagesPerDomain: 0,
-		maxConcurrentRequests: 1,
-		retryLimit: 0,
-		dynamic: false,
+const parent = queueItem("https://example.com/start");
+
+function fixture(overrides: Partial<CrawlOptions> = {}) {
+	const options = createCrawlOptionsFixture({
+		target: parent.url,
 		respectRobots: true,
-		contentOnly: false,
-		saveMedia: false,
 		...overrides,
-	};
+	});
+	const state = new CrawlState(options);
+	const saved: QueueItem[] = [];
+	const queue = new CrawlQueue(options, state, {
+		enqueueMany: (items) => saved.push(...items),
+		reschedule: () => {},
+		clear: () => {},
+	});
+	queue.restore([parent]);
+	const evaluateIdentity = mock<RobotsPolicyEvaluator["evaluateIdentity"]>(async (identity) => {
+		const delayKey = identity.domainBudgetKey;
+		if (identity.canonicalUrl.endsWith("/blocked")) return { type: "disallowed", delayKey };
+		return { type: "allowed", delayKey, crawlDelayMs: 1200 };
+	});
+	return { options, state, queue, robotsService: { evaluateIdentity }, saved };
 }
 
-const parent: QueueItem = {
-	url: "https://example.com/start",
-	domain: "example.com",
-	depth: 0,
-	retries: 0,
-	availableAt: 0,
-};
-
-describe("CrawlAdmissionPolicy", () => {
-	test("normalizes crawl-visible links independently from depth-limited enqueue", () => {
-		const policy = new CrawlAdmissionPolicy(
-			makeOptions({ crawlDepth: 0 }),
-			{
-				setDomainDelay: mock(() => undefined),
-				remainingAdmissionCapacity: () => 10,
-			} as never,
-			{ enqueueNormalized: mock(() => true) } as never,
-			{
-				evaluateIdentity: mock(async () => ({ type: "allowed", delayKey: "" })),
-			} as never,
-		);
-
-		const normalized = policy.normalizeDiscoveredLinks(parent.url, [
-			{ url: "HTTPS://Example.com:443/page?b=2&a=1#section" },
-			{ url: "https://example.com/app.css" },
-		]);
-
-		expect(normalized.map((link) => link.link.url)).toEqual(["https://example.com/page?b=2&a=1"]);
+describe("crawl link admission", () => {
+	test("robots opt-out and delay-free rules never change host timing", async () => {
+		const identity = getCrawlUrlIdentity(parent.url);
+		if ("error" in identity) throw new Error(identity.error);
+		const context = fixture({ respectRobots: false });
+		await evaluateRobotsGate(context, identity);
+		expect(context.robotsService.evaluateIdentity).not.toHaveBeenCalled();
+		context.options.respectRobots = true;
+		context.robotsService.evaluateIdentity.mockResolvedValueOnce({
+			type: "allowed",
+			delayKey: parent.domain,
+		});
+		await evaluateRobotsGate(context, identity);
+		expect(context.state.getDomainDelay(parent.domain)).toBe(context.options.crawlDelay);
+		await evaluateRobotsGate(context, identity);
+		expect(context.state.getDomainDelay(parent.domain)).toBe(1200);
 	});
 
-	test("admits the canonical crawl-visible links through one policy boundary", async () => {
-		const setDomainDelay = mock(() => undefined);
-		const enqueueNormalized = mock(() => true);
-		const evaluateIdentity = mock(async (identity: { canonicalUrl: string }) => ({
-			type: identity.canonicalUrl.endsWith("/blocked") ? "disallowed" : "allowed",
-			delayKey: "example.com",
-			crawlDelayMs: identity.canonicalUrl.endsWith("/allowed") ? 500 : undefined,
-		}));
-		const policy = new CrawlAdmissionPolicy(
-			makeOptions(),
-			{ setDomainDelay, remainingAdmissionCapacity: () => 10 } as never,
-			{ enqueueNormalized } as never,
-			{ evaluateIdentity } as never,
-		);
+	test("invalid effective URLs fail before an admission can be mistaken for an internal link", async () => {
+		const context = fixture();
+		await expect(
+			admitDiscoveredLinks(context, parent, "http://[", [{ url: "https://example.com/a" }]),
+		).rejects.toThrow("Invalid effective document URL");
+		expect(context.saved).toEqual([]);
+	});
 
-		const normalized = policy.normalizeDiscoveredLinks(parent.url, [
-			{ url: "https://example.com/allowed" },
+	test("a final partial batch skips blocked URLs and rechecks capacity before applying delays", async () => {
+		const context = fixture({
+			followExternalLinks: true,
+			maxConcurrentRequests: 5,
+			maxPages: 10,
+			maxPagesPerDomain: 1,
+		});
+		context.robotsService.evaluateIdentity.mockImplementation(async (identity) => {
+			const delayKey = identity.domainBudgetKey;
+			if (delayKey === "blocked.example")
+				return { type: "blocked", reason: "unavailable destination", delayKey };
+			return {
+				type: "allowed",
+				delayKey,
+				crawlDelayMs: identity.canonicalUrl.endsWith("/first") ? 500 : 1000,
+			};
+		});
+		await admitDiscoveredLinks(
+			context,
+			parent,
+			parent.url,
+			[
+				"https://blocked.example/",
+				"https://other.example/first",
+				"https://other.example/second",
+			].map((url) => ({ url })),
+		);
+		expect(context.saved.map((item) => item.url)).toEqual(["https://other.example/first"]);
+		expect(context.state.getDomainDelay("other.example")).toBe(500);
+	});
+
+	test("filters depth-limited work before robots evaluation", async () => {
+		const context = fixture();
+		await admitDiscoveredLinks(context, { ...parent, depth: 1 }, parent.url, [
+			{ url: "https://example.com/a" },
+		]);
+		expect(context.robotsService.evaluateIdentity).not.toHaveBeenCalled();
+		expect(context.saved).toEqual([]);
+	});
+
+	test("admits only canonical, eligible links from the effective document origin", async () => {
+		const context = fixture();
+		await admitDiscoveredLinks(context, parent, parent.url, [
+			{ url: "HTTPS://Example.com:443/page?b=2&a=1#section" },
+			{ url: "https://example.com/page?b=2&a=1#duplicate" },
+			{ url: parent.url },
 			{ url: "https://other.example/external" },
 			{ url: "https://example.com/app.css" },
 			{ url: "https://example.com/nofollow", nofollow: true },
 			{ url: "https://example.com/blocked" },
 		]);
-		expect(normalized.map((link) => link.link.url)).toEqual([
-			"https://example.com/allowed",
-			"https://example.com/nofollow",
-			"https://example.com/blocked",
-		]);
-		const results = await policy.admitNormalizedDiscoveredLinks(parent, normalized);
-
-		expect(results).toEqual([
+		expect(context.saved).toEqual([
 			expect.objectContaining({
-				type: "admitted",
-				item: expect.objectContaining({
-					url: "https://example.com/allowed",
-					domain: "example.com",
-					depth: 1,
-					retries: 0,
-					parentUrl: "https://example.com/start",
-				}),
-			}),
-			{
-				type: "rejected",
-				reason: "nofollow",
-				url: "https://example.com/nofollow",
-			},
-			{
-				type: "rejected",
-				reason: "robots-disallowed",
-				url: "https://example.com/blocked",
-			},
-		]);
-		expect(setDomainDelay).toHaveBeenCalledWith("example.com", 500);
-		expect(enqueueNormalized).toHaveBeenCalledTimes(1);
-		expect(evaluateIdentity).toHaveBeenCalledTimes(2);
-	});
-
-	test("applies robots crawl-delay to the hostname politeness lane", async () => {
-		const setDomainDelay = mock(() => undefined);
-		const enqueueNormalized = mock(() => true);
-		const policy = new CrawlAdmissionPolicy(
-			makeOptions({ crawlMethod: "full" }),
-			{ setDomainDelay, remainingAdmissionCapacity: () => 10 } as never,
-			{ enqueueNormalized } as never,
-			{
-				evaluateIdentity: mock(async (identity: { domainBudgetKey: string }) => ({
-					type: "allowed",
-					delayKey: identity.domainBudgetKey,
-					crawlDelayMs: 1200,
-				})),
-			} as never,
-		);
-
-		const normalized = policy.normalizeDiscoveredLinks(parent.url, [
-			{ url: "http://example.com:8080/slow" },
-		]);
-		await policy.admitNormalizedDiscoveredLinks(parent, normalized);
-
-		expect(setDomainDelay).toHaveBeenCalledWith("example.com", 1200);
-		expect(enqueueNormalized).toHaveBeenCalledWith(
-			expect.objectContaining({
-				url: "http://example.com:8080/slow",
+				url: "https://example.com/page?b=2&a=1",
 				domain: "example.com",
+				depth: 1,
+				retries: 0,
+				parentUrl: parent.url,
 			}),
-		);
+		]);
+		expect(
+			context.robotsService.evaluateIdentity.mock.calls.map(([identity]) => identity.canonicalUrl),
+		).toEqual(["https://example.com/page?b=2&a=1", "https://example.com/blocked"]);
+		expect(context.state.getDomainDelay("example.com")).toBe(1200);
 	});
 
-	test("stops robots work when the crawl-wide page admission budget is full", async () => {
-		let remaining = 1;
-		const evaluateIdentity = mock(async () => ({
-			type: "allowed" as const,
-			delayKey: "https://example.com",
-		}));
-		const policy = new CrawlAdmissionPolicy(
-			makeOptions({ maxPages: 2 }),
-			{
-				setDomainDelay: mock(() => undefined),
-				remainingAdmissionCapacity: () => remaining,
-			} as never,
-			{
-				enqueueNormalized: mock(() => {
-					remaining = 0;
-					return true;
-				}),
-			} as never,
-			{ evaluateIdentity } as never,
-		);
-		const normalized = policy.normalizeDiscoveredLinks(parent.url, [
-			{ url: "https://example.com/one" },
-			{ url: "https://example.com/two" },
-			{ url: "https://example.com/three" },
+	test("applies crawl-delay across ports and stops evaluating when the page budget is full", async () => {
+		const context = fixture({ followExternalLinks: true, maxPages: 2 });
+		await admitDiscoveredLinks(context, parent, parent.url, [
+			{ url: "http://example.com:8080/slow" },
+			{ url: "https://other.example/" },
 		]);
+		expect(context.robotsService.evaluateIdentity).toHaveBeenCalledTimes(1);
+		expect(context.state.getDomainDelay("example.com")).toBe(1200);
+		expect(context.saved.map((item) => item.url)).toEqual(["http://example.com:8080/slow"]);
+	});
 
-		const results = await policy.admitNormalizedDiscoveredLinks(parent, normalized);
-
-		expect(evaluateIdentity).toHaveBeenCalledTimes(1);
-		expect(results.map((result) => result.type)).toEqual(["admitted", "rejected", "rejected"]);
+	test("parallel lookups cannot reorder or overfill the queue", async () => {
+		const context = fixture({
+			maxConcurrentRequests: 2,
+			maxPages: 4,
+			followExternalLinks: true,
+			maxPagesPerDomain: 1,
+		});
+		const first = Promise.withResolvers<void>();
+		const second = Promise.withResolvers<void>();
+		const started: string[] = [];
+		context.robotsService.evaluateIdentity.mockImplementation(async (identity) => {
+			started.push(identity.hostname);
+			if (identity.hostname === "one.example") await first.promise;
+			if (identity.hostname === "two.example") second.resolve();
+			return { type: "allowed", delayKey: identity.domainBudgetKey, crawlDelayMs: 750 };
+		});
+		const running = admitDiscoveredLinks(
+			context,
+			parent,
+			parent.url,
+			["one", "one", "two", "three", "four"].map((host) => ({ url: `https://${host}.example/` })),
+		);
+		await second.promise;
+		expect(started).toEqual(["one.example", "two.example"]);
+		expect(context.saved).toHaveLength(0);
+		first.resolve();
+		await running;
+		expect(context.saved.map((item) => item.domain)).toEqual([
+			"one.example",
+			"two.example",
+			"three.example",
+		]);
+		expect(started).toEqual(["one.example", "two.example", "three.example"]);
+	});
+	test("cancellation during robots lookup leaves no late admission or hostname write", async () => {
+		const context = fixture();
+		const controller = new AbortController();
+		context.robotsService.evaluateIdentity.mockImplementation(async () => {
+			controller.abort(new Error("interrupted"));
+			return { type: "allowed", delayKey: "example.com", crawlDelayMs: 5000 };
+		});
+		await expect(
+			admitDiscoveredLinks(
+				context,
+				parent,
+				parent.url,
+				[{ url: "https://example.com/new" }],
+				controller.signal,
+			),
+		).rejects.toThrow("interrupted");
+		expect(context.saved).toEqual([]);
+		expect(context.state.getDomainDelay("example.com")).toBe(context.options.crawlDelay);
 	});
 });

@@ -4,8 +4,8 @@
 	"description": "Real-time web crawler with interactive visualizations",
 	"start_url": "/",
 	"display": "standalone",
-	"background_color": "#f6f8fd",
-	"theme_color": "#69c9e5",
+	"background_color": "#fffaf0",
+	"theme_color": "#42dfcf",
 	"orientation": "portrait-primary",
 	"scope": "/",
 	"lang": "en",
@@ -21,19 +21,13 @@
 			"src": "/icons/miku-512.png",
 			"sizes": "512x512",
 			"type": "image/png",
-			"purpose": "any"
-		},
-		{
-			"src": "/icons/miku-maskable-512.png",
-			"sizes": "512x512",
-			"type": "image/png",
-			"purpose": "maskable"
+			"purpose": "any maskable"
 		}
 	],
 	"screenshots": [
 		{
 			"src": "/mikumikucrawler.png",
-			"sizes": "2514x1804",
+			"sizes": "1440x900",
 			"type": "image/png",
 			"form_factor": "wide"
 		}

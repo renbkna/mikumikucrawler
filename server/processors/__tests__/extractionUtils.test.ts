@@ -24,6 +24,20 @@ describe("page extraction", () => {
 		expect(cleanText("  one\n two\tthree ")).toBe("one two three");
 	});
 
+	test("preserves inline words and separates lists, cells and paragraph text without changing source", () => {
+		const $ = cheerio.load(
+			"<main>co<strong>op</strong><ul><li>alpha</li><li>beta</li></ul><table><tr><td>A</td><td>B</td></tr></table>last</main>",
+		);
+		const before = $.html();
+		expect(extractMainContent($)).toBe("coop alpha beta A B last");
+		expect($.html()).toBe(before);
+	});
+	test("only visible candidate spans compete, with focused content winning ties", () => {
+		const $ = cheerio.load(
+			'<article>skip me!</article><main>pick<span> me!</span></main><aside><main>invisible candidate with much more text</main></aside><div style="display:none"><article>hidden content</article></div>',
+		);
+		expect(extractMainContent($)).toBe("pick me!");
+	});
 	test("bounds hostile DOM depth before recursive library work", () => {
 		const $ = cheerio.load(`<body>${"<div>".repeat(129)}x${"</div>".repeat(129)}</body>`);
 		expect(() => extractMainContent($)).toThrow("DOM exceeds depth 128");
@@ -77,11 +91,8 @@ describe("page extraction", () => {
 		`);
 		const metadata = extractMetadata($);
 
-		expect(new TextEncoder().encode(metadata.title ?? "").byteLength).toBeLessThanOrEqual(
-			PAGE_TEXT_LIMITS.metadataValueBytes,
-		);
 		expect(metadata).toEqual({
-			title: metadata.title,
+			title: "🎵".repeat(Math.floor(PAGE_TEXT_LIMITS.metadataValueBytes / 4)),
 			description: "A page description",
 			robots: "noindex, nofollow",
 		});
@@ -115,4 +126,119 @@ describe("page extraction", () => {
 			expect(extractMetadata($).robots).toBe(expected);
 		});
 	}
+});
+
+test.each([
+	"<main hidden>Hidden</main>",
+	"<main aria-busy=true>Fetching</main>",
+	"<template><main>Unused skeleton</main></template>",
+	'<div role="status">Loading…</div><noscript>Enable javascript</noscript>',
+	'<div style="display: none">Hidden</div>',
+	"<body hidden><main>Hidden</main></body>",
+])("ignores inactive content in %s", (html) => {
+	expect(extractMainContent(cheerio.load(html))).toBe("");
+});
+
+test("a short teaser yields to a substantially longer body but focused articles stay pinned", () => {
+	const rest = "y".repeat(110);
+	for (const attribute of [
+		'role="main"',
+		'class="post-content"',
+		'class="entry-content"',
+		'class="article-content"',
+		'id="content"',
+		'id="main"',
+		'class="main-content"',
+	]) {
+		expect(extractMainContent(cheerio.load(`<div ${attribute}>intro</div><p>${rest}</p>`))).toBe(
+			"intro",
+		);
+	}
+	const extract = (size: number, tail: number) =>
+		extractMainContent(
+			cheerio.load(`<article>${"x".repeat(size)}</article><p>${"y".repeat(tail)}</p>`),
+		);
+	expect(extract(99, 99)).toBe(`${"x".repeat(99)} ${"y".repeat(99)}`);
+	expect(extract(99, 98)).toBe("x".repeat(99));
+	expect(extract(100, 110)).toBe("x".repeat(100));
+});
+
+test("media identity includes kind, normalizes srcset and ignores inert templates", () => {
+	const html = `<template><img src="/unused"></template><img srcset=" , a.png, ./a.png 2x, b.png 3x, data:image/png;base64,QQ== 4x">
+ <img src="./b.png"><video><source src="a.png"></video><audio src="a.png"></audio>`;
+	expect(extractMediaCount(cheerio.load(html), "https://example.com/")).toBe(5);
+	const capped = `${'<img src="a">'.repeat(999)}<img src="b" srcset="c 1x"><audio src="d"></audio>`;
+	expect(extractMediaCount(cheerio.load(capped), "https://example.com/")).toBe(2);
+});
+
+test("metadata falls back from document fields to Open Graph to the first heading", () => {
+	const heading = "<h1> first </h1><h1>second</h1>";
+	const graph =
+		'<meta property="og:title" content=" card "><meta property="og:description" content=" preview ">';
+	expect(extractMetadata(cheerio.load(heading)).title).toBe("first");
+	expect(extractMetadata(cheerio.load(graph + heading))).toEqual({
+		title: "card",
+		description: "preview",
+		robots: "",
+	});
+	expect(
+		extractMetadata(
+			cheerio.load(
+				`<title> page </title><meta name="description" content=" full ">${graph}${heading}`,
+			),
+		),
+	).toEqual({ title: "page", description: "full", robots: "" });
+});
+
+test.each([
+	["<title>Song</title><title>Second</title>", "Song"],
+	['<meta property="og:title" content="Card">', "Card"],
+	["", "Heading"],
+])("only the first HTML title precedes fallback metadata with %s", (head, title) => {
+	const $ = cheerio.load(
+		`<head>${head}</head><body><svg><title>Play icon</title></svg><h1>Heading</h1></body>`,
+	);
+	expect(extractMetadata($).title).toBe(title);
+});
+
+test("empty media attributes do not resolve to the page or exhaust the candidate budget", () => {
+	const html = `${'<img src="  ">'.repeat(1000)}<img src="cover.png"><audio src="track.mp3"></audio>`;
+	expect(extractMediaCount(cheerio.load(html), "https://example.com/song")).toBe(2);
+});
+
+test("a descriptor-free srcset preserves URL commas and counts only unique candidates", () => {
+	const $ = cheerio.load(
+		'<img src="http://example.org/a" srcset="a, b, a, data:image/png;base64,QQ== 2x"><audio src="  "></audio><video src="blob:temp"></video>',
+	);
+	expect(extractMediaCount($, "http://example.org/")).toBe(3);
+});
+
+test("candidate length outranks focus, and focus breaks exact ties only", () => {
+	for (const markup of [
+		"<article>first</article><article>other</article>",
+		"<article>first</article><main>tiny</main>",
+		"<main>first</main><main>other</main>",
+		'<div class="content">first</div><article>tiny</article>',
+	]) {
+		expect(extractMainContent(cheerio.load(markup))).toBe("first");
+	}
+	expect(
+		extractMainContent(cheerio.load('<div class="content">broad</div><main>focus</main>')),
+	).toBe("focus");
+});
+
+test("the parser counts text nodes at the depth limit, even inside skipped sections", () => {
+	const nested = (depth: number) =>
+		cheerio.load(`${"<div>".repeat(depth)}text${"</div>".repeat(depth)}`);
+	expect(extractMainContent(nested(127))).toBe("text");
+	expect(() => extractMainContent(nested(128))).toThrow("depth");
+	expect(
+		extractMainContent(cheerio.load('<html style="display:none"><body>hidden</body></html>')),
+	).toBe("");
+});
+
+test("the node budget includes the body and skipped descendants", () => {
+	const html = (size: number) => cheerio.load(`<aside>${"<!-- -->".repeat(size)}</aside>`);
+	expect(extractMainContent(html(49998))).toBe("");
+	expect(() => extractMainContent(html(49999))).toThrow("50000 nodes");
 });

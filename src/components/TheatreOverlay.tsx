@@ -1,200 +1,229 @@
-import { CircleStop } from "lucide-react";
-import { Fragment, memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { SEQUENCE_TIMINGS } from "../constants";
+import { Pause, SkipForward } from "lucide-react";
+import {
+	type CSSProperties,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 
-export type TheatreStatus = "idle" | "blackout" | "live";
+import { type Cue, shotAt } from "./loveCall";
+import { Sticker } from "./Sticker";
 
-const RIPPLE_ANIMATION_DURATION_MS = 1500;
 const LOOP_START = 15.86;
 const LOOP_END = 17.53;
 
-interface TheatreOverlayProps {
-	status: TheatreStatus;
-	onComplete: () => void;
-	isCrawlActive?: boolean;
-	onStop?: () => void;
-	stopLabel?: string;
-	volume?: number;
+/** Called by the submit gesture so browser audio permission is still available. */
+export function useBeam(isCrawling: boolean, onError: (source: "Audio" | "Preview") => void) {
+	const [cue, setCue] = useState<Cue | null>(null);
+	const [volume, setVolume] = useState(65);
+	const lastAudibleVolume = useRef(volume);
+	const [playing, setPlaying] = useState(false);
+	const live = useRef(isCrawling);
+	const session = useRef<{ audio: HTMLAudioElement; dispose: () => void } | null>(null);
+	useEffect(() => {
+		live.current = isCrawling;
+	}, [isCrawling]);
+	useEffect(() => () => session.current?.dispose(), []);
+	const skip = useCallback(() => {
+		session.current?.dispose();
+		setCue(null);
+		setPlaying(false);
+	}, []);
+	const play = (mode: "intro" | "preview") => {
+		skip();
+		const audio = new Audio("/audio.mp3");
+		audio.volume = volume / 100;
+		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+		let frame = 0;
+		let watchdog: ReturnType<typeof setTimeout>;
+		let lastCue: Cue | null = null;
+
+		const failed = () => {
+			if (session.current?.audio !== audio) return;
+			skip();
+			onError(mode === "intro" ? "Audio" : "Preview");
+		};
+		const check = () => {
+			if (session.current?.audio !== audio) return;
+			const next =
+				mode === "intro" && !motion.matches ? (shotAt(audio.currentTime)?.[1] ?? null) : null;
+			if (next !== lastCue) {
+				lastCue = next;
+				setCue(next);
+			}
+			if (next !== null) frame = requestAnimationFrame(check);
+		};
+		session.current = {
+			audio,
+			dispose() {
+				session.current = null;
+				cancelAnimationFrame(frame);
+				clearTimeout(watchdog);
+				audio.ontimeupdate = audio.onended = audio.onerror = null;
+				audio.pause();
+				audio.removeAttribute("src");
+				audio.load();
+			},
+		};
+		const arm = () => {
+			clearTimeout(watchdog);
+			watchdog = setTimeout(failed, 4000);
+		};
+		audio.onerror = failed;
+		audio.onended = skip;
+		audio.ontimeupdate = () => {
+			arm();
+			if (mode === "intro" && live.current && audio.currentTime >= LOOP_END)
+				audio.currentTime = LOOP_START;
+		};
+		arm();
+		setPlaying(true);
+		void audio.play().catch(failed);
+		check();
+	};
+	function changeVolume(value: number) {
+		if (value > 0) lastAudibleVolume.current = value;
+		if (session.current) session.current.audio.volume = value / 100;
+		setVolume(value);
+	}
+	function toggleMute() {
+		changeVolume(volume ? 0 : lastAudibleVolume.current);
+	}
+	return {
+		cue,
+		playing,
+		skip,
+		launch: () => play("intro"),
+		preview: () => play("preview"),
+		volume,
+		changeVolume,
+		toggleMute,
+	};
 }
 
-export const TheatreOverlay = memo(function TheatreOverlay({
-	status,
-	onComplete,
-	isCrawlActive = false,
-	onStop,
-	stopLabel = "Pause",
-	volume = 80,
-}: Readonly<TheatreOverlayProps>) {
-	const [count, setCount] = useState<string | null>(null);
-	const [ripples, setRipples] = useState<{ id: number; color: string }[]>([]);
-	const audioRef = useRef<HTMLAudioElement | null>(null);
-	const rippleCountRef = useRef(0);
-
-	const completeSequence = useEffectEvent(onComplete);
-
-	// Audio should play when status is not "idle"
-	const shouldPlayAudio = status !== "idle";
-
-	/** Release the lazily-created audio element on unmount. */
-	useEffect(() => {
-		return () => {
-			const audio = audioRef.current;
-			if (!audio) return;
-			audio.ontimeupdate = null;
-			audio.pause();
-			audioRef.current = null;
-		};
-	}, []);
-
-	/** Create audio on first use, then control playback and volume from UI state. */
-	useEffect(() => {
-		if (shouldPlayAudio) {
-			let audio = audioRef.current;
-			if (!audio) {
-				const createdAudio = new Audio("/audio.mp3");
-				createdAudio.ontimeupdate = () => {
-					if (createdAudio.currentTime > LOOP_END) {
-						createdAudio.currentTime = LOOP_START;
-					}
-				};
-				audioRef.current = createdAudio;
-				audio = createdAudio;
-			}
-
-			audio.volume = Math.max(0, Math.min(1, volume / 100));
-			if (audio.paused) {
-				audio.currentTime = 0;
-				audio.play().catch(() => {
-					// Audio play failures are non-critical, silently ignore
-				});
-			}
-		} else if (audioRef.current) {
-			const audio = audioRef.current;
-			audio.pause();
-			audio.currentTime = 0;
-		}
-	}, [shouldPlayAudio, volume]);
-
-	/** Reset state when returning to idle */
-	useEffect(() => {
-		if (status === "idle") {
-			setCount(null);
-			setRipples([]);
-		}
-	}, [status]);
-
-	/** Ripple animation effect */
-	const triggerRipple = useCallback((id: number) => {
-		const color = rippleCountRef.current % 2 === 0 ? "miku-pink" : "miku-teal";
-		rippleCountRef.current += 1;
-		setRipples((prev) => [...prev, { id, color }]);
-	}, []);
-
-	useEffect(() => {
-		if (!count || count === "READY?") return undefined;
-
-		const id = Date.now();
-		requestAnimationFrame(() => triggerRipple(id));
-
-		const cleanupTimer = setTimeout(() => {
-			setRipples((prev) => prev.filter((r) => r.id !== id));
-		}, RIPPLE_ANIMATION_DURATION_MS + 100);
-
-		return () => clearTimeout(cleanupTimer);
-	}, [count, triggerRipple]);
-
-	/** Countdown sequence - runs once when blackout starts */
-	useEffect(() => {
-		if (status !== "blackout") return undefined;
-
-		const timeouts: Array<ReturnType<typeof setTimeout>> = [];
-
-		const sequence = [
-			{ fn: () => setCount("1"), delay: SEQUENCE_TIMINGS.COUNT_1 },
-			{ fn: () => setCount("2"), delay: SEQUENCE_TIMINGS.COUNT_2 },
-			{ fn: () => setCount("3"), delay: SEQUENCE_TIMINGS.COUNT_3 },
-			{ fn: () => setCount("READY?"), delay: SEQUENCE_TIMINGS.READY },
-			{
-				fn: () => {
-					setCount(null);
-					completeSequence();
-				},
-				delay: SEQUENCE_TIMINGS.COMPLETE,
-			},
-		];
-
-		for (const item of sequence) {
-			timeouts.push(setTimeout(item.fn, item.delay));
-		}
-
-		return () => {
-			for (const id of timeouts) {
-				clearTimeout(id);
-			}
-		};
-	}, [status]);
-
-	if (status === "idle") return null;
-	if (status === "live") return null;
-
+export function SoundControl({
+	volume,
+	changeVolume,
+	toggleMute,
+}: Pick<ReturnType<typeof useBeam>, "volume" | "changeVolume" | "toggleMute">) {
 	return (
-		<div className="fixed inset-0 z-[100] flex items-center justify-center bg-black overflow-hidden">
-			{isCrawlActive && onStop && (
-				<button
-					type="button"
-					aria-label={`${stopLabel} Crawl`}
-					onClick={(event) => {
-						event.stopPropagation();
-						onStop();
-					}}
-					className="fixed top-4 right-4 z-[110] inline-flex h-11 items-center gap-2 rounded-lg border border-white/25 bg-red-500 px-4 text-sm font-bold text-white shadow-lg shadow-red-950/30 transition-colors hover:bg-red-600 focus-visible:ring-2 focus-visible:ring-white/80"
-				>
-					<CircleStop className="h-5 w-5" aria-hidden="true" />
-					<span>{stopLabel}</span>
-				</button>
-			)}
-
-			<div className="absolute inset-0 opacity-30 pointer-events-none">
-				<div className="absolute top-1/4 left-1/4 w-2 h-2 bg-miku-pink rounded-full animate-ping" />
-				<div className="absolute top-3/4 right-1/4 w-3 h-3 bg-miku-teal rounded-full animate-ping delay-300" />
-				<div className="absolute bottom-10 left-1/2 w-2 h-2 bg-white rounded-full animate-ping delay-700" />
-			</div>
-
-			<div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-				{ripples.map((ripple) => (
-					<Fragment key={ripple.id}>
-						<div
-							className={`absolute w-[400px] h-[400px] border-4 rounded-full animate-ping`}
-							style={{
-								borderColor: `var(--${ripple.color})`,
-								animationIterationCount: 1,
-								animationDuration: "1.5s",
-								animationFillMode: "forwards",
-							}}
-						/>
-						<div
-							className={`absolute w-[250px] h-[250px] border-4 rounded-full animate-ping`}
-							style={{
-								borderColor: `var(--${ripple.color})`,
-								animationIterationCount: 1,
-								animationDuration: "1.5s",
-								animationDelay: "0.1s",
-								animationFillMode: "forwards",
-							}}
-						/>
-					</Fragment>
-				))}
-			</div>
-
-			{count && (
-				<div key={count} className="relative z-10 flex flex-col items-center justify-center">
-					<div className="text-9xl font-black text-white tracking-tight animate-pop">
-						<span className="drop-shadow-[0_0_30px_rgba(255,183,197,0.8)] text-transparent bg-clip-text bg-gradient-to-br from-miku-pink to-white">
-							{count}
-						</span>
-					</div>
-				</div>
-			)}
+		<div className="sound" data-muted={volume === 0}>
+			<button
+				type="button"
+				aria-label={volume ? "Mute music" : "Unmute music"}
+				title={volume ? "Mute music" : "Unmute music"}
+				onClick={toggleMute}
+			>
+				<Sticker name={volume ? "music" : "muted"} size={28} />
+			</button>
+			<input
+				type="range"
+				min="0"
+				max="100"
+				aria-label="Volume control"
+				aria-valuetext={volume ? `${volume}%` : "Muted"}
+				style={{ "--level": `${volume}%` } as CSSProperties}
+				value={volume}
+				onChange={(event) => changeVolume(event.target.valueAsNumber)}
+			/>
+			<span className="level-hint" aria-hidden="true">
+				{volume}%
+			</span>
 		</div>
 	);
-});
+}
+
+// Both surfaces keep the HD still underneath until the first frame plays.
+export function BeamLoop() {
+	return (
+		<video
+			className="beam-loop"
+			muted
+			loop
+			playsInline
+			autoPlay
+			onPlaying={(event) => {
+				event.currentTarget.style.opacity = "1";
+			}}
+			onError={(event) => {
+				event.currentTarget.style.opacity = "0";
+			}}
+		>
+			<source src="/beam.webm" type="video/webm" media="(prefers-reduced-motion: no-preference)" />
+		</video>
+	);
+}
+
+export function TheatreOverlay({
+	beam,
+	canPause,
+	pause,
+}: {
+	beam: ReturnType<typeof useBeam>;
+	canPause: boolean;
+	pause: () => void;
+}) {
+	const dialog = useRef<HTMLDialogElement>(null);
+	useLayoutEffect(() => {
+		dialog.current?.showModal();
+	}, []);
+	const { cue } = beam;
+	const counting = cue === "1" || cue === "2" || cue === "3";
+	const charging = cue === "Charging";
+	return (
+		<dialog
+			ref={dialog}
+			className="theatre"
+			aria-label="Miku Miku Beam launch"
+			data-cue={cue}
+			onCancel={beam.skip}
+		>
+			{!charging && !counting && (
+				<div className="beam-clip" aria-hidden="true">
+					<BeamLoop />
+				</div>
+			)}
+			<div className="comic" aria-hidden="true">
+				<div className="ready-pose still" />
+				<div className="ready-pose half" />
+				<div className="ready-pose full" />
+			</div>
+			{/* Keep Skip mounted so keyboard focus survives the transition from black. */}
+			<div className="cinema-controls">
+				{!charging && <SoundControl {...beam} />}
+				{!charging && canPause && (
+					<button
+						className="secondary"
+						type="button"
+						onClick={() => {
+							beam.skip();
+							pause();
+						}}
+					>
+						<Pause size={16} />
+						Pause crawl
+					</button>
+				)}
+				<button
+					className={charging ? "black-skip" : "secondary"}
+					type="button"
+					aria-label="Skip intro"
+					onClick={beam.skip}
+				>
+					{!charging && (
+						<>
+							<SkipForward size={15} /> Skip intro
+						</>
+					)}
+				</button>
+			</div>
+			{(counting || cue === "Ready?") && (
+				<div className="count-stage" key={cue}>
+					<div className="count">{cue}</div>
+				</div>
+			)}
+		</dialog>
+	);
+}

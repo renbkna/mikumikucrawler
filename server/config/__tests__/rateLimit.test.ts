@@ -1,5 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import { resolveRateLimitKey } from "../rateLimit.js";
+import { describe, expect, mock, test } from "bun:test";
+import {
+	createClientKeyResolver,
+	createListenerTransport,
+	resolveRateLimitKey,
+} from "../rateLimit.js";
 
 describe("rate-limit client identity", () => {
 	test("trusts Render's first forwarded address only at the Render boundary", () => {
@@ -38,4 +42,21 @@ describe("rate-limit client identity", () => {
 			}),
 		).toBe("unidentified-client");
 	});
+});
+
+test("the listener adapter uses the current server and lifts the idle timeout only on request", () => {
+	const request = new Request("http://localhost/events");
+	const timeout = mock((_request: Request, _seconds: number) => {});
+	let server: Bun.Server<unknown> | undefined;
+	const transport = createListenerTransport(() => server);
+	expect(transport.peerAddress(request)).toBeUndefined();
+	transport.keepOpen(request);
+	server = {
+		requestIP: (current: Request) => (current === request ? { address: "192.0.2.9" } : null),
+		timeout,
+	} as unknown as Bun.Server<unknown>;
+	expect(createClientKeyResolver(false, transport)(request)).toBe("192.0.2.9");
+	expect(timeout).not.toHaveBeenCalled();
+	transport.keepOpen(request);
+	expect(timeout).toHaveBeenCalledWith(request, 0);
 });

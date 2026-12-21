@@ -1,30 +1,14 @@
-import {
-	AlertCircle,
-	ChevronDown,
-	ChevronUp,
-	Code,
-	ExternalLink,
-	Filter,
-	Heart,
-	Music2,
-	Sparkles,
-	X,
-} from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import {
-	type CrawledPage,
-	type CrawlPageDetails,
-	MAX_SEARCH_QUERY_LENGTH,
-	type SearchResult,
-} from "../../shared/contracts/index.js";
-import { getApiErrorMessage } from "../api/errors";
-import { getPageContent } from "../api/pages";
+import { ArrowUp, X } from "lucide-react";
+import { memo, useMemo, useRef, useState } from "react";
+import type { CrawledPage, CrawlResult, SearchResult } from "../../shared/contracts";
+import { MAX_SEARCH_QUERY_LENGTH } from "../../shared/contracts/search";
+import { UI_LIMITS } from "../constants";
+import type { ControllerLog } from "../hooks/crawlControllerState";
+import { DiscoveryMap, redirected, shortUrl } from "./DiscoveryMap";
+import { LogsSection } from "./LogsSection";
+import { issueLabel, type PageCardView, PageInspector } from "./PageInspector";
+import { Sticker } from "./Sticker";
 
-/** What a page card renders; live pages carry details, stored-page search results do not. */
-type PageCardView = Pick<CrawledPage, "id" | "url" | "title" | "description"> &
-	Partial<Pick<CrawledPage, "details">>;
-
-/** Search results show their matching snippet in the description slot. */
 export function searchResultCard(result: SearchResult): PageCardView {
 	return {
 		id: result.id,
@@ -34,363 +18,269 @@ export function searchResultCard(result: SearchResult): PageCardView {
 	};
 }
 
-type PageContentState = { type: "unloaded" } | { type: "loaded"; content: string | null };
+const tabs = [
+	["Explorer", "depth"],
+	["Pages", "pages"],
+	["Issues", "alert"],
+	["Activity", "activity"],
+] as const;
+type Tab = (typeof tabs)[number][0];
 
-const CrawledPageCard = memo(function CrawledPageCard({
-	crawlId,
-	page,
-}: {
-	crawlId: string;
-	page: PageCardView;
-}) {
-	const [isExpanded, setIsExpanded] = useState(false);
-	const [showSource, setShowSource] = useState(false);
-	const [contentState, setContentState] = useState<PageContentState>({ type: "unloaded" });
-	const [isLoadingContent, setIsLoadingContent] = useState(false);
-	const [fetchError, setFetchError] = useState<string | null>(null);
-	const contentRequestRef = useRef<AbortController | null>(null);
-
-	useEffect(
-		() => () => {
-			contentRequestRef.current?.abort();
-		},
-		[],
-	);
-
-	const fetchPageContent = async () => {
-		setIsLoadingContent(true);
-		setFetchError(null);
-		contentRequestRef.current?.abort();
-		const lifetimeController = new AbortController();
-		contentRequestRef.current = lifetimeController;
-
-		try {
-			const result = await getPageContent(crawlId, page.id, lifetimeController.signal);
-			if (lifetimeController.signal.aborted) {
-				return;
-			}
-			if (result.ok) {
-				setContentState({ type: "loaded", content: result.data.content });
-			} else {
-				throw new Error(result.error);
-			}
-		} catch (err) {
-			if (lifetimeController.signal.aborted) {
-				return;
-			}
-
-			setFetchError(getApiErrorMessage(err, "Failed to fetch content"));
-		} finally {
-			if (!lifetimeController.signal.aborted) {
-				setIsLoadingContent(false);
-			}
-			if (contentRequestRef.current === lifetimeController) {
-				contentRequestRef.current = null;
-			}
-		}
-	};
-
-	const handleToggleSource = async (e: React.MouseEvent) => {
-		e.stopPropagation();
-
-		if (showSource) {
-			setShowSource(false);
-			return;
-		}
-
-		setShowSource(true);
-		if (contentState.type === "unloaded") {
-			await fetchPageContent();
-		}
-	};
-
-	const sourceButtonText = isLoadingContent
-		? "Loading..."
-		: showSource
-			? "Hide Source"
-			: "View Source";
-	const sourceContent =
-		contentState.type === "loaded" && contentState.content !== null
-			? contentState.content
-			: "(no content stored - metadata-only mode)";
-	const details: CrawlPageDetails = page.details ?? {};
-	const hasSummaryMetrics =
-		typeof details.wordCount === "number" ||
-		typeof details.readingTime === "number" ||
-		typeof details.language === "string";
-
-	const renderSourceContent = () => {
-		if (isLoadingContent) {
-			return (
-				<div className="h-40 flex items-center justify-center text-slate-500 gap-2">
-					<Sparkles className="animate-spin text-miku-teal" size={24} />
-					<span className="text-sm font-bold">Fetching content...</span>
-				</div>
-			);
-		}
-
-		if (fetchError) {
-			return (
-				<div className="h-40 flex flex-col items-center justify-center text-rose-400 gap-2 p-4 text-center">
-					<AlertCircle size={24} />
-					<span className="text-sm font-bold">Error loading content</span>
-					<span className="text-xs opacity-75">{fetchError}</span>
-					<button
-						type="button"
-						onClick={(e) => {
-							e.stopPropagation();
-							setContentState({ type: "unloaded" });
-							void fetchPageContent();
-						}}
-						className="mt-2 px-3 py-1 bg-rose-500/20 hover:bg-rose-500/30 rounded text-xs text-rose-300 transition-colors"
-					>
-						Retry
-					</button>
-				</div>
-			);
-		}
-
-		return (
-			<pre className="text-xs text-emerald-400 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-60">
-				<code>{sourceContent}</code>
-			</pre>
-		);
-	};
-
-	return (
-		<div className="cute-card p-4 group mb-4 mx-2">
-			<button
-				type="button"
-				className="flex items-start justify-between cursor-pointer w-full text-left bg-transparent border-none p-0"
-				onClick={() => setIsExpanded(!isExpanded)}
-				aria-expanded={isExpanded}
-			>
-				<h4 className="flex-1 min-w-0 pr-4 font-bold text-miku-text truncate group-hover:text-miku-pink transition-colors text-lg">
-					{page.title || page.url}
-				</h4>
-				<span className="p-2 rounded-full bg-miku-pink/10 text-miku-pink/50 group-hover:text-miku-pink transition-colors">
-					{isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-				</span>
-			</button>
-			<a
-				href={page.url}
-				target="_blank"
-				rel="noopener noreferrer"
-				className="text-xs text-miku-text/50 hover:text-miku-teal flex items-center gap-1 mt-1 truncate font-medium"
-			>
-				{page.url}
-				<ExternalLink className="w-3 h-3" />
-			</a>
-
-			{hasSummaryMetrics && !isExpanded && (
-				<div className="flex flex-wrap gap-2 mt-4">
-					{typeof details.wordCount === "number" && (
-						<span className="cute-badge">
-							<Music2 className="text-blue-400" size={10} />
-							{details.wordCount} words
-						</span>
-					)}
-					{typeof details.readingTime === "number" && (
-						<span className="cute-badge">
-							<Sparkles className="text-emerald-400" size={10} />
-							{details.readingTime} min
-						</span>
-					)}
-					{typeof details.language === "string" && (
-						<span className="cute-badge">
-							<Heart className="text-purple-400" size={10} fill="currentColor" />
-							{details.language}
-						</span>
-					)}
-				</div>
-			)}
-
-			{isExpanded && (
-				<div className="mt-4 pt-4 border-t-2 border-miku-pink/10 space-y-4 animate-pop">
-					{page.description && (
-						<p className="text-sm text-miku-text/70 italic bg-miku-teal/5 p-4 rounded-xl border border-miku-teal/10">
-							"{page.description}"
-						</p>
-					)}
-
-					<div className="flex gap-2">
-						<button
-							type="button"
-							onClick={(event) => {
-								void handleToggleSource(event);
-							}}
-							className="px-3 py-1.5 rounded-xl bg-miku-teal/10 text-miku-teal text-xs font-bold hover:bg-miku-teal/20 transition-colors flex items-center gap-1.5 border border-miku-teal/20"
-							disabled={isLoadingContent}
-						>
-							<Code className="w-3 h-3" />
-							{sourceButtonText}
-						</button>
-					</div>
-
-					{showSource && (
-						<div className="bg-slate-800 rounded-xl p-4 overflow-hidden relative">
-							<div className="flex items-center justify-between mb-2">
-								<span className="text-xs font-bold text-slate-400">HTML Source</span>
-								<span className="text-xs text-slate-500">
-									{contentState.type === "loaded" && contentState.content !== null
-										? `${contentState.content.length} chars`
-										: "0 chars"}
-								</span>
-							</div>
-
-							{renderSourceContent()}
-						</div>
-					)}
-				</div>
-			)}
-		</div>
-	);
-});
-
-interface CrawledPagesSectionProps {
+interface PagesProps {
+	results: CrawlResult[];
+	target: string;
+	finished: boolean;
+	logs: readonly ControllerLog[];
+	clearLogs: () => void;
 	crawlId: string;
 	crawledPages: CrawledPage[];
 	searchResults: SearchResult[];
 	searchQuery: string;
 	onSearchChange: (text: string) => void;
-	onClearSearch: () => void;
 	searchResultCount: number;
 	isSearching: boolean;
 	searchError: string | null;
-	pageLimit?: number;
 }
 
 export const CrawledPagesSection = memo(function CrawledPagesSection({
+	finished,
+	results,
+	target,
+	logs,
+	clearLogs,
 	crawlId,
 	crawledPages,
 	searchResults,
 	searchQuery,
 	onSearchChange,
-	onClearSearch,
 	searchResultCount,
 	isSearching,
 	searchError,
-	pageLimit,
-}: Readonly<CrawledPagesSectionProps>) {
-	const [localQuery, setLocalQuery] = useState(searchQuery);
-
-	useEffect(() => {
-		setLocalQuery(searchQuery);
-	}, [searchQuery]);
-
-	useEffect(() => {
-		const timer = setTimeout(() => {
-			if (localQuery !== searchQuery) {
-				onSearchChange(localQuery);
-			}
-		}, 200);
-		return () => clearTimeout(timer);
-	}, [localQuery, onSearchChange, searchQuery]);
-
-	const hasSearchQuery = searchQuery.trim().length > 0;
-	const displayedPages = useMemo<PageCardView[]>(
-		() => (hasSearchQuery ? searchResults.map(searchResultCard) : crawledPages),
-		[crawledPages, hasSearchQuery, searchResults],
+}: PagesProps) {
+	const [tab, setTab] = useState<Tab>("Explorer");
+	const origin = new URL(target).origin;
+	const byUrl = useMemo(
+		() => new Map(crawledPages.map((page) => [page.url, page])),
+		[crawledPages],
+	);
+	const outcomes = useMemo(() => new Map(results.map((result) => [result.url, result])), [results]);
+	const issues = useMemo(
+		() => results.filter((result) => result.outcome !== "success" || redirected(result)).reverse(),
+		[results],
 	);
 
-	const listContent = (() => {
-		if (isSearching && displayedPages.length === 0) {
-			return (
-				<div className="h-full flex items-center justify-center text-miku-text/40">
-					<Sparkles className="animate-spin text-miku-teal mr-2" size={20} />
-					<p className="font-bold">Searching stored page content...</p>
-				</div>
-			);
+	const inspector = useRef<HTMLElement>(null);
+	const library = useRef<HTMLElement>(null);
+	const [pinned, setPinned] = useState<string | null>(null);
+	const searching = tab === "Pages" && !!searchQuery.trim();
+	const pages = useMemo(() => {
+		if (!searching) return crawledPages;
+		const byId = new Map(crawledPages.map((page) => [page.id, page]));
+		return searchResults.map((result) => ({ ...byId.get(result.id), ...searchResultCard(result) }));
+	}, [searching, searchResults, crawledPages]);
+	// A ranked search window can lose a match as new pages arrive. A pin belongs to the crawl.
+	const following = pinned === null && !searching;
+	const selected = pinned
+		? (byUrl.get(pinned) ?? pages.find((page) => page.url === pinned))
+		: pages[0];
+	const current = selected
+		? outcomes.get(selected.url)
+		: pinned
+			? outcomes.get(pinned)
+			: following
+				? results.at(-1)
+				: undefined;
+	function toggleFollow() {
+		if (following) {
+			setPinned(selected?.url ?? current?.url ?? null);
+			return;
 		}
-
-		if (searchError) {
-			return (
-				<div className="h-full flex flex-col items-center justify-center text-rose-400 gap-2 p-4 text-center">
-					<AlertCircle size={24} />
-					<p className="font-bold">Stored-page search failed</p>
-					<p className="text-xs opacity-75">{searchError}</p>
-				</div>
-			);
+		setPinned(null);
+		if (searching) onSearchChange("");
+	}
+	const select = (url: string) => {
+		setPinned(url);
+		if (searchQuery && !pages.some((page) => page.url === url && searching)) onSearchChange("");
+		if (matchMedia("(max-width: 800px)").matches) {
+			inspector.current?.focus();
+			inspector.current?.scrollIntoView({ block: "start" });
 		}
-
-		if (!hasSearchQuery && crawledPages.length === 0) {
-			return (
-				<div className="h-full flex flex-col items-center justify-center text-miku-text/40">
-					<Music2 className="text-miku-pink/45 mb-3" size={34} />
-					<p className="font-semibold text-base">No pages crawled yet...</p>
-					<p className="text-xs mt-1 font-medium flex items-center gap-1">
-						Start the Miku Beam to begin!{" "}
-						<Heart className="text-miku-pink" size={12} fill="currentColor" />
-					</p>
+	};
+	const emptyDetail =
+		!selected && finished
+			? (logs.find((log) => log.level === "error")?.message ??
+				"This crawl ended without saving a page.")
+			: "Stored pages will appear here.";
+	return (
+		<>
+			<section ref={library} className="panel library" aria-label="Crawl explorer">
+				<div className="panel-title monitor-tabs">
+					{tabs.map(([name, icon]) => (
+						<button
+							type="button"
+							key={name}
+							className="tab"
+							aria-pressed={tab === name}
+							onClick={() => setTab(name)}
+						>
+							<Sticker name={icon} size={21} />
+							{name}{" "}
+							{name === "Pages" && <b>{searching ? searchResultCount : crawledPages.length}</b>}
+							{name === "Issues" && issues.length > 0 && (
+								<b className="issue-count">{issues.length}</b>
+							)}
+						</button>
+					))}
 				</div>
-			);
-		}
-
-		if (displayedPages.length > 0) {
-			const showFooter = !hasSearchQuery && !!(pageLimit && crawledPages.length >= pageLimit);
-			return (
-				<div className="h-full flex flex-col">
-					{hasSearchQuery && (
-						<p className="px-2 pb-2 text-xs font-bold text-miku-text/40">
-							Showing {displayedPages.length} of {searchResultCount} stored-page match
-							{searchResultCount === 1 ? "" : "es"}
-						</p>
-					)}
-					<div className="flex-1 min-h-0 overflow-y-auto">
-						{displayedPages.map((page) => (
-							<CrawledPageCard key={page.id} crawlId={crawlId} page={page} />
-						))}
-						{showFooter && (
-							<div className="text-center text-xs font-bold text-miku-text/30 py-4 uppercase tracking-widest flex items-center justify-center gap-2">
-								<Music2 className="text-miku-teal/50" size={10} />
-								Showing latest {pageLimit} pages
-								<Music2 className="text-miku-pink/50" size={10} />
+				{tab === "Explorer" ? (
+					<DiscoveryMap
+						results={results}
+						pages={byUrl}
+						target={target}
+						selected={current?.url ?? selected?.url}
+						finished={finished}
+						onSelect={select}
+					/>
+				) : tab === "Issues" ? (
+					<div className="page-list issue-list">
+						{issues.length === 0 && (
+							<div className="result-empty">
+								<Sticker name="robot" size={54} />
+								<p>No failures, skips or redirects recorded.</p>
 							</div>
 						)}
+						{issues.map((issue) => (
+							<button
+								key={issue.url}
+								type="button"
+								onClick={() => select(issue.url)}
+								aria-pressed={current?.url === issue.url}
+							>
+								<b>
+									<em data-outcome={issue.outcome}>
+										{issueLabel(issue)} {issue.statusCode}
+									</em>
+									{shortUrl(issue.url, origin)}
+								</b>
+								<span>{issue.reason ?? issue.redirectUrl ?? issue.url}</span>
+							</button>
+						))}
 					</div>
-				</div>
-			);
-		}
-
-		return (
-			<div className="text-center py-12 text-miku-text/40">
-				<p className="font-medium">No stored pages match this search</p>
-			</div>
-		);
-	})();
-
-	return (
-		<div className="space-y-3 h-full flex flex-col">
-			<div className="bg-white/60 rounded-xl p-1.5 flex items-center gap-2 border border-miku-accent/15 shrink-0">
-				<div className="p-1.5 text-miku-accent/50">
-					<Filter className="w-4 h-4" />
-				</div>
-				<input
-					type="text"
-					aria-label="Search stored page content"
-					value={localQuery}
-					onChange={(event) => setLocalQuery(event.target.value)}
-					maxLength={MAX_SEARCH_QUERY_LENGTH}
-					placeholder="Search stored page content..."
-					className="flex-1 bg-transparent border-none text-miku-text placeholder-miku-text/30 font-medium"
-				/>
-				{localQuery && (
+				) : tab === "Activity" ? (
+					<LogsSection logs={logs} clearLogs={clearLogs} />
+				) : (
+					<>
+						<div className="search-field">
+							<Sticker name="search" size={20} />
+							<input
+								aria-label="Search stored page content"
+								placeholder="Search stored pages"
+								maxLength={MAX_SEARCH_QUERY_LENGTH}
+								value={searchQuery}
+								onChange={(event) => {
+									setPinned(null);
+									onSearchChange(event.target.value);
+								}}
+							/>
+							{searchQuery && (
+								<button
+									type="button"
+									aria-label="Clear page search"
+									onClick={() => {
+										setPinned(null);
+										onSearchChange("");
+									}}
+								>
+									<X size={15} />
+								</button>
+							)}
+						</div>
+						{searching && (
+							<p role="status">
+								{isSearching
+									? "Searching…"
+									: (searchError ?? `Showing ${pages.length} of ${searchResultCount} matches`)}
+							</p>
+						)}
+						<div className="page-list">
+							{pages.map((page) => (
+								<button
+									type="button"
+									key={page.id}
+									data-page-id={page.id}
+									aria-pressed={selected?.id === page.id}
+									onClick={() => select(page.url)}
+								>
+									<Sticker name="pages" size={22} />
+									<b>{page.title || page.url}</b>
+									<span>{page.url}</span>
+									{searching && <small>{page.description}</small>}
+								</button>
+							))}
+							{pages.length === 0 && !isSearching && !searchError && (
+								<div className="result-empty">
+									<Sticker name={searching ? "search" : "pages"} size={48} />
+									<p>
+										{searching
+											? "No matches"
+											: finished
+												? "No stored pages"
+												: "No pages stored yet"}
+									</p>
+								</div>
+							)}
+							{!searching && pages.length >= UI_LIMITS.MAX_PAGE_BUFFER && (
+								<p>Showing latest {UI_LIMITS.MAX_PAGE_BUFFER} pages</p>
+							)}
+						</div>
+					</>
+				)}
+			</section>
+			<section
+				ref={inspector}
+				tabIndex={-1}
+				className="panel inspector-panel"
+				aria-label="Page inspector"
+			>
+				<div className="panel-title">
+					<h2>
+						<button
+							type="button"
+							className="back-to-map"
+							aria-label="Back to selected tab"
+							onClick={() => {
+								const section = library.current;
+								section
+									?.querySelector<HTMLButtonElement>('.tab[aria-pressed="true"]')
+									?.focus({ preventScroll: true });
+								section?.scrollIntoView({ block: "start" });
+							}}
+						>
+							<ArrowUp size={19} />
+						</button>
+						<Sticker name="inspect" size={25} />
+						Page inspector
+					</h2>
 					<button
 						type="button"
-						onClick={() => {
-							setLocalQuery("");
-							onClearSearch();
-						}}
-						aria-label="Clear page search"
-						title="Clear search"
-						className="p-2 rounded-full hover:bg-rose-50 text-miku-text/30 hover:text-rose-400 transition-colors"
+						className="follow"
+						aria-pressed={following}
+						onClick={toggleFollow}
+						disabled={following && !selected && !current}
 					>
-						<X className="w-4 h-4" />
+						<Sticker name="follow" size={19} />
+						{following ? "Following" : "Follow latest"}
 					</button>
-				)}
-			</div>
-
-			<div className="flex-1 overflow-hidden">{listContent}</div>
-		</div>
+				</div>
+				<PageInspector
+					page={selected}
+					result={current}
+					crawlId={crawlId}
+					onSelect={select}
+					captured={byUrl}
+					empty={searching ? "Select a search result to inspect it." : emptyDetail}
+				/>
+			</section>
+		</>
 	);
 });

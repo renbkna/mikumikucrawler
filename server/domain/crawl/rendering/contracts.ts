@@ -3,74 +3,55 @@ export interface InitializeResult {
 	fallbackLog?: string;
 }
 
-interface DynamicRenderResult {
+export interface RenderedSnapshot {
 	content: string;
+	analysisHtml?: string;
 	effectiveUrl: string;
-	statusCode: number;
-	contentType: string;
 	title: string;
 	description: string;
+}
+
+interface DynamicRenderResult extends RenderedSnapshot {
+	statusCode: number;
+	contentType: string;
 	xRobotsTag?: string | null;
 	retryAfter?: string | null;
 }
 
-interface DynamicRenderConsentBlocked {
-	type: "consentBlocked";
-	message: string;
-	statusCode: number;
-}
-
-interface DynamicRenderSuccess {
-	type: "success";
-	result: DynamicRenderResult;
-}
-
-interface DynamicStaticFallback {
-	type: "staticFallback";
-	reason: "non-html" | "renderer-unavailable" | "content-unavailable";
-	targetUrl?: string;
-}
-
-interface DynamicTransportFailure {
-	type: "transportFailure";
-	message: string;
-}
-
-interface DynamicPolicyBlocked {
-	type: "policyBlocked";
-	message: string;
-}
-
-interface DynamicTooLarge {
-	type: "tooLarge";
-}
-
-interface DynamicUnsupported {
-	type: "unsupported";
-	contentType: string;
-	statusCode: number;
-}
-
 /** Every render outcome that settles the document, as opposed to falling back to a static fetch. */
 export type DynamicDocumentAttempt =
-	| DynamicRenderSuccess
-	| DynamicRenderConsentBlocked
-	| DynamicTransportFailure
-	| DynamicPolicyBlocked
-	| DynamicTooLarge
-	| DynamicUnsupported;
+	| { type: "success"; result: DynamicRenderResult }
+	| { type: "consentBlocked"; message: string; statusCode: number }
+	| { type: "policyBlocked"; message: string }
+	| { type: "transportFailure"; message: string }
+	| { type: "tooLarge"; statusCode: number }
+	| { type: "unsupported"; contentType: string; statusCode: number };
 
-export type DynamicRenderAttempt = DynamicDocumentAttempt | DynamicStaticFallback;
+export type RawDocument = { type: "raw"; response: Response; url: string };
+export type DynamicRenderAttempt =
+	| RawDocument
+	| DynamicDocumentAttempt
+	| {
+			type: "staticFallback";
+			reason: "renderer-unavailable" | "content-unavailable";
+			targetUrl?: string;
+	  };
 
 // The pipeline authorizes crawl destinations; transports invoke this capability.
 export type DestinationAuthorizer = (url: string, signal?: AbortSignal) => Promise<void> | void;
+
+export interface DocumentNavigation {
+	authorize: DestinationAuthorizer;
+	onRedirect(url: string): void;
+}
 
 export interface DocumentRenderer {
 	isEnabled(): boolean;
 	render(
 		url: string,
 		signal?: AbortSignal,
-		authorizeDestination?: DestinationAuthorizer,
+		navigation?: DocumentNavigation,
+		onDocumentStatus?: (statusCode: number) => void,
 	): Promise<DynamicRenderAttempt>;
 }
 

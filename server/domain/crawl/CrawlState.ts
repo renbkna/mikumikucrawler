@@ -11,6 +11,7 @@ import {
 	type CommittedTerminal,
 	deriveTerminalCounters,
 	type TerminalOutcome,
+	type TerminalRecord,
 } from "./completion.js";
 import { shouldAdaptDomainDelay } from "./httpStatusPolicy.js";
 import { getCrawlUrlIdentity, isCanonicalDomainBudgetKey } from "./UrlPolicy.js";
@@ -23,13 +24,6 @@ interface CrawlStateRestore {
 	initialDomainStates?: DomainStateRecord[];
 	startedAtMs?: number;
 	onDomainStateChanged?: (record: DomainStateRecord) => void;
-}
-
-interface RestoredTerminalRecord {
-	url: string;
-	outcome: TerminalOutcome;
-	domainBudgetCharged?: boolean;
-	chargedDomain?: string | null;
 }
 
 interface QueueSnapshot {
@@ -45,16 +39,13 @@ export interface DomainStateRecord {
 
 export class CrawlState {
 	private readonly terminalUrls = new Set<string>();
-	private readonly admittedDomains = new Map<string, string | undefined>();
-	private readonly domainDelays = new Map<string, number>();
-	private readonly domainNextAllowedAt = new Map<string, number>();
+	private readonly pendingDomains = new Map<string, string>();
+	private readonly domains = new Map<string, DomainStateRecord>();
 	private readonly domainPageCounts = new CountMap<string>();
 	private readonly domainAdmissionCounts = new CountMap<string>();
 	private readonly redirectReservations = new Map<string, string>();
 	private readonly redirectReservationCounts = new CountMap<string>();
 	private consecutiveFailures = 0;
-	private stopRequested = false;
-	private admissionCount: number;
 
 	private readonly counters: CrawlCounters;
 	private requestedStopReason: string | null = null;
@@ -81,14 +72,20 @@ export class CrawlState {
 			throw new Error("Cannot restore crawl state from invalid counters");
 		}
 		this.counters = initialCounters ? { ...initialCounters } : createEmptyCrawlCounters();
-		this.admissionCount = this.counters.pagesScanned;
+		if (this.counters.pagesScanned > options.maxPages)
+			throw new Error("Persisted counters exceed the crawl page budget");
 		for (const record of initialDomainStates) {
 			const delayMs = this.requireDomainDelay(record.delayMs);
 			if (!Number.isSafeInteger(record.nextAllowedAt) || record.nextAllowedAt < 0) {
 				throw new Error(`Invalid persisted next-allowed timestamp for ${record.delayKey}`);
 			}
-			this.domainDelays.set(record.delayKey, Math.max(delayMs, this.options.crawlDelay));
-			this.domainNextAllowedAt.set(record.delayKey, record.nextAllowedAt);
+			if (this.domains.has(record.delayKey) || !isCanonicalDomainBudgetKey(record.delayKey)) {
+				throw new Error(`Invalid or duplicate persisted hostname: ${record.delayKey}`);
+			}
+			this.domains.set(record.delayKey, {
+				...record,
+				delayMs: Math.max(delayMs, this.options.crawlDelay),
+			});
 		}
 	}
 
@@ -98,11 +95,11 @@ export class CrawlState {
 				`Domain delay must be finite and between 0 and ${DOMAIN_DELAY_CONSTANTS.MAX_MS}ms`,
 			);
 		}
-		return Math.floor(delayMs);
+		return Math.ceil(delayMs);
 	}
 
 	get isStopRequested(): boolean {
-		return this.stopRequested;
+		return this.requestedStopReason !== null;
 	}
 
 	hasPageCapacity(): boolean {
@@ -110,98 +107,83 @@ export class CrawlState {
 	}
 
 	remainingAdmissionCapacity(): number {
-		return Math.max(0, this.options.maxPages - this.admissionCount);
+		return this.options.maxPages - this.counters.pagesScanned - this.pendingDomains.size;
 	}
 
 	hasVisited(url: string): boolean {
 		return this.terminalUrls.has(url);
 	}
 
-	restoreTerminals(records: RestoredTerminalRecord[]): void {
-		const restoredUrls = new Set<string>();
-		const restoredDomains = new Map<string, string>();
-		for (const record of records) {
-			if (this.terminalUrls.has(record.url) || restoredUrls.has(record.url)) {
-				throw new Error(`Cannot restore duplicate terminal URL: ${record.url}`);
+	restoreTerminals(records: readonly TerminalRecord[]): void {
+		const outcomes = { success: 0, failure: 0, skip: 0 };
+		const terminals = new Map<string, { outcome: TerminalOutcome; domain: string | null }>();
+		for (const { url, outcome, chargedDomain } of records) {
+			if (this.hasVisited(url) || this.pendingDomains.has(url) || terminals.has(url)) {
+				throw new Error(`Cannot restore duplicate terminal URL: ${url}`);
 			}
-			const identity = getCrawlUrlIdentity(record.url);
-			if ("error" in identity || identity.canonicalUrl !== record.url) {
-				throw new Error(`Cannot restore invalid terminal URL: ${record.url}`);
+			const identity = getCrawlUrlIdentity(url);
+			if ("error" in identity || identity.canonicalUrl !== url) {
+				throw new Error(`Cannot restore invalid terminal URL: ${url}`);
 			}
-			const chargedDomain = record.chargedDomain ?? identity.domainBudgetKey;
-			if (!isCanonicalDomainBudgetKey(chargedDomain)) {
+			if (chargedDomain !== null && !isCanonicalDomainBudgetKey(chargedDomain)) {
 				throw new Error(`Cannot restore invalid charged domain: ${chargedDomain}`);
 			}
-			restoredUrls.add(record.url);
-			restoredDomains.set(record.url, chargedDomain);
+			terminals.set(url, {
+				outcome,
+				domain: chargedDomain,
+			});
+			outcomes[outcome]++;
 		}
 		if (records.length !== this.counters.pagesScanned) {
 			throw new Error("Persisted terminal rows must match the durable terminal counter");
 		}
-		this.restoreAdmissions(
-			records.map((record) => ({
-				url: record.url,
-				...(record.domainBudgetCharged
-					? { domain: restoredDomains.get(record.url) as string }
-					: {}),
-			})),
-			false,
-		);
-
-		for (const record of records) {
-			this.terminalUrls.add(record.url);
-			this.observeOutcome(record.outcome);
-
-			if (!record.domainBudgetCharged) {
-				continue;
-			}
-
-			const domain = restoredDomains.get(record.url) as string;
-			this.domainPageCounts.increment(domain);
+		if (
+			outcomes.success !== this.counters.successCount ||
+			outcomes.failure !== this.counters.failureCount ||
+			outcomes.skip !== this.counters.skippedCount
+		) {
+			throw new Error("Persisted terminal outcomes must match the durable counters");
+		}
+		this.restoreDomainCounts(terminals.values());
+		for (const [url, { outcome, domain }] of terminals) {
+			this.terminalUrls.add(url);
+			this.observeOutcome(outcome);
+			if (domain !== null) this.domainPageCounts.increment(domain);
 		}
 	}
 
 	restoreQueueAdmissions(records: ReadonlyArray<{ url: string; domain: string }>): void {
-		this.restoreAdmissions(records, true);
+		if (records.length > this.remainingAdmissionCapacity()) {
+			throw new Error("Restored queue exceeds the crawl page budget");
+		}
+		const urls = new Set<string>();
+		for (const { url } of records) {
+			if (this.hasVisited(url) || this.pendingDomains.has(url) || urls.has(url)) {
+				throw new Error(`Cannot restore duplicate admitted URL: ${url}`);
+			}
+			urls.add(url);
+		}
+		this.restoreDomainCounts(records);
+		for (const { url, domain } of records) this.pendingDomains.set(url, domain);
 	}
 
-	private restoreAdmissions(
-		records: ReadonlyArray<{ url: string; domain?: string }>,
-		consumeGlobalBudget: boolean,
-	): void {
-		const restoredUrls = new Set<string>();
-		const restoredDomainCounts = new Map<string, number>();
-		for (const record of records) {
-			if (this.admittedDomains.has(record.url) || restoredUrls.has(record.url)) {
-				throw new Error(`Cannot restore duplicate admitted URL: ${record.url}`);
+	private restoreDomainCounts(records: Iterable<{ domain: string | null }>): void {
+		if (!this.hasDomainBudget) return;
+		const counts = new Map<string, number>();
+		for (const { domain } of records) {
+			if (domain === null) continue;
+			const count = (counts.get(domain) ?? 0) + 1;
+			if (this.domainOccupancy(domain) + count > this.options.maxPagesPerDomain) {
+				throw new Error(`Restored queue exceeds the domain page budget for ${domain}`);
 			}
-			if (consumeGlobalBudget && this.admissionCount + restoredUrls.size >= this.options.maxPages) {
-				throw new Error(`Restored queue exceeds the crawl page budget at ${record.url}`);
-			}
-			restoredUrls.add(record.url);
-
-			if (record.domain === undefined || !this.hasDomainBudget) continue;
-			const restoredCount = (restoredDomainCounts.get(record.domain) ?? 0) + 1;
-			if (
-				this.domainAdmissionCounts.get(record.domain) + restoredCount >
-				this.options.maxPagesPerDomain
-			) {
-				throw new Error(`Restored queue exceeds the domain page budget for ${record.domain}`);
-			}
-			restoredDomainCounts.set(record.domain, restoredCount);
+			counts.set(domain, count);
 		}
-
-		for (const record of records) this.admittedDomains.set(record.url, record.domain);
-		if (consumeGlobalBudget) this.admissionCount += restoredUrls.size;
-		for (const [domain, count] of restoredDomainCounts) {
-			this.domainAdmissionCounts.increment(domain, count);
-		}
+		for (const [domain, count] of counts) this.domainAdmissionCounts.increment(domain, count);
 	}
 
 	canAdmit(url: string, domain: string): boolean {
-		if (this.admittedDomains.has(url) || this.admissionCount >= this.options.maxPages) {
+		if (this.hasVisited(url) || this.pendingDomains.has(url) || !this.remainingAdmissionCapacity())
 			return false;
-		}
 		return !this.hasDomainBudget || this.domainOccupancy(domain) < this.options.maxPagesPerDomain;
 	}
 
@@ -209,26 +191,36 @@ export class CrawlState {
 		if (!this.canAdmit(url, domain)) {
 			throw new Error(`Cannot record unavailable crawl admission: ${url}`);
 		}
-		this.admittedDomains.set(url, domain);
-		this.admissionCount += 1;
+		this.pendingDomains.set(url, domain);
 		this.restoreDomainAdmission(domain);
 	}
 
-	tryReserveRedirectDomain(url: string, domain: string): boolean {
-		const sourceDomain = this.requirePendingAdmission(url);
-		if (domain === sourceDomain) {
-			this.releaseRedirectReservation(url);
-			return true;
-		}
+	// Until dispatch, a timeout charges the last host contacted. Keep its slot reserved.
+	tryDispatchRedirect(
+		url: string,
+		domain: string,
+		now = Date.now(),
+	): { type: "ready" } | { type: "full" } | { type: "wait"; waitMs: number } {
+		const source = this.requirePendingAdmission(url);
 		const current = this.redirectReservations.get(url);
-		if (current === domain) return true;
-		if (this.hasDomainBudget && this.domainOccupancy(domain) >= this.options.maxPagesPerDomain) {
-			return false;
+		const needsSlot = domain !== source && domain !== current;
+		if (
+			needsSlot &&
+			this.hasDomainBudget &&
+			this.domainOccupancy(domain) >= this.options.maxPagesPerDomain
+		)
+			return { type: "full" };
+		const waitMs = this.timeUntilDomainReady(domain, now);
+		if (waitMs > 0) return { type: "wait", waitMs };
+		this.reserveDomain(domain, now);
+		if (current !== domain) {
+			this.releaseRedirectReservation(url);
+			if (domain !== source) {
+				this.redirectReservations.set(url, domain);
+				this.redirectReservationCounts.increment(domain);
+			}
 		}
-		if (current) this.redirectReservationCounts.decrement(current);
-		this.redirectReservations.set(url, domain);
-		this.redirectReservationCounts.increment(domain);
-		return true;
+		return { type: "ready" };
 	}
 
 	/** Release attempt-scoped reservations while retaining the queued admission for retry/resume. */
@@ -251,34 +243,38 @@ export class CrawlState {
 	}
 
 	requestStop(reason: string, options: { overrideReason?: boolean } = {}): void {
-		this.stopRequested = true;
 		this.requestedStopReason =
 			options.overrideReason || this.stopReason === null ? reason : this.stopReason;
 	}
 
+	/** Re-reading cached robots rules must neither restart a wait nor undo backoff. */
 	setDomainDelay(domain: string, delayMs: number, now = Date.now()): void {
-		const effectiveDelay = Math.max(this.requireDomainDelay(delayMs), this.options.crawlDelay);
-		this.domainDelays.set(domain, effectiveDelay);
-		const nextAllowedAt = Math.max(this.nextAllowedAtForDomain(domain), now + effectiveDelay);
-		this.domainNextAllowedAt.set(domain, nextAllowedAt);
-		this.emitDomainState(domain);
+		const delay = this.requireDomainDelay(delayMs);
+		const current = this.domains.get(domain);
+		if (current && delay <= current.delayMs) return;
+		this.updateDomain(domain, Math.max(delay, this.options.crawlDelay), now);
 	}
 
 	getDomainDelay(domain: string): number {
-		return Math.max(this.domainDelays.get(domain) ?? 0, this.options.crawlDelay);
+		return this.domains.get(domain)?.delayMs ?? this.options.crawlDelay;
 	}
 
 	timeUntilDomainReady(domain: string, now = Date.now()): number {
-		return Math.max(this.nextAllowedAtForDomain(domain) - now, 0);
-	}
-
-	nextAllowedAtForDomain(domain: string): number {
-		return this.domainNextAllowedAt.get(domain) ?? 0;
+		return Math.max((this.domains.get(domain)?.nextAllowedAt ?? 0) - now, 0);
 	}
 
 	reserveDomain(domain: string, now = Date.now()): void {
-		this.domainNextAllowedAt.set(domain, now + this.getDomainDelay(domain));
-		this.emitDomainState(domain);
+		this.updateDomain(domain, this.getDomainDelay(domain), now);
+	}
+
+	private updateDomain(delayKey: string, delayMs: number, now: number, minimumWaitMs = 0): void {
+		const nextAllowedAt = Math.max(
+			this.domains.get(delayKey)?.nextAllowedAt ?? 0,
+			now + Math.max(delayMs, minimumWaitMs),
+		);
+		const record = Object.freeze({ delayKey, delayMs, nextAllowedAt });
+		this.onDomainStateChanged?.(record);
+		this.domains.set(delayKey, record);
 	}
 
 	adaptDomainDelay(domain: string, statusCode: number, retryAfterMs?: number): void {
@@ -294,7 +290,13 @@ export class CrawlState {
 		const nextDelay = Number.isFinite(proposedDelay)
 			? Math.min(proposedDelay, DOMAIN_DELAY_CONSTANTS.MAX_MS)
 			: DOMAIN_DELAY_CONSTANTS.MAX_MS;
-		this.setDomainDelay(domain, nextDelay);
+		// The recurring delay is bounded. A one-off server deadline can be later.
+		this.updateDomain(
+			domain,
+			this.requireDomainDelay(nextDelay),
+			Date.now(),
+			Number.isSafeInteger(retryAfterMs) ? retryAfterMs : undefined,
+		);
 	}
 
 	/** A zero per-domain limit means domains are unbudgeted. */
@@ -328,30 +330,22 @@ export class CrawlState {
 		);
 	}
 
-	private emitDomainState(delayKey: string): void {
-		this.onDomainStateChanged?.({
-			delayKey,
-			delayMs: this.getDomainDelay(delayKey),
-			nextAllowedAt: this.nextAllowedAtForDomain(delayKey),
-		});
-	}
-
 	private requirePendingAdmission(url: string): string {
 		if (this.terminalUrls.has(url)) {
 			throw new Error(`Cannot complete already-terminal URL: ${url}`);
 		}
-		const domain = this.admittedDomains.get(url);
+		const domain = this.pendingDomains.get(url);
 		if (domain === undefined) throw new Error(`Missing crawl admission: ${url}`);
 		return domain;
 	}
 
-	applyCommittedTerminal(url: string, outcome: TerminalOutcome, commit: CommittedTerminal): void {
+	applyCommittedTerminal(commit: CommittedTerminal): void {
+		const { url, outcome, chargedDomain } = commit;
 		const sourceDomain = this.requirePendingAdmission(url);
 		const nextCounters = deriveTerminalCounters(this.counters, outcome, commit.effects);
 		if (!Bun.deepEquals(nextCounters, commit.counters, true)) {
 			throw new Error("Runtime counters diverged from the committed crawl aggregate");
 		}
-		const { chargedDomain } = commit;
 		if (chargedDomain !== null) {
 			if (!isCanonicalDomainBudgetKey(chargedDomain)) {
 				throw new Error(`Invalid committed domain: ${chargedDomain}`);
@@ -373,6 +367,7 @@ export class CrawlState {
 			this.settleDomainAdmission(url, sourceDomain, chargedDomain);
 			this.domainPageCounts.increment(chargedDomain);
 		}
+		this.pendingDomains.delete(url);
 		this.terminalUrls.add(url);
 		Object.assign(this.counters, nextCounters);
 		this.observeOutcome(outcome);

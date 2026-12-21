@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { API_PATHS } from "../../../shared/contracts/index.js";
 import { backendUrl } from "../client";
-import { DURABLE_SEARCH_RESULT_LIMIT, searchStoredPages } from "../search";
+import { searchStoredPages } from "../search";
 
 const originalFetch = globalThis.fetch;
 
@@ -55,7 +55,7 @@ describe("durable page search client", () => {
 		expect(`${url.origin}${url.pathname}`).toBe(`${backendUrl}${API_PATHS.search}`);
 		expect(url.searchParams.get("q")).toBe("body needle");
 		expect(url.searchParams.get("crawlId")).toBe("crawl-older-than-live-buffer");
-		expect(url.searchParams.get("limit")).toBe(String(DURABLE_SEARCH_RESULT_LIMIT));
+		expect(url.searchParams.get("limit")).toBe("100");
 	});
 
 	test("rejects malformed successful search payloads before mapping", async () => {
@@ -74,11 +74,25 @@ describe("durable page search client", () => {
 		});
 	});
 
-	test("rejects search results outside the requested query identity", async () => {
+	test("preserves the status on a bodyless search failure", async () => {
+		globalThis.fetch = mock(
+			async () => new Response(null, { status: 503 }),
+		) as unknown as typeof fetch;
+		await expect(searchStoredPages("crawl-1", "needle")).resolves.toEqual({
+			ok: false,
+			status: 503,
+			error: "Search failed",
+		});
+	});
+
+	test.each([
+		["crawl-2", "needle"],
+		["crawl-1", "other"],
+	])("rejects results for the wrong crawl or query (%s, %s)", async (crawlId, query) => {
 		globalThis.fetch = mock(async () =>
 			Response.json({
-				crawlId: "crawl-2",
-				query: "needle",
+				crawlId,
+				query,
 				count: 1,
 				results: [
 					{

@@ -1,16 +1,22 @@
-import { describe, expect, mock, spyOn, test } from "bun:test";
+import { describe, expect, mock, spyOn, test, vi } from "bun:test";
 import { runInNewContext } from "node:vm";
 import type { Browser, BrowserContext, Frame, Page, Route, WebSocketRoute } from "playwright";
-import type { CrawlOptions } from "../../../../shared/contracts/index.js";
 import { silentLogger } from "../../../__tests__/runtimeFixture.js";
-import { DYNAMIC_RENDERER_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
+import { config } from "../../../config/env.js";
+import {
+	DYNAMIC_RENDERER_CONSTANTS,
+	FETCH_HEADERS,
+	REQUEST_CONSTANTS,
+} from "../../../constants.js";
 import { type HttpClient, OutboundPolicyError } from "../../../outbound/HttpClient.js";
 import { OperationTimeoutError } from "../../../utils/timeout.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
+import { BrowserHost } from "../rendering/BrowserHost.js";
 import {
 	extractRenderedSnapshot,
 	openBrowserPageWithRetry,
 	readBoundedDocumentText,
+	waitForReadableBody,
 } from "../rendering/browserPage.js";
 import { handleConsentModals } from "../rendering/consentInteraction.js";
 import {
@@ -20,23 +26,21 @@ import {
 	createDynamicRouteBudget,
 	createDynamicSubrequestAdmission,
 	fulfillRouteWithPinnedHttpClient,
-	requiresStaticRepresentationFetch,
 } from "../rendering/pinnedBrowserNetwork.js";
 
-const dynamicOptions: CrawlOptions = {
-	target: "https://www.youtube.com/watch?v=test",
-	crawlMethod: "full",
-	crawlDepth: 1,
-	crawlDelay: 200,
-	maxPages: 1,
-	maxPagesPerDomain: 0,
-	maxConcurrentRequests: 1,
-	retryLimit: 0,
-	dynamic: true,
-	respectRobots: false,
-	contentOnly: false,
-	saveMedia: false,
-};
+async function captureRouteHandler(options: Parameters<typeof configurePinnedBrowserContext>[1]) {
+	let handler: ((route: Route) => Promise<void>) | undefined;
+	const context = {
+		addInitScript: mock(async () => undefined),
+		route: mock(async (_pattern: string, next: (route: Route) => Promise<void>) => {
+			handler = next;
+		}),
+		routeWebSocket: mock(async () => undefined),
+	} as unknown as BrowserContext;
+	await configurePinnedBrowserContext(context, options);
+	if (!handler) throw new Error("Expected browser route handler");
+	return handler;
+}
 
 type RouteFulfillOptions = Parameters<Route["fulfill"]>[0];
 
@@ -102,6 +106,34 @@ describe("dynamic renderer network contract", () => {
 			maxBytes: REQUEST_CONSTANTS.MAX_TEXT_DOCUMENT_BYTES,
 			maxNodes: 50_000,
 		});
+	});
+
+	test("checks serialized UTF-8 bytes at the exact limit, without charging escaped markup twice", async () => {
+		const outerHTML = "<html>界😀&amp;&quot;é</html>";
+		const bytes = Buffer.byteLength(outerHTML);
+		for (const maxBytes of [bytes - 1, bytes]) {
+			const page = {
+				evaluate: async (callback: (arg: unknown) => unknown) =>
+					runInNewContext(`(${callback.toString()})({maxBytes:${maxBytes},maxNodes:1})`, {
+						document: {
+							documentElement: {
+								nodeType: 1,
+								tagName: "HTML",
+								attributes: [],
+								childNodes: [],
+								outerHTML,
+							},
+							title: "",
+							querySelector: () => null,
+						},
+						window: { location: { href: "https://example.com/" } },
+						Node: { ELEMENT_NODE: 1, COMMENT_NODE: 8 },
+					}),
+			} as unknown as Page;
+			const result = await extractRenderedSnapshot(page);
+			if (maxBytes < bytes) expect(result).toBe("tooLarge");
+			else expect(result).toMatchObject({ content: outerHTML });
+		}
 	});
 
 	test("rejects oversized UTF-8 markup before materializing outerHTML", async () => {
@@ -184,31 +216,36 @@ describe("dynamic renderer network contract", () => {
 		expect(page.close).toHaveBeenCalledTimes(1);
 	});
 
-	test("an aborted page operation ends once its page is closed, even if Playwright never settles it", async () => {
-		const evaluationStarted = Promise.withResolvers<void>();
-		const page = {
-			// A frame that never received a document: Playwright leaves this call pending forever.
-			evaluate: mock(() => {
-				evaluationStarted.resolve();
-				return new Promise<never>(() => {});
-			}),
-			close: mock(async () => undefined),
-		} as unknown as Page;
-		const controller = new AbortController();
-		const snapshot = extractRenderedSnapshot(page, controller.signal);
-
-		await evaluationStarted.promise;
-		controller.abort(new Error("item deadline"));
-
-		await expect(snapshot).rejects.toThrow("item deadline");
-		expect(page.close).toHaveBeenCalledTimes(1);
+	test("a readable initial document needs only one readiness sample", async () => {
+		const evaluate = mock(async () => "Already rendered");
+		await waitForReadableBody({ evaluate } as unknown as Page, "navigation");
+		expect(evaluate).toHaveBeenCalledTimes(1);
 	});
 
-	test("routes supported non-HTML documents back to static representation acquisition", () => {
-		expect(requiresStaticRepresentationFetch("application/pdf; charset=binary")).toBe(true);
-		expect(requiresStaticRepresentationFetch("application/problem+json")).toBe(true);
-		expect(requiresStaticRepresentationFetch("text/html")).toBe(false);
-	});
+	test.each(["snapshot", "readiness"] as const)(
+		"an aborted %s ends once its page is closed, even if Playwright never settles it",
+		async (step) => {
+			const evaluationStarted = Promise.withResolvers<void>();
+			const page = {
+				// A frame that never received a document: Playwright leaves this call pending forever.
+				evaluate: mock(() => {
+					evaluationStarted.resolve();
+					return new Promise<never>(() => {});
+				}),
+				close: mock(async () => undefined),
+			} as unknown as Page;
+			const controller = new AbortController();
+			const operation =
+				step === "snapshot"
+					? extractRenderedSnapshot(page, controller.signal)
+					: waitForReadableBody(page, "navigation", controller.signal);
+			await evaluationStarted.promise;
+			controller.abort(new Error("item deadline"));
+
+			await expect(operation).rejects.toThrow("item deadline");
+			expect(page.close).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	test("browser contexts block service workers before pages are created", () => {
 		expect(createDynamicBrowserContextOptions()).toEqual({
@@ -266,21 +303,12 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("grants localhost capability only to the exact seed document request", async () => {
-		let handler: ((route: Route) => Promise<void>) | undefined;
-		const context = {
-			addInitScript: mock(async () => undefined),
-			route: mock(async (_pattern: string, next: (route: Route) => Promise<void>) => {
-				handler = next;
-			}),
-			routeWebSocket: mock(async () => undefined),
-		} as unknown as BrowserContext;
 		const fetch = mock(async (_request: Parameters<HttpClient["fetch"]>[0]) => new Response("ok"));
 		const httpClient: HttpClient = { fetch };
-		await configurePinnedBrowserContext(context, {
+		const handler = await captureRouteHandler({
 			httpClient,
 			seedUrl: "http://localhost:3000/",
 		});
-		if (!handler) throw new Error("Expected browser route handler");
 
 		await handler(createRoute({ url: "http://localhost:3000/", resourceType: "document" }).route);
 		await handler(
@@ -292,15 +320,7 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("blocks an unauthorized client-side main-frame navigation before dispatch", async () => {
-		let handler: ((route: Route) => Promise<void>) | undefined;
 		const mainFrame = {} as Frame;
-		const context = {
-			addInitScript: mock(async () => undefined),
-			route: mock(async (_pattern: string, next: (route: Route) => Promise<void>) => {
-				handler = next;
-			}),
-			routeWebSocket: mock(async () => undefined),
-		} as unknown as BrowserContext;
 		const fetch = mock(
 			async () => new Response("<html>ok</html>", { headers: { "content-type": "text/html" } }),
 		);
@@ -310,13 +330,12 @@ describe("dynamic renderer network contract", () => {
 			}
 		});
 		const onDocumentResult = mock(() => undefined);
-		await configurePinnedBrowserContext(context, {
+		const handler = await captureRouteHandler({
 			httpClient: { fetch },
 			onDocumentResult,
 			authorizeDocumentDestination: authorizeDestination,
 			mainFrame,
 		});
-		if (!handler) throw new Error("Expected browser route handler");
 
 		await handler(createRoute({ url: "https://source.example/start", frame: mainFrame }).route);
 		const blocked = createRoute({
@@ -339,15 +358,14 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("does not authorize an HTTP redirect destination twice when the browser follows it", async () => {
-		let handler: ((route: Route) => Promise<void>) | undefined;
 		const mainFrame = {} as Frame;
-		const context = {
-			addInitScript: mock(async () => undefined),
-			route: mock(async (_pattern: string, next: (route: Route) => Promise<void>) => {
-				handler = next;
-			}),
-			routeWebSocket: mock(async () => undefined),
-		} as unknown as BrowserContext;
+		const finalResponse = new Response("<html>final</html>", {
+			status: 451,
+			headers: {
+				"content-type": "text/html; charset=utf-8",
+				"x-robots-tag": "noindex, nofollow",
+			},
+		});
 		const fetch = mock(async (request: Parameters<HttpClient["fetch"]>[0]) => {
 			if (request.url === "https://source.example/start") {
 				await request.authorizeRedirect?.({
@@ -361,23 +379,16 @@ describe("dynamic renderer network contract", () => {
 					headers: { location: "https://final.example/page" },
 				});
 			}
-			return new Response("<html>final</html>", {
-				status: 451,
-				headers: {
-					"content-type": "text/html; charset=utf-8",
-					"x-robots-tag": "noindex, nofollow",
-				},
-			});
+			return finalResponse;
 		});
 		const authorizeDestination = mock(async () => undefined);
 		const onDocumentResult = mock(() => undefined);
-		await configurePinnedBrowserContext(context, {
+		const handler = await captureRouteHandler({
 			httpClient: { fetch },
 			onDocumentResult,
 			authorizeDocumentDestination: authorizeDestination,
 			mainFrame,
 		});
-		if (!handler) throw new Error("Expected browser route handler");
 
 		await handler(createRoute({ url: "https://source.example/start", frame: mainFrame }).route);
 		await handler(createRoute({ url: "https://final.example/page", frame: mainFrame }).route);
@@ -386,36 +397,22 @@ describe("dynamic renderer network contract", () => {
 		expect(authorizeDestination).toHaveBeenCalledWith("https://final.example/page", undefined);
 		expect(fetch).toHaveBeenCalledTimes(2);
 		expect(onDocumentResult).toHaveBeenLastCalledWith(
-			{
-				type: "fulfilled",
-				documentResponse: {
-					url: "https://final.example/page",
-					statusCode: 451,
-					contentType: "text/html; charset=utf-8",
-					xRobotsTag: "noindex, nofollow",
-					retryAfter: null,
-				},
-			},
+			{ type: "raw", url: "https://final.example/page", response: finalResponse },
 			"https://final.example/page",
 		);
+		expect(finalResponse.status).toBe(451);
+		expect(finalResponse.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+		expect(finalResponse.headers.get("content-type")).toBe("text/html; charset=utf-8");
+		expect(await finalResponse.text()).toBe("<html>final</html>");
 	});
 
 	test("each main-document load, such as a reload after consent, gets a fresh resource budget", async () => {
-		let handler: ((route: Route) => Promise<void>) | undefined;
 		const mainFrame = {} as Frame;
-		const context = {
-			addInitScript: mock(async () => undefined),
-			route: mock(async (_pattern: string, next: (route: Route) => Promise<void>) => {
-				handler = next;
-			}),
-			routeWebSocket: mock(async () => undefined),
-		} as unknown as BrowserContext;
 		const httpClient: HttpClient = {
 			fetch: async () =>
 				new Response("<main>ok</main>", { headers: { "content-type": "text/html" } }),
 		};
-		await configurePinnedBrowserContext(context, { httpClient, mainFrame });
-		if (!handler) throw new Error("Expected browser route handler");
+		const handler = await captureRouteHandler({ httpClient, mainFrame });
 		const route = handler;
 		const load = async (url: string, resourceType: string) => {
 			const created = createRoute({ url, resourceType, frame: mainFrame });
@@ -440,29 +437,20 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("keeps iframe documents out of main-document policy and result ownership", async () => {
-		let handler: ((route: Route) => Promise<void>) | undefined;
 		const mainFrame = {} as Frame;
 		const childFrame = {} as Frame;
-		const context = {
-			addInitScript: mock(async () => undefined),
-			route: mock(async (_pattern: string, next: (route: Route) => Promise<void>) => {
-				handler = next;
-			}),
-			routeWebSocket: mock(async () => undefined),
-		} as unknown as BrowserContext;
 		const fetch = mock(
 			async (_request: Parameters<HttpClient["fetch"]>[0]) =>
 				new Response("<html>frame</html>", { headers: { "content-type": "text/html" } }),
 		);
 		const authorizeDestination = mock(async () => undefined);
 		const onDocumentResult = mock(() => undefined);
-		await configurePinnedBrowserContext(context, {
+		const handler = await captureRouteHandler({
 			httpClient: { fetch },
 			onDocumentResult,
 			authorizeDocumentDestination: authorizeDestination,
 			mainFrame,
 		});
-		if (!handler) throw new Error("Expected browser route handler");
 
 		await handler(
 			createRoute({
@@ -521,6 +509,16 @@ describe("dynamic renderer network contract", () => {
 				retryAfter: null,
 			},
 		});
+	});
+
+	test("forwards the browser cancellation signal to the pinned HTTP client", async () => {
+		const { route } = createRoute({ url: "https://example.com/app" });
+		const { signal } = new AbortController();
+		const fetch = mock<HttpClient["fetch"]>(async () => new Response("ok"));
+
+		await fulfillRouteWithPinnedHttpClient(route, { fetch }, { signal });
+
+		expect(fetch.mock.calls[0]?.[0].signal).toBe(signal);
 	});
 
 	test("returns authorized document redirects to the browser navigation owner", async () => {
@@ -591,35 +589,29 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("aborts oversized HTTP browser responses before buffering", async () => {
-		let bodyRead = false;
 		const { route, calls } = createRoute({
 			url: "https://example.com/huge-script.js",
 			resourceType: "script",
 		});
-		const fetch = mock(async () => {
-			return {
-				status: 200,
-				headers: new Headers({
-					"content-length": String(
-						DYNAMIC_RENDERER_CONSTANTS.NETWORK_BUDGET.MAX_RESPONSE_BYTES_PER_PAGE + 1,
-					),
-				}),
-				body: {
-					getReader() {
-						bodyRead = true;
-						throw new Error("body should not be read");
-					},
-				},
-			} as unknown as Response;
+		const response = new Response("unread", {
+			headers: {
+				"content-type": "text/html",
+				"content-length": String(
+					DYNAMIC_RENDERER_CONSTANTS.NETWORK_BUDGET.MAX_RESPONSE_BYTES_PER_PAGE + 1,
+				),
+			},
 		});
-		const httpClient: HttpClient = { fetch };
-
-		await fulfillRouteWithPinnedHttpClient(route, httpClient);
-
+		if (!response.body) throw new Error("Missing response body");
+		using read = spyOn(response.body, "getReader");
+		const fetch = mock(async () => response);
+		expect(await fulfillRouteWithPinnedHttpClient(route, { fetch })).toMatchObject({
+			type: "aborted",
+			reason: "response-budget",
+		});
 		expect(fetch).toHaveBeenCalledTimes(1);
 		expect(calls.abort).toHaveBeenCalled();
 		expect(calls.fulfill).not.toHaveBeenCalled();
-		expect(bodyRead).toBe(false);
+		expect(read).not.toHaveBeenCalled();
 	});
 
 	test("admits and snapshots script-heavy HTML above 1 MiB without truncation", async () => {
@@ -663,33 +655,27 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("applies the parse-safe limit to browser document responses", async () => {
-		let bodyRead = false;
 		const { route, calls } = createRoute({
 			url: "https://example.com/huge-document",
 			resourceType: "document",
 		});
-		const httpClient: HttpClient = {
-			fetch: async () =>
-				({
-					status: 200,
-					headers: new Headers({
-						"content-type": "text/html",
-						"content-length": String(REQUEST_CONSTANTS.MAX_TEXT_DOCUMENT_BYTES + 1),
-					}),
-					body: {
-						getReader() {
-							bodyRead = true;
-							throw new Error("body should not be read");
-						},
-					},
-				}) as unknown as Response,
-		};
-
-		await fulfillRouteWithPinnedHttpClient(route, httpClient);
-
+		const response = new Response("unread", {
+			headers: {
+				"content-type": "text/html",
+				"content-length": String(REQUEST_CONSTANTS.MAX_TEXT_DOCUMENT_BYTES + 1),
+			},
+		});
+		if (!response.body) throw new Error("Missing response body");
+		using read = spyOn(response.body, "getReader");
+		const fetch = mock(async () => response);
+		expect(await fulfillRouteWithPinnedHttpClient(route, { fetch })).toMatchObject({
+			type: "aborted",
+			reason: "response-too-large",
+		});
+		expect(fetch).toHaveBeenCalledTimes(1);
 		expect(calls.abort).toHaveBeenCalled();
 		expect(calls.fulfill).not.toHaveBeenCalled();
-		expect(bodyRead).toBe(false);
+		expect(read).not.toHaveBeenCalled();
 	});
 
 	test("classifies successful unsupported documents before browser buffering", async () => {
@@ -715,27 +701,33 @@ describe("dynamic renderer network contract", () => {
 		expect(calls.fulfill).not.toHaveBeenCalled();
 	});
 
-	test("hands supported JSON documents to raw static acquisition before browser buffering", async () => {
-		const { route, calls } = createRoute({ url: "https://example.com/data.json" });
-		const response = new Response('{"value":1}', {
-			status: 200,
-			headers: { "content-type": "application/json" },
-		});
-		const cancel = mock(async () => undefined);
-		Object.defineProperty(response.body, "cancel", { value: cancel });
-		const httpClient: HttpClient = { fetch: mock(async () => response) };
+	test.each(["application/json", "application/problem+json", "application/pdf; charset=binary"])(
+		"hands %s to raw static acquisition before browser buffering",
+		async (contentType) => {
+			const { route, calls } = createRoute({ url: "https://example.com/data.json" });
+			const response = new Response('{"value":1}', {
+				status: 200,
+				headers: { "content-type": contentType },
+			});
+			const cancel = mock(async () => undefined);
+			Object.defineProperty(response.body, "cancel", { value: cancel });
+			const httpClient: HttpClient = { fetch: mock(async () => response) };
 
-		const result = await fulfillRouteWithPinnedHttpClient(route, httpClient);
-
-		expect(result).toEqual({
-			type: "aborted",
-			reason: "static-representation",
-			url: "https://example.com/data.json",
-		});
-		expect(cancel).toHaveBeenCalledTimes(1);
-		expect(calls.abort).toHaveBeenCalledTimes(1);
-		expect(calls.fulfill).not.toHaveBeenCalled();
-	});
+			const onDocumentResult = mock(() => {
+				expect(calls.abort).not.toHaveBeenCalled();
+			});
+			const handler = await captureRouteHandler({ httpClient, onDocumentResult });
+			await handler(route);
+			expect(onDocumentResult).toHaveBeenCalledWith(
+				{ type: "raw", response, url: "https://example.com/data.json" },
+				"https://example.com/data.json",
+			);
+			expect(cancel).not.toHaveBeenCalled();
+			expect(await response.text()).toBe('{"value":1}');
+			expect(calls.abort).toHaveBeenCalledTimes(1);
+			expect(calls.fulfill).not.toHaveBeenCalled();
+		},
+	);
 
 	test("only the page's own scripts may send POST or PUT; other writes never reach the HTTP client", async () => {
 		for (const [resourceType, method] of [
@@ -1090,13 +1082,6 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("relaunches before rendering when the crawl browser disconnected", async () => {
-		using _memory = spyOn(process, "memoryUsage").mockReturnValue({
-			rss: 0,
-			heapUsed: 0,
-			heapTotal: 0,
-			external: 0,
-			arrayBuffers: 0,
-		});
 		let connected = true;
 		let page!: Page;
 		const context = {
@@ -1114,17 +1099,17 @@ describe("dynamic renderer network contract", () => {
 			return browser;
 		});
 		const renderer = new DynamicRenderer({
-			enabled: dynamicOptions.dynamic,
+			enabled: true,
 			logger: silentLogger,
 			httpClient: {
 				fetch: mock(async () => new Response("unused")),
 			},
-			launch: launch,
+			host: new BrowserHost(silentLogger, launch, () => 0),
 		});
 		try {
 			expect(await renderer.initialize()).toEqual({ dynamicEnabled: true });
 			connected = false;
-			await expect(renderer.render(dynamicOptions.target)).resolves.toEqual({
+			await expect(renderer.render("https://www.youtube.com/watch?v=test")).resolves.toEqual({
 				type: "staticFallback",
 				reason: "renderer-unavailable",
 			});
@@ -1135,13 +1120,6 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("shares one browser acquisition across concurrent initialization", async () => {
-		using _memory = spyOn(process, "memoryUsage").mockReturnValue({
-			rss: 0,
-			heapUsed: 0,
-			heapTotal: 0,
-			external: 0,
-			arrayBuffers: 0,
-		});
 		const pendingBrowser = Promise.withResolvers<Browser>();
 		const launch = mock(async () => pendingBrowser.promise);
 		const closeContext = mock(async () => undefined);
@@ -1158,10 +1136,10 @@ describe("dynamic renderer network contract", () => {
 			close: closeBrowser,
 		} as unknown as Browser;
 		const renderer = new DynamicRenderer({
-			enabled: dynamicOptions.dynamic,
+			enabled: true,
 			logger: silentLogger,
 			httpClient: { fetch: mock(async () => new Response("unused")) },
-			launch: launch,
+			host: new BrowserHost(silentLogger, launch, () => 0),
 		});
 
 		const first = renderer.initialize();
@@ -1179,14 +1157,96 @@ describe("dynamic renderer network contract", () => {
 		expect(closeBrowser).toHaveBeenCalledTimes(1);
 	});
 
+	test("a replacement waits for a canceled launch to dispose its browser", async () => {
+		const pending = Promise.withResolvers<Browser>();
+		const abandoned = { close: mock(async () => undefined) } as unknown as Browser;
+		const next = {
+			newContext: async () => ({ newPage: async () => ({}), close: async () => {} }),
+			close: mock(async () => undefined),
+			isConnected: () => true,
+		} as unknown as Browser;
+		const launch = mock(async () => (launch.mock.calls.length === 1 ? pending.promise : next));
+		const host = new BrowserHost(silentLogger, launch, () => 0);
+		const old = host.retain();
+		const start = host.connect();
+
+		await old();
+		const active = host.retain();
+		const replacement = host.connect();
+		expect(launch).toHaveBeenCalledTimes(1);
+		pending.resolve(abandoned);
+		await expect(start).rejects.toThrow("closed during startup");
+		expect(await replacement).toBe(next);
+		expect(abandoned.close).toHaveBeenCalledTimes(1);
+		await active();
+		expect(next.close).toHaveBeenCalledTimes(1);
+	});
+	test("a shared host launches once, checks pressure before new contexts, and closes on last release", async () => {
+		let bytes = 0;
+		const close = mock(async () => undefined);
+		const browser = {
+			newContext: async () => ({ newPage: async () => ({}), close: async () => {} }),
+			close,
+			isConnected: () => true,
+		} as unknown as Browser;
+		const launch = mock(async () => browser);
+		const host = new BrowserHost(silentLogger, launch, () => bytes);
+		const client = () =>
+			new DynamicRenderer({
+				enabled: true,
+				logger: silentLogger,
+				httpClient: { fetch: mock(async () => new Response()) },
+				host,
+			});
+		const first = client(),
+			second = client();
+		expect(await Promise.all([first.initialize(), second.initialize()])).toEqual([
+			{ dynamicEnabled: true },
+			{ dynamicEnabled: true },
+		]);
+		expect(launch).toHaveBeenCalledTimes(1);
+		await first.close();
+		expect(close).not.toHaveBeenCalled();
+		bytes = Number.MAX_SAFE_INTEGER;
+		const blocked = client();
+		expect((await blocked.initialize()).dynamicEnabled).toBe(false);
+		const open = mock(async () => ({}) as Page);
+		await expect(host.withPage(undefined, open, async () => true)).rejects.toThrow(
+			"memory threshold",
+		);
+		expect(open).not.toHaveBeenCalled();
+		bytes = 0;
+		expect(await host.withPage(undefined, open, async () => true)).toBe(true);
+		await second.close();
+		expect(close).toHaveBeenCalledTimes(1);
+	});
+	test("the browser page limit applies across simultaneous render requests", async () => {
+		const limit = config.browser.pageLimit;
+		const host = new BrowserHost(silentLogger, undefined, () => 0);
+		let count = 0,
+			peak = 0;
+		const gate = Promise.withResolvers<void>();
+		const full = Promise.withResolvers<void>();
+		const tasks = Array.from({ length: 12 }, () =>
+			host.withPage(
+				undefined,
+				async () => ({}) as Page,
+				async () => {
+					peak = Math.max(peak, ++count);
+					if (count === limit) full.resolve();
+					await gate.promise;
+					count--;
+				},
+			),
+		);
+		await full.promise;
+		await Bun.sleep(0);
+		gate.resolve();
+		await Promise.all(tasks);
+		expect(peak).toBe(limit);
+		expect(count).toBe(0);
+	});
 	test("lets shutdown finish during a stalled browser launch", async () => {
-		using _memory = spyOn(process, "memoryUsage").mockReturnValue({
-			rss: 0,
-			heapUsed: 0,
-			heapTotal: 0,
-			external: 0,
-			arrayBuffers: 0,
-		});
 		const pendingBrowser = Promise.withResolvers<Browser>();
 		const closeBrowser = mock(async () => undefined);
 		const lateBrowser = {
@@ -1194,10 +1254,14 @@ describe("dynamic renderer network contract", () => {
 			close: closeBrowser,
 		} as unknown as Browser;
 		const renderer = new DynamicRenderer({
-			enabled: dynamicOptions.dynamic,
+			enabled: true,
 			logger: silentLogger,
 			httpClient: { fetch: mock(async () => new Response("unused")) },
-			launch: mock(async () => pendingBrowser.promise),
+			host: new BrowserHost(
+				silentLogger,
+				mock(async () => pendingBrowser.promise),
+				() => 0,
+			),
 		});
 
 		const launchAttempt = renderer.initialize();
@@ -1218,17 +1282,34 @@ describe("dynamic renderer network contract", () => {
 		const disposed = Promise.withResolvers<void>();
 		const close = mock(async () => disposed.resolve());
 		const controller = new AbortController();
-		const acquisition = openBrowserPageWithRetry(
-			() => pendingPage.promise,
-			mock(() => undefined),
+		const host = new BrowserHost(silentLogger, undefined, () => 0);
+		const opening = Promise.withResolvers<void>();
+		const acquisition = host.withPage(
 			controller.signal,
-			{ isCurrent: () => true, close },
+			() =>
+				openBrowserPageWithRetry(
+					() => {
+						opening.resolve();
+						return pendingPage.promise;
+					},
+					mock(() => undefined),
+					controller.signal,
+					{ isCurrent: () => true, close },
+				),
+			async () => {
+				throw new Error("Cannot render a late page");
+			},
 		);
-
+		await opening.promise;
 		controller.abort(new Error("document deadline"));
 		await expect(acquisition).rejects.toThrow("document deadline");
+		const next = mock(async () => ({}) as Page);
+		const waiting = host.withPage(undefined, next, async () => true);
+		await Bun.sleep(0);
+		expect(next).not.toHaveBeenCalled();
 		pendingPage.resolve({} as Page);
 		await disposed.promise;
+		await expect(waiting).resolves.toBe(true);
 		expect(close).toHaveBeenCalledTimes(1);
 	});
 
@@ -1250,3 +1331,558 @@ describe("dynamic renderer network contract", () => {
 		expect(close).toHaveBeenCalledWith(page);
 	});
 });
+
+test("a replacement browser waits for the retired launch and its asynchronous close", async () => {
+	const pending = Promise.withResolvers<Browser>();
+	const closing = Promise.withResolvers<void>();
+	const closed = Promise.withResolvers<void>();
+	const retired = {
+		close: async () => {
+			closing.resolve();
+			await closed.promise;
+		},
+	} as unknown as Browser;
+	const next = {
+		newContext: async () => ({ newPage: async () => ({}), close: async () => {} }),
+		close: mock(async () => {}),
+		isConnected: () => true,
+	} as unknown as Browser;
+	const launch = mock(async () => next);
+	launch.mockImplementationOnce(() => pending.promise);
+	const host = new BrowserHost(silentLogger, launch, () => 0);
+	await expect(host.connect()).rejects.toThrow("no active crawls");
+	const retire = host.retain();
+	const previous = host.connect();
+	const rejection = previous.catch((error: unknown) => error);
+	await retire();
+	const release = host.retain();
+	const current = host.connect();
+	pending.resolve(retired);
+	await closing.promise;
+	expect(launch).toHaveBeenCalledTimes(1);
+	closed.resolve();
+	expect(await rejection).toBeInstanceOf(Error);
+	expect(await current).toBe(next);
+	await retire();
+	expect(next.close).not.toHaveBeenCalled();
+	await release();
+	expect(next.close).toHaveBeenCalledTimes(1);
+});
+
+const songUrl = "https://example.com/song";
+const songSnapshot = {
+	title: "Song",
+	description: "Notes",
+	content: "<main>Music</main>",
+	effectiveUrl: `${songUrl}#lyrics`,
+};
+
+// Exercise the real renderer and route handler. Only the Playwright page and transport are simulated.
+async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
+	const frame = {} as Frame;
+	let handle: ((route: Route) => Promise<void>) | undefined;
+	const route = async (url: string, method = "GET", abort?: () => Promise<void>) => {
+		if (!handle) throw new Error("Missing document route");
+		const { route } = createRoute({ url, method, frame });
+		if (abort) route.abort = abort;
+		await handle(route);
+	};
+	const close = mock(async () => {});
+	const page = {
+		context: () => context,
+		mainFrame: () => frame,
+		frames: () => [{ evaluate: async () => true }],
+		setViewportSize: async () => {},
+		setExtraHTTPHeaders: mock(async (_headers: Record<string, string>) => {}),
+		on: mock((_event: string, _handler: (dialog: { dismiss(): Promise<void> }) => void) => {}),
+		goto: mock(async (target: string, _options: object) => route(target)),
+		isClosed: () => false,
+		close: async () => {},
+		evaluate: mock(
+			async (_cb: unknown, limits: object): Promise<unknown> =>
+				"maxBytes" in limits ? songSnapshot : "Music",
+		),
+	};
+	const context = {
+		addInitScript: async () => {},
+		routeWebSocket: async () => {},
+		route: async (_pattern: string, next: (route: Route) => Promise<void>) => {
+			handle = next;
+		},
+		close,
+		newPage: async () => page,
+	};
+	const browser = {
+		isConnected: () => true,
+		newContext: async () => context,
+		close: async () => {},
+	} as unknown as Browser;
+	const renderer = new DynamicRenderer({
+		enabled: true,
+		logger: silentLogger,
+		httpClient,
+		...(localSeedUrl ? { localSeedUrl } : {}),
+		host: new BrowserHost(
+			silentLogger,
+			async () => browser,
+			() => 0,
+		),
+	});
+	try {
+		expect(await renderer.initialize()).toEqual({ dynamicEnabled: true });
+	} catch (error) {
+		await renderer.close();
+		throw error;
+	}
+	close.mockClear();
+	return { renderer, page, close, route };
+}
+
+function htmlResponse() {
+	return new Response(songSnapshot.content, {
+		status: 203,
+		headers: { "content-type": "application/xhtml+xml; charset=utf-8" },
+	});
+}
+
+test("navigation carries browser settings, seed identity and document callbacks into the routed page", async () => {
+	const seed = "http://localhost:3000/";
+	const requests: Parameters<HttpClient["fetch"]>[0][] = [];
+	const { renderer, page, route } = await routedRenderer(
+		{
+			fetch: async (request) => {
+				requests.push(request);
+				if (request.url === seed) request.onRedirect?.(songUrl);
+				return htmlResponse();
+			},
+		},
+		seed,
+	);
+	const authorize = mock(async () => {});
+	const onRedirect = mock(() => {});
+	const dismiss = mock(async () => {});
+	page.goto.mockImplementationOnce(async (url) => {
+		await route(url);
+		await route(songUrl);
+		const dialog = page.on.mock.calls.find(([event]) => event === "dialog");
+		if (dialog) dialog[1]({ dismiss });
+	});
+	try {
+		expect(await renderer.render(seed, undefined, { authorize, onRedirect })).toMatchObject({
+			type: "success",
+			result: {
+				contentType: "application/xhtml+xml; charset=utf-8",
+				statusCode: 203,
+				effectiveUrl: songUrl,
+			},
+		});
+		expect(
+			requests.map((request) => [request.url, request.allowLocalhostOnInitialRequest]),
+		).toEqual([
+			[seed, true],
+			[songUrl, undefined],
+		]);
+		expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
+		expect(onRedirect).toHaveBeenCalledWith(songUrl);
+		expect(authorize).toHaveBeenCalledWith(songUrl, requests[1]?.signal);
+		expect(page.setExtraHTTPHeaders).toHaveBeenCalledWith({ ...FETCH_HEADERS, DNT: "1" });
+		expect(page.goto).toHaveBeenCalledWith(seed, { waitUntil: "domcontentloaded", timeout: 0 });
+		expect(dismiss).toHaveBeenCalledTimes(1);
+	} finally {
+		await renderer.close();
+	}
+});
+
+test.each(["navigation", "readiness", "consent", "snapshot"] as const)(
+	"a late raw response during %s wins over page content",
+	async (stage) => {
+		const response = Response.json({ title: "replacement" });
+		const replacement = "https://example.com/data";
+		const { renderer, page, route } = await routedRenderer({
+			fetch: async (request) => (request.url === replacement ? response : htmlResponse()),
+		});
+		const steps: string[] = [];
+		page.goto.mockImplementationOnce(async (url) => {
+			steps.push("navigation");
+			await route(stage === "navigation" ? replacement : url);
+		});
+		page.evaluate.mockImplementation(async (_cb, limits) => {
+			const step =
+				"maxBytes" in limits ? "snapshot" : "exclude" in limits ? "readiness" : "consent";
+			steps.push(step);
+			if (step === stage) await route(replacement);
+			return step === "snapshot" ? songSnapshot : "Music";
+		});
+		try {
+			const result = await renderer.render(songUrl);
+			expect(steps.at(-1)).toBe(stage);
+			if (result.type !== "raw") throw new Error("Missing raw handoff");
+			expect(result.response).toBe(response);
+			expect(await result.response.json()).toEqual({ title: "replacement" });
+		} finally {
+			await renderer.close();
+		}
+	},
+);
+
+test("a navigation during extraction cannot pair one document's metadata with another's body", async () => {
+	const landing = "https://example.com/landing";
+	const { renderer, page, route } = await routedRenderer({ fetch: async () => htmlResponse() });
+	page.evaluate.mockImplementation(async (_cb, limits) => {
+		if (!("maxBytes" in limits)) return "Music";
+		await route(landing);
+		return songSnapshot;
+	});
+	try {
+		expect(await renderer.render(songUrl)).toEqual({
+			type: "staticFallback",
+			reason: "content-unavailable",
+			targetUrl: landing,
+		});
+	} finally {
+		await renderer.close();
+	}
+});
+
+test.each(["invalid URL", "recoverable", "unexpected"] as const)(
+	"a snapshot with %s uses the latest routed URL for fallback",
+	async (failure) => {
+		const { renderer, page } = await routedRenderer({ fetch: async () => htmlResponse() });
+		page.evaluate.mockImplementation(async (_cb, limits) => {
+			if (!("maxBytes" in limits)) return "Music";
+			if (failure === "invalid URL") return { ...songSnapshot, effectiveUrl: "http://[" };
+			throw new Error(failure === "recoverable" ? "Execution context was destroyed" : "unexpected");
+		});
+		try {
+			expect(await renderer.render(songUrl)).toEqual({
+				type: "staticFallback",
+				reason: "content-unavailable",
+				targetUrl: songUrl,
+			});
+		} finally {
+			await renderer.close();
+		}
+	},
+);
+
+test("an unresolved strict consent wall is reported using the routed destination and response", async () => {
+	const finalUrl = "https://www.youtube.com/";
+	const { renderer, page, route } = await routedRenderer({ fetch: async () => htmlResponse() });
+	page.goto.mockImplementationOnce(async () => route(finalUrl));
+	page.evaluate.mockResolvedValue("Before you continue");
+	page.frames = () => [
+		{
+			evaluate: async () => {
+				throw new Error("control not actionable");
+			},
+		},
+	];
+	try {
+		expect(await renderer.render(songUrl)).toEqual({
+			type: "consentBlocked",
+			statusCode: 203,
+			message: expect.stringContaining(finalUrl),
+		});
+	} finally {
+		await renderer.close();
+	}
+});
+
+test.each(["application/json", "application/pdf"])(
+	"cancellation during handoff disposes an accepted %s body",
+	async (contentType) => {
+		const cancelled = Promise.withResolvers<void>();
+		const cancel = mock(() => cancelled.resolve());
+		const controller = new AbortController();
+		const { renderer, close } = await routedRenderer({
+			fetch: async () =>
+				new Response(new ReadableStream({ cancel }), { headers: { "content-type": contentType } }),
+		});
+		close.mockImplementationOnce(async () => {
+			controller.abort(new Error("stop"));
+		});
+		try {
+			await expect(renderer.render(songUrl, controller.signal)).rejects.toThrow("stop");
+			await cancelled.promise;
+			expect(cancel).toHaveBeenCalledTimes(1);
+			expect(close).toHaveBeenCalledTimes(1);
+		} finally {
+			await renderer.close();
+		}
+	},
+);
+
+test.serial("navigation timeout closes a stalled page and never reads its DOM", async () => {
+	const { renderer, page, close } = await routedRenderer({ fetch: async () => htmlResponse() });
+	const started = Promise.withResolvers<void>();
+	const closed = Promise.withResolvers<void>();
+	page.goto.mockImplementationOnce(async () => {
+		started.resolve();
+		await closed.promise;
+	});
+	close.mockImplementationOnce(async () => closed.resolve());
+	vi.useFakeTimers();
+	try {
+		const result = renderer.render(songUrl);
+		await started.promise;
+		vi.advanceTimersByTime(10000);
+		expect(await result).toEqual({
+			type: "staticFallback",
+			reason: "content-unavailable",
+			targetUrl: songUrl,
+		});
+		expect(page.evaluate).not.toHaveBeenCalled();
+		expect(close).toHaveBeenCalledTimes(1);
+	} finally {
+		vi.useRealTimers();
+		await renderer.close();
+	}
+});
+
+test("a second raw response never displaces the unread first response", async () => {
+	const first = Response.json({ title: "First" });
+	const cancel = mock(() => {});
+	const second = new Response(new ReadableStream({ cancel }), {
+		headers: { "content-type": "application/pdf" },
+	});
+	const { renderer, page, route } = await routedRenderer({
+		fetch: async ({ url }) => (url === songUrl ? first : second),
+	});
+	page.goto.mockImplementationOnce(async (url) => {
+		await route(url);
+		await route("https://example.com/other");
+	});
+	try {
+		const result = await renderer.render(songUrl);
+		if (result.type !== "raw") throw new Error("Missing first document");
+		expect(result.response).toBe(first);
+		expect(await result.response.json()).toEqual({ title: "First" });
+		expect(cancel).toHaveBeenCalledTimes(1);
+	} finally {
+		await renderer.close();
+	}
+});
+
+test.each(["policy", "method"] as const)(
+	"a rejected %s route becomes a blocked document, not a fallback",
+	async (reason) => {
+		const { renderer, page, route } = await routedRenderer({
+			fetch: async () => {
+				throw new OutboundPolicyError("crawl-policy", "destination denied");
+			},
+		});
+		if (reason === "method") page.goto.mockImplementationOnce(async (url) => route(url, "POST"));
+		try {
+			expect(await renderer.render(songUrl)).toEqual({
+				type: "policyBlocked",
+				message:
+					reason === "method"
+						? `Dynamic document navigation denied for ${songUrl}`
+						: "destination denied",
+			});
+			expect(page.evaluate).not.toHaveBeenCalled();
+		} finally {
+			await renderer.close();
+		}
+	},
+);
+
+test.serial(
+	"the post-consent readiness pass observes a replacement document before snapshotting",
+	async () => {
+		const response = Response.json({ title: "After" });
+		const { renderer, page, route } = await routedRenderer({
+			fetch: async ({ url }) => (url === songUrl ? htmlResponse() : response),
+		});
+		let samples = 0;
+		page.evaluate.mockImplementation(async (_cb, limits) => {
+			if ("maxBytes" in limits) throw new Error("Cannot snapshot the prior document");
+			if ("exclude" in limits) {
+				if (++samples === 2) {
+					await route("https://example.com/after");
+					vi.advanceTimersByTime(3900);
+				}
+				return "Music";
+			}
+			return "visibleOnly" in limits && limits.visibleOnly ? "Music" : "Before you continue";
+		});
+		vi.useFakeTimers();
+		try {
+			const result = await renderer.render(songUrl);
+			expect(samples).toBe(2);
+			if (result.type !== "raw") throw new Error("Post-consent navigation lost");
+			expect(await result.response.json()).toEqual({ title: "After" });
+		} finally {
+			vi.useRealTimers();
+			await renderer.close();
+		}
+	},
+);
+
+test("the renderer knows an unsupported content result before abort rejects navigation", async () => {
+	const { renderer, page, route } = await routedRenderer({
+		fetch: async () => new Response("unused", { headers: { "content-type": "application/zip" } }),
+	});
+	const abortStarted = Promise.withResolvers<void>();
+	const finishAbort = Promise.withResolvers<void>();
+	let pending: Promise<void> | undefined;
+	page.goto.mockImplementationOnce(async (url) => {
+		pending = route(url, "GET", async () => {
+			abortStarted.resolve();
+			await finishAbort.promise;
+		});
+		await abortStarted.promise;
+		throw new Error("net::ERR_ABORTED");
+	});
+	try {
+		expect(await renderer.render(songUrl)).toEqual({
+			type: "unsupported",
+			statusCode: 200,
+			contentType: "application/zip",
+		});
+	} finally {
+		finishAbort.resolve();
+		await pending;
+		await renderer.close();
+	}
+});
+
+test.each(["application/json", "application/pdf"])(
+	"a late %s body is discarded once the page result is decided",
+	async (contentType) => {
+		const late = Promise.withResolvers<Response>();
+		const started = Promise.withResolvers<void>();
+		const cancel = mock(() => {});
+		const { renderer, page, close, route } = await routedRenderer({
+			fetch: async ({ url }) => {
+				if (url === songUrl)
+					return new Response(songSnapshot.content, { headers: { "content-type": "text/html" } });
+				started.resolve();
+				return late.promise;
+			},
+		});
+		let pending: Promise<void> | undefined;
+		page.evaluate.mockImplementation(async (_cb, limits) => {
+			if (!("maxBytes" in limits)) return "Music";
+			pending = route("https://example.com/next");
+			await started.promise;
+			return songSnapshot;
+		});
+		close.mockImplementationOnce(async () => {
+			late.resolve(
+				new Response(new ReadableStream({ cancel }), { headers: { "content-type": contentType } }),
+			);
+			await pending;
+		});
+		try {
+			expect(await renderer.render(songUrl)).toMatchObject({
+				type: "success",
+				result: { effectiveUrl: songUrl },
+			});
+			expect(cancel).toHaveBeenCalledTimes(1);
+		} finally {
+			await renderer.close();
+		}
+	},
+);
+
+test.each([
+	"html",
+	"json",
+	"largeResponse",
+	"oversize",
+	"unavailable",
+	"unsupported",
+	"transport",
+] as const)(
+	"rendering a routed document preserves the %s outcome and closes its context",
+	async (scenario) => {
+		const url = songUrl;
+		const snapshot = songSnapshot;
+		const httpClient: HttpClient = {
+			fetch: async () => {
+				if (scenario === "transport") throw new Error("offline");
+				if (scenario === "json") return Response.json({ title: "Song" }, { status: 203 });
+				if (scenario === "largeResponse")
+					return new Response("large", {
+						status: 203,
+						headers: {
+							"content-type": "text/html",
+							"content-length": String(REQUEST_CONSTANTS.MAX_TEXT_DOCUMENT_BYTES + 1),
+						},
+					});
+				return new Response(snapshot.content, {
+					status: 203,
+					headers: {
+						"content-type": scenario === "unsupported" ? "application/zip" : "text/html",
+						"x-robots-tag": "noindex",
+						"retry-after": "15",
+					},
+				});
+			},
+		};
+		const { renderer, page, close } = await routedRenderer(httpClient);
+		page.isClosed = () => scenario === "unavailable";
+		if (scenario === "oversize")
+			page.evaluate.mockImplementation(async (_cb, limits) =>
+				"maxBytes" in limits ? "tooLarge" : "Music",
+			);
+		try {
+			const statuses: number[] = [];
+			const result = await renderer.render(url, undefined, undefined, (status) =>
+				statuses.push(status),
+			);
+			// A new navigation clears the previous status until headers arrive.
+			expect(statuses).toEqual(scenario === "transport" ? [0] : [0, 203]);
+			expect(close).toHaveBeenCalledTimes(1);
+			switch (scenario) {
+				case "html":
+					expect(result).toEqual({
+						type: "success",
+						result: {
+							...snapshot,
+							effectiveUrl: url,
+							statusCode: 203,
+							contentType: "text/html",
+							xRobotsTag: "noindex",
+							retryAfter: "15",
+						},
+					});
+					break;
+				case "json":
+					if (result.type !== "raw") throw new Error("Expected an unread JSON response");
+					expect(result.url).toBe(url);
+					expect(await result.response.json()).toEqual({ title: "Song" });
+					break;
+				case "largeResponse":
+				case "oversize":
+					expect(result).toEqual({ type: "tooLarge", statusCode: 203 });
+					break;
+				case "unavailable":
+					expect(result).toEqual({
+						type: "staticFallback",
+						reason: "content-unavailable",
+						targetUrl: url,
+					});
+					break;
+				case "unsupported":
+					expect(result).toEqual({
+						type: "unsupported",
+						statusCode: 203,
+						contentType: "application/zip",
+					});
+					break;
+				case "transport":
+					expect(result).toMatchObject({
+						type: "transportFailure",
+						message: expect.stringContaining("offline"),
+					});
+					break;
+			}
+		} finally {
+			await renderer.close();
+		}
+		expect(renderer.isEnabled()).toBe(false);
+		expect(await renderer.initialize()).toEqual({ dynamicEnabled: false });
+	},
+);

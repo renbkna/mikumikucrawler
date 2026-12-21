@@ -45,9 +45,32 @@ CREATE TABLE crawl_queue_items (
     typeof(available_at) = 'integer'
     AND available_at BETWEEN 0 AND 9007199254740991
   ),
+  redirect_url TEXT,
   FOREIGN KEY (crawl_id) REFERENCES crawl_runs(id) ON DELETE CASCADE,
   UNIQUE(crawl_id, url)
 );
+
+CREATE TABLE crawl_terminal_urls (
+  terminal_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  crawl_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK(outcome IN ('success', 'failure', 'skip')),
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  charged_domain TEXT CHECK(charged_domain IS NULL OR length(charged_domain) > 0),
+  parent_url TEXT,
+  depth INTEGER NOT NULL CHECK(depth >= 0),
+  retries INTEGER NOT NULL CHECK(retries >= 0),
+  status_code INTEGER CHECK(status_code BETWEEN 100 AND 599),
+  response_ms INTEGER CHECK(response_ms >= 0),
+  links_found INTEGER NOT NULL CHECK(links_found >= 0),
+  reason TEXT,
+  effective_url TEXT,
+  redirect_url TEXT,
+  CHECK((outcome = 'success' AND reason IS NULL AND effective_url IS NOT NULL AND charged_domain IS NOT NULL)
+     OR (outcome <> 'success' AND reason IS NOT NULL)),
+  UNIQUE(crawl_id, url),
+  FOREIGN KEY (crawl_id) REFERENCES crawl_runs(id) ON DELETE CASCADE
+) STRICT;
 
 CREATE TABLE pages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,20 +89,8 @@ CREATE TABLE pages (
   word_count INTEGER CHECK(word_count IS NULL OR word_count >= 0),
   reading_time INTEGER CHECK(reading_time IS NULL OR reading_time >= 0),
   language TEXT,
-  FOREIGN KEY (crawl_id) REFERENCES crawl_runs(id) ON DELETE CASCADE,
+  FOREIGN KEY (crawl_id, url) REFERENCES crawl_terminal_urls(crawl_id, url) ON DELETE CASCADE,
   UNIQUE(crawl_id, url)
-);
-
-CREATE TABLE crawl_terminal_urls (
-  terminal_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-  crawl_id TEXT NOT NULL,
-  url TEXT NOT NULL,
-  outcome TEXT NOT NULL CHECK(outcome IN ('success', 'failure', 'skip')),
-  domain_budget_charged INTEGER NOT NULL DEFAULT 0 CHECK(domain_budget_charged IN (0, 1)),
-  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  charged_domain TEXT CHECK(charged_domain IS NULL OR length(charged_domain) > 0),
-  UNIQUE(crawl_id, url),
-  FOREIGN KEY (crawl_id) REFERENCES crawl_runs(id) ON DELETE CASCADE
 );
 
 CREATE TABLE crawl_domain_state (

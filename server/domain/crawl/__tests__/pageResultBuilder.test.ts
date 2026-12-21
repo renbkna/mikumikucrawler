@@ -1,37 +1,13 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
-import {
-	type CrawlOptions,
-	type CrawlPageData,
-	PAGE_TEXT_LIMITS,
-} from "../../../../shared/contracts/index.js";
+import { type CrawlPageData, PAGE_TEXT_LIMITS } from "../../../../shared/contracts/index.js";
+import { queueItem } from "../../../__tests__/runtimeFixture.js";
 import type { ProcessedContent } from "../../../types.js";
-import type { QueueItem } from "../CrawlQueue.js";
 import type { CompletedPageData } from "../completion.js";
 import type { FetchResult } from "../FetchService.js";
 import { buildPageResult } from "../PageResultBuilder.js";
 
-const options: CrawlOptions = {
-	target: "https://example.com/",
-	crawlMethod: "full",
-	crawlDepth: 1,
-	crawlDelay: 0,
-	maxPages: 10,
-	maxPagesPerDomain: 0,
-	maxConcurrentRequests: 1,
-	retryLimit: 0,
-	dynamic: false,
-	respectRobots: false,
-	contentOnly: false,
-	saveMedia: true,
-};
-
-const item: QueueItem = {
-	url: "https://example.com/post",
-	domain: "example.com",
-	depth: 0,
-	retries: 0,
-	availableAt: 0,
-};
+const options = { contentOnly: false };
+const item = queueItem("https://example.com/post");
 
 const fetchResult: Extract<FetchResult, { type: "success" }> = {
 	type: "success",
@@ -57,9 +33,32 @@ function processed(overrides: Partial<ProcessedContent> = {}): ProcessedContent 
 }
 
 describe("page result projection", () => {
+	test("binary input retains extracted text and discovery provenance without inventing metadata", () => {
+		const parentUrl = "https://example.com/start";
+		const result = buildPageResult(
+			options,
+			{ ...item, parentUrl },
+			{ ...fetchResult, contentType: "application/pdf", content: Buffer.from("%PDF") },
+			processed({ metadata: {} }),
+		);
+		expect(result.pageData).toMatchObject({
+			content: null,
+			mainContent: "Processed body",
+			title: "",
+			description: "",
+		});
+		expect(result.eventPayload).toMatchObject({ parentUrl, title: "", description: "" });
+	});
+	test("invalid processed details cannot be published as a page", () => {
+		const invalid = processed({ analysis: { language: "en", wordCount: -1, readingTime: 1 } });
+		expect(() => buildPageResult(options, item, fetchResult, invalid)).toThrow(
+			/page event projection/i,
+		);
+	});
+
 	test.each([
 		[{ contentOnly: true }, null, 1],
-		[{ saveMedia: false }, "<main>Body</main>", 0],
+		[{ contentOnly: false }, "<main>Body</main>", 1],
 	] as const)("applies storage options %o", (override, expectedContent, expectedMedia) => {
 		const result = buildPageResult({ ...options, ...override }, item, fetchResult, processed());
 		expect(result.pageData.content).toBe(expectedContent);

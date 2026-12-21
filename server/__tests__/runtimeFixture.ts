@@ -1,4 +1,6 @@
 import pino from "pino";
+import type { CrawlOptions } from "../../shared/contracts/index.js";
+import type { QueueItem } from "../domain/crawl/CrawlQueue.js";
 import type { HttpClient } from "../outbound/HttpClient.js";
 
 export const silentLogger = pino({ level: "silent" });
@@ -31,4 +33,29 @@ export async function waitFor<T>(
 	}
 
 	throw new Error("Timed out waiting for condition");
+}
+
+export function createCrawlOptionsFixture(overrides: Partial<CrawlOptions> = {}): CrawlOptions {
+	return {
+		target: "https://example.com/",
+		followExternalLinks: false,
+		crawlDepth: 1,
+		crawlDelay: 200,
+		maxPages: 5,
+		maxPagesPerDomain: 0,
+		maxConcurrentRequests: 1,
+		retryLimit: 0,
+		dynamic: false,
+		respectRobots: false,
+		contentOnly: false,
+		countMedia: false,
+		...overrides,
+	};
+}
+
+export function queueItem(
+	url: string,
+	overrides: Partial<Pick<QueueItem, "depth" | "retries">> = {},
+): QueueItem {
+	return { url, domain: new URL(url).hostname, depth: 0, retries: 0, availableAt: 0, ...overrides };
 }

@@ -11,8 +11,4 @@ export class SingleFlight<K, V> {
 		this.inFlight.set(key, pending);
 		return pending;
 	}
-
-	settled(): Promise<PromiseSettledResult<V>[]> {
-		return Promise.allSettled(this.inFlight.values());
-	}
 }

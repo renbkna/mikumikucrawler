@@ -1,0 +1,126 @@
+import { useCallback, useEffect, useRef } from "react";
+import { type CrawlRecoverySnapshot, isResumableCrawlStatus } from "../../shared/contracts";
+import { deleteCrawl, listResumableCrawls, resumeCrawl as resumeCrawlRequest } from "../api/crawls";
+import { isActiveRunPhase, isSavedMutation } from "./crawlControllerState";
+import { recoverCrawl, settleRequest, type useCrawlCommands } from "./useCrawlCommands";
+
+export async function drainQueuedRefreshes(
+	state: { queued: boolean },
+	refresh: () => Promise<void>,
+): Promise<void> {
+	do {
+		state.queued = false;
+		await refresh();
+	} while (state.queued);
+}
+
+export function useSavedCrawls(
+	{
+		state,
+		stateRef,
+		dispatch,
+		executeCommand,
+		getControllerLifetimeSignal,
+	}: ReturnType<typeof useCrawlCommands>,
+	onResumeSnapshot: (snapshot: CrawlRecoverySnapshot, source: "accepted" | "conflict") => void,
+) {
+	const refreshJob = useRef<{ controller: AbortController; queued: boolean } | null>(null);
+	const cancelResumableRefresh = useCallback(() => {
+		const job = refreshJob.current;
+		if (!job) return;
+		refreshJob.current = null;
+		job.queued = false;
+		job.controller.abort();
+	}, []);
+	// A list read never blocks a user command. Mutations retire a read before it can restore a stale row.
+	const refreshResumableSessions = useCallback(async () => {
+		if (isSavedMutation(stateRef.current.pendingCommand)) return;
+		if (refreshJob.current) {
+			refreshJob.current.queued = true;
+			return;
+		}
+		const job = { controller: new AbortController(), queued: false };
+		refreshJob.current = job;
+		const signal = AbortSignal.any([getControllerLifetimeSignal(), job.controller.signal]);
+		try {
+			await drainQueuedRefreshes(job, async () => {
+				dispatch({ type: "resumableSessionsLoading" });
+				const result = await settleRequest(() => listResumableCrawls(signal));
+				if (signal.aborted || refreshJob.current !== job) return;
+				dispatch(
+					result.ok
+						? { type: "resumableSessionsLoaded", sessions: result.data }
+						: { type: "resumableSessionsFailed", error: result.error },
+				);
+			});
+		} finally {
+			if (refreshJob.current === job) refreshJob.current = null;
+		}
+	}, [getControllerLifetimeSignal, dispatch, stateRef]);
+	useEffect(() => {
+		void refreshResumableSessions();
+		return cancelResumableRefresh;
+	}, [cancelResumableRefresh, refreshResumableSessions]);
+
+	// A command, recovery or the live stream can be first to report settlement.
+	const settledId = isActiveRunPhase(state.runPhase) ? null : state.activeCrawlId;
+	useEffect(() => {
+		if (settledId) void refreshResumableSessions();
+	}, [settledId, refreshResumableSessions]);
+
+	const resumeCrawl = useCallback(
+		async (sessionId: string) => {
+			const outcome = await executeCommand("resume", {
+				request: async (signal) => {
+					cancelResumableRefresh();
+					const result = await settleRequest(() => resumeCrawlRequest(sessionId, signal));
+					if (result.ok || signal.aborted) return result;
+					// An explicit rejection cannot establish a new selection. Another client
+					// may have changed the currently displayed run, so refresh it in place.
+					if (result.status === 404 || result.status === 409) {
+						dispatch({ type: "resumableSessionUnavailable", sessionId });
+						if (result.status === 409 && stateRef.current.activeCrawlId === sessionId) {
+							const current = await recoverCrawl(sessionId, signal);
+							if (!signal.aborted && current.ok) onResumeSnapshot(current.data, "conflict");
+						}
+						return result;
+					}
+					if (
+						result.status !== undefined &&
+						(result.status < 500 || result.status === 503 || result.status === 507)
+					)
+						return result;
+					const recovery = await recoverCrawl(sessionId, signal);
+					return recovery.ok && !isResumableCrawlStatus(recovery.data.crawl.status)
+						? recovery
+						: result;
+				},
+				onSuccess: (snapshot) => onResumeSnapshot(snapshot, "accepted"),
+			});
+			return outcome?.ok === true;
+		},
+		[onResumeSnapshot, cancelResumableRefresh, executeCommand, dispatch, stateRef],
+	);
+
+	const deleteResumableSession = useCallback(
+		async (sessionId: string) => {
+			const outcome = await executeCommand("delete", {
+				request: (signal) => {
+					cancelResumableRefresh();
+					return deleteCrawl(sessionId, signal);
+				},
+				onSuccess: () => dispatch({ type: "resumableSessionDeleted", sessionId }),
+			});
+			// The server returns a bounded list. Deletion can reveal another saved run.
+			if (outcome?.ok) void refreshResumableSessions();
+			return outcome?.ok === true;
+		},
+		[cancelResumableRefresh, dispatch, executeCommand, refreshResumableSessions],
+	);
+
+	return {
+		refreshResumableSessions,
+		deleteResumableSession,
+		resumeCrawl,
+	};
+}

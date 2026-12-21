@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { silentLogger, successfulHtmlHttpClient } from "../../__tests__/runtimeFixture.js";
 import {
 	createCrawlOptionsFixture,
-	createInMemoryStorage,
-} from "../../__tests__/storageFixture.js";
+	silentLogger,
+	successfulHtmlHttpClient,
+} from "../../__tests__/runtimeFixture.js";
+import { createInMemoryStorage } from "../../__tests__/storageFixture.js";
 import { CrawlManager } from "../../runtime/CrawlManager.js";
 import { EventStream } from "../../runtime/EventStream.js";
 import { routeServicesPlugin } from "../context.js";

@@ -57,6 +57,20 @@ describe("normalizeCanonicalHttpUrl", () => {
 		});
 	});
 
+	test("preserves a port that is only the default for the other scheme", () => {
+		for (const target of ["https://example.com:80/path", "http://example.com:443/path"]) {
+			expect(normalizeCanonicalHttpUrl(target)).toEqual({ url: target });
+		}
+	});
+	test("parses embedded schemes and host:port paths as part of the target", () => {
+		for (const target of [
+			"example.com/go?next=https://other.example/",
+			"example.com/path:123",
+			"example.com:8080?url=http://other.example/",
+		]) {
+			expect(normalizeCanonicalHttpUrl(target)).toEqual({ url: new URL(`http://${target}`).href });
+		}
+	});
 	test("preserves non-default ports", () => {
 		expect(normalizeCanonicalHttpUrl("http://example.com:8080/path")).toEqual({
 			url: "http://example.com:8080/path",
@@ -157,6 +171,9 @@ describe("normalizeCanonicalHttpUrl", () => {
 });
 
 describe("validatePublicHttpUrl", () => {
+	test("passes parser errors back to the caller", () => {
+		expect(validatePublicHttpUrl("http://[")).toEqual({ error: "Invalid URL format" });
+	});
 	test("accepts normal DNS hostnames", () => {
 		expect(validatePublicHttpUrl("https://example.com/page")).toEqual({
 			url: "https://example.com/page",

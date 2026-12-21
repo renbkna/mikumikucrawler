@@ -12,6 +12,11 @@ describe("page decision policy", () => {
 	test("requires readable content for HTML but preserves explicit non-HTML representations", () => {
 		expect(hasUsablePageContent("text/html", "   ")).toBe(false);
 		expect(hasUsablePageContent("text/html", "article")).toBe(true);
+		for (const label of ["Loading", "Loading…", "loading . . .", "Loading..."]) {
+			expect(hasUsablePageContent("text/html", label)).toBe(false);
+			expect(hasUsablePageContent("application/json", label)).toBe(true);
+		}
+		expect(hasUsablePageContent("text/html", "Loading… a guide to progress indicators")).toBe(true);
 		expect(hasUsablePageContent("application/pdf", "")).toBe(true);
 	});
 
@@ -22,6 +27,37 @@ describe("page decision policy", () => {
 		});
 	});
 
+	test("directive parameters and foreign scopes do not restrict this crawler", () => {
+		for (const value of [
+			"max-snippet: none",
+			"max-video-preview: none",
+			"unavailable_after: none",
+			"max-image-preview:none",
+			"max-image-preview: none",
+			"otherbot: noindex, nofollow",
+			"otherbot: none",
+			"not-noindex",
+		]) {
+			expect(parseRobotsDirectives(value, "MikuCrawler")).toEqual({
+				noindex: false,
+				nofollow: false,
+			});
+		}
+		expect(
+			parseRobotsDirectives(
+				"otherbot: noindex, MIKUCRAWLER: nofollow, max-image-preview:none",
+				"MikuCrawler",
+			),
+		).toEqual({ noindex: false, nofollow: true });
+		expect(parseRobotsDirectives("otherbot: nofollow, *: noindex", "MikuCrawler")).toEqual({
+			noindex: true,
+			nofollow: false,
+		});
+		expect(parseRobotsDirectives("max-image-preview:none, nofollow")).toEqual({
+			noindex: false,
+			nofollow: true,
+		});
+	});
 	test("merges meta robots and X-Robots-Tag directives", () => {
 		expect(mergeRobotsDirectives("noindex", "nofollow")).toEqual({
 			noindex: true,
@@ -33,6 +69,10 @@ describe("page decision policy", () => {
 		expect(isSoft404("About", "Hello world", 50)).toBe(false);
 	});
 
+	test("only treats a standalone 404 status as a missing-page signal", () => {
+		expect(isSoft404("404", "Try another URL", 60)).toBe(true);
+		expect(isSoft404("Room 404", "Order 4041", 60)).toBe(false);
+	});
 	test("classifies short keyword content as soft 404", () => {
 		expect(isSoft404("Not found", "Page not found", 80)).toBe(true);
 	});
@@ -73,4 +113,34 @@ describe("page decision policy", () => {
 			),
 		).toBe(false);
 	});
+});
+
+test.each([
+	["none", true, true],
+	["NOFOLLOW  noindex", true, true],
+	["NOINDEX", true, false],
+	["nofollow", false, true],
+	["someone: none, *: NoFollow", false, true],
+	["MikuCrawler : noindex, other: none", true, false],
+	["other: nofollow, MIKUCRAWLER: noindex, nofollow", true, true],
+	["max-snippet: 8, max-video-preview:0, unavailable_after: 12:00, noindex", true, false],
+	["none: none", false, false],
+] as const)("applies only the matching header directives in %s", (header, noindex, nofollow) => {
+	expect(parseRobotsDirectives(header, "MikuCrawler")).toEqual({ noindex, nofollow });
+});
+
+test("distinguishes empty responses, navigable shells and short missing-page messages", () => {
+	expect(isSoft404("", " ", 0)).toBe(false);
+	expect(isSoft404("", " ", 499)).toBe(true);
+	expect(isSoft404("", " ", 500)).toBe(false);
+	expect(isSoft404("", " ", 499, 1)).toBe(false);
+	for (const message of [" ERROR  404! ", "404 Error.", "This PAGE DOES NOT EXIST"]) {
+		expect(isSoft404("help", message, 2999)).toBe(true);
+		expect(isSoft404(message, "help", 2999)).toBe(true);
+		expect(isSoft404(message, "help", 3000)).toBe(false);
+	}
+	expect(isSoft404("help", `${"x".repeat(1000)} not found`, 2500)).toBe(false);
+	expect(isClientErrorShell("APPLICATION ERROR:", "a client-side\nexception has occurred")).toBe(
+		true,
+	);
 });

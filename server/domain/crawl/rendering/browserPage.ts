@@ -1,16 +1,17 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "playwright";
+import { MAX_EXTRACTED_LINKS_PER_PAGE } from "../../../../shared/links.js";
 import { DYNAMIC_RENDERER_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
+import {
+	MAIN_CONTENT_NOISE_SELECTOR,
+	NAVIGATION_SELECTOR,
+} from "../../../processors/extractionUtils.js";
 import { onAbort, raceAbort } from "../../../utils/abort.js";
 import { OperationTimeoutError, runWithTimeout } from "../../../utils/timeout.js";
+import { hasReadableHtmlText } from "../PageDecisionPolicy.js";
+import type { RenderedSnapshot } from "./contracts.js";
 
 export const MAX_RENDERED_DOM_NODES = 50_000;
-
-export interface RenderedSnapshot {
-	content: string;
-	description: string;
-	effectiveUrl: string;
-	title: string;
-}
 
 /** Playwright reports these conditions only through error text; this is the one place that reads it. */
 const CLOSED_TARGET_MARKER = "Target page, context or browser has been closed";
@@ -38,13 +39,96 @@ export function isRecoverableBrowserError(err: unknown): boolean {
 	return messageIncludesAny(err, TRANSIENT_BROWSER_MARKERS);
 }
 
+// An app shell can paint controls before it fills in the content. Already readable
+// pages pass immediately. After a blank or a consent action, sample until stable.
+export function waitForReadableBody(
+	page: Page,
+	stage: "navigation" | "consent",
+	signal?: AbortSignal,
+) {
+	const timeoutMs = DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS.CONTENT_READY;
+	return runPageOperationWithDeadline({
+		page,
+		timeoutMs,
+		operationName: "Rendered content readiness",
+		...(signal ? { signal } : {}),
+		run: async (operationSignal) => {
+			const pollMs = 100;
+			// Leave a poll interval for the last evaluation to finish before the hard deadline.
+			const deadline = performance.now() + timeoutMs - pollMs;
+			let previous: string | undefined;
+			let changedAt = 0;
+			while (performance.now() < deadline) {
+				operationSignal.throwIfAborted();
+				let text = "";
+				let navigation = "";
+				try {
+					text = (
+						await page.evaluate(readBoundedDocumentText, {
+							maxChars: 2048,
+							maxNodes: MAX_RENDERED_DOM_NODES,
+							visibleOnly: true,
+							exclude: MAIN_CONTENT_NOISE_SELECTOR,
+						})
+					).trim();
+					if (!text)
+						navigation = await page.evaluate(readNavigationSample, {
+							selector: NAVIGATION_SELECTOR,
+							limit: MAX_EXTRACTED_LINKS_PER_PAGE,
+						});
+				} catch (error) {
+					// A navigation can replace the execution context between samples.
+					if (isClosedBrowserTargetError(error) || !isRecoverableBrowserError(error)) throw error;
+				}
+				if (!hasReadableHtmlText(text)) text = "";
+				if (text && previous === undefined && stage === "navigation") return;
+				const sample = text ? `text:${text}` : navigation ? `links:${navigation}` : "";
+				if (sample !== previous) {
+					previous = sample;
+					changedAt = performance.now();
+				} else if (sample && performance.now() - changedAt >= 300) return;
+				// The final snapshot and normal content checks decide empty or changing pages.
+				if (performance.now() + pollMs >= deadline) return;
+				await sleep(pollMs, undefined, { signal: operationSignal });
+			}
+		},
+	});
+}
+
+// A stable visible menu is useful even without article text. An app still
+// mounting its main region or reporting progress gets the full readiness window.
+function readNavigationSample({ selector, limit }: { selector: string; limit: number }): string {
+	if (
+		document.readyState === "loading" ||
+		document.querySelector("[aria-busy=true],[role=progressbar],[role=status]")
+	)
+		return "";
+	const main = document.querySelector("main,[role=main]");
+	const links: string[] = [];
+	for (let i = 0; i < Math.min(document.links.length, limit); i++) {
+		const link = document.links[i];
+		if (
+			!(link instanceof HTMLAnchorElement) ||
+			(main && !main.contains(link)) ||
+			!link.closest(selector) ||
+			!link.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+			!/^https?:$/.test(link.protocol)
+		)
+			continue;
+		links.push(link.href.slice(0, 256));
+		if (links.length === 16) break;
+	}
+	return links.length ? JSON.stringify(links) : "";
+}
+
 export function readBoundedDocumentText(options: {
 	maxChars: number;
 	maxNodes: number;
 	visibleOnly: boolean;
+	exclude?: string;
 }): string {
 	const body = document.body;
-	if (!body) return "";
+	if (!body || (options.exclude && document.readyState === "loading")) return "";
 
 	const walker = document.createTreeWalker(body, NodeFilter.SHOW_ALL);
 	let text = "";
@@ -56,13 +140,16 @@ export function readBoundedDocumentText(options: {
 		if (node.nodeType !== Node.TEXT_NODE || !node.nodeValue) continue;
 		if (options.visibleOnly) {
 			const parent = node.parentElement;
-			if (!parent || parent.hidden || parent.getClientRects().length === 0) continue;
-			const style = getComputedStyle(parent);
-			if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+			if (!parent || parent.hidden || (options.exclude && parent.closest(options.exclude)))
 				continue;
-			}
+			if (
+				!parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+				getComputedStyle(parent).display !== "contents"
+			)
+				continue;
 		}
-		if (text.length > 0) text += " ";
+		// Match DOM textContent for indexing. Consent matching needs word separators.
+		if (!options.exclude && text.length > 0) text += " ";
 		text += node.nodeValue.slice(0, options.maxChars - text.length);
 	}
 	return text;
@@ -80,7 +167,7 @@ export async function openBrowserPageWithRetry(
 		signal?.throwIfAborted();
 		throw new Error("Browser page acquisition completed after renderer ownership ended");
 	};
-	const acquire = () => raceAbort(createPage().then(accept), signal);
+	const acquire = () => createPage().then(accept);
 	try {
 		return await acquire();
 	} catch (error) {
@@ -142,36 +229,37 @@ export async function extractRenderedSnapshot(
 							title: document.title || "",
 						};
 					}
-					let upperBound = 0;
+					// Bound the walk before serialization. Count the resulting markup literally
+					// because the browser has already escaped it.
+					let remaining = maxBytes;
 					let visitedNodes = 0;
-					const addSerializedText = (value: string, attribute = false) => {
+					const charge = (value: string, mode: "text" | "attribute" | "markup" = "text") => {
+						// Charge one byte per code unit up front. Only escapes and non-ASCII text cost more.
+						let budget = remaining - value.length;
+						if (budget < 0) return false;
 						for (let index = 0; index < value.length; index++) {
-							const codeUnit = value.charCodeAt(index);
-							if (codeUnit <= 0x7f) {
-								upperBound +=
-									codeUnit === 0x26
-										? 5
-										: codeUnit === 0x3c || codeUnit === 0x3e
-											? 4
-											: attribute && codeUnit === 0x22
-												? 6
-												: 1;
-							} else if (codeUnit <= 0x7ff) {
-								upperBound += 2;
-							} else if (
-								codeUnit >= 0xd800 &&
-								codeUnit <= 0xdbff &&
-								index + 1 < value.length &&
-								value.charCodeAt(index + 1) >= 0xdc00 &&
-								value.charCodeAt(index + 1) <= 0xdfff
-							) {
-								upperBound += 4;
-								index += 1;
-							} else {
-								upperBound += 3;
+							const code = value.charCodeAt(index);
+							if (code <= 0x7f) {
+								if (mode === "markup") continue;
+								if (code === 0x26) budget -= 4;
+								else if (code === 0x3c || code === 0x3e) budget -= 3;
+								else if (mode === "attribute" && code === 0x22) budget -= 5;
+								else continue;
+							} else if (code <= 0x7ff) budget--;
+							else {
+								budget -= 2;
+								// A pair occupies four bytes, including the two already charged.
+								if (
+									code >= 0xd800 &&
+									code <= 0xdbff &&
+									value.charCodeAt(index + 1) >= 0xdc00 &&
+									value.charCodeAt(index + 1) <= 0xdfff
+								)
+									index++;
 							}
-							if (upperBound > maxBytes) return false;
+							if (budget < 0) return false;
 						}
+						remaining = budget;
 						return true;
 					};
 					const stack: Node[] = [root];
@@ -182,22 +270,22 @@ export async function extractRenderedSnapshot(
 						if (visitedNodes > maxNodes) return "tooLarge" as const;
 						if (node.nodeType === Node.ELEMENT_NODE) {
 							const element = node as Element;
-							upperBound += 5;
-							if (!addSerializedText(element.tagName) || !addSerializedText(element.tagName)) {
+							remaining -= 5;
+							if (!charge(element.tagName) || !charge(element.tagName)) {
 								return "tooLarge" as const;
 							}
 							for (const attribute of element.attributes) {
-								upperBound += 4;
-								if (!addSerializedText(attribute.name)) return "tooLarge" as const;
-								if (!addSerializedText(attribute.value, true)) return "tooLarge" as const;
+								remaining -= 4;
+								if (!charge(attribute.name)) return "tooLarge" as const;
+								if (!charge(attribute.value, "attribute")) return "tooLarge" as const;
 							}
 						} else if (node.nodeType === Node.COMMENT_NODE) {
-							upperBound += 7;
-							if (!addSerializedText(node.nodeValue ?? "")) return "tooLarge" as const;
-						} else if (!addSerializedText(node.nodeValue ?? "")) {
+							remaining -= 7;
+							if (!charge(node.nodeValue ?? "")) return "tooLarge" as const;
+						} else if (!charge(node.nodeValue ?? "")) {
 							return "tooLarge" as const;
 						}
-						if (upperBound > maxBytes) return "tooLarge" as const;
+						if (remaining < 0) return "tooLarge" as const;
 						for (let index = node.childNodes.length - 1; index >= 0; index--) {
 							const child = node.childNodes[index];
 							if (child) stack.push(child);
@@ -205,30 +293,50 @@ export async function extractRenderedSnapshot(
 					}
 
 					const content = root.outerHTML;
-					let contentLength = 0;
-					for (let index = 0; index < content.length; index++) {
-						const codeUnit = content.charCodeAt(index);
-						if (codeUnit <= 0x7f) {
-							contentLength += 1;
-						} else if (codeUnit <= 0x7ff) {
-							contentLength += 2;
-						} else if (
-							codeUnit >= 0xd800 &&
-							codeUnit <= 0xdbff &&
-							index + 1 < content.length &&
-							content.charCodeAt(index + 1) >= 0xdc00 &&
-							content.charCodeAt(index + 1) <= 0xdfff
-						) {
-							contentLength += 4;
-							index += 1;
-						} else {
-							contentLength += 3;
-						}
-						if (contentLength > maxBytes) return "tooLarge" as const;
-					}
+					remaining = maxBytes;
+					// At most three UTF-8 bytes per UTF-16 code unit.
+					if (content.length * 3 > maxBytes && !charge(content, "markup"))
+						return "tooLarge" as const;
 
+					// Preserve the exact source. Only build a separate extraction copy when
+					// computed styles hide text that a static parser cannot identify.
+					let analysisHtml: string | undefined;
+					if (document.body) {
+						const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+						const hidden: number[] = [];
+						let index = 0;
+						while (texts.nextNode()) {
+							const node = texts.currentNode;
+							const parent = node.parentElement;
+							if (
+								parent &&
+								node.nodeValue?.trim() &&
+								!parent.closest("script,style,template,noscript") &&
+								!parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+								getComputedStyle(parent).display !== "contents"
+							)
+								hidden.push(index);
+							index++;
+						}
+						if (hidden.length) {
+							const copy = root.cloneNode(true) as Element;
+							const body = copy.querySelector("body");
+							if (!body) throw new Error("Missing rendered body");
+							const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+							let position = 0;
+							for (const skip of hidden) {
+								while (position <= skip) {
+									if (!walker.nextNode()) throw new Error("Rendered copy lost text nodes");
+									position++;
+								}
+								walker.currentNode.nodeValue = "";
+							}
+							analysisHtml = copy.outerHTML;
+						}
+					}
 					return {
 						content,
+						...(analysisHtml !== undefined ? { analysisHtml } : {}),
 						description:
 							document.querySelector('meta[name="description"]')?.getAttribute("content") || "",
 						effectiveUrl: window.location.href,

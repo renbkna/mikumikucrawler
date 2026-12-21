@@ -1,0 +1,199 @@
+::selection {
+	color: var(--ink);
+	background: var(--mint);
+}
+.sound {
+	position: relative;
+	--meter: var(--miku-pink);
+}
+.sound input {
+	width: 6.25rem;
+	margin-right: 0.85rem;
+	height: 2.75rem;
+	cursor: pointer;
+	border-radius: 0.6rem;
+}
+.level-hint {
+	position: absolute;
+	pointer-events: none;
+	top: calc(100% - 2px);
+	left: 60%;
+	padding: 0.16rem 0.52rem;
+	transform: translateX(-50%);
+	z-index: 2;
+	background: var(--ink);
+	color: white;
+	font: 500 0.78rem / 1.5 var(--font-mono);
+	border-radius: 0.55rem;
+	visibility: hidden;
+}
+.sound input:is(:focus-visible, :active) + .level-hint {
+	visibility: visible;
+}
+@media (hover: hover) {
+	.sound input:hover + .level-hint {
+		visibility: visible;
+	}
+}
+@media (forced-colors: none) {
+	:is(.sound, .settings-range) input {
+		appearance: none;
+		background: transparent;
+		--track: linear-gradient(to right, var(--meter) var(--level), #ffecf1 var(--level));
+		--cap: url("./slider-star.svg") center / contain no-repeat;
+	}
+	:is(.sound, .settings-range) input::-webkit-slider-runnable-track {
+		height: 11px;
+		background: var(--track);
+		border: 2px solid var(--ink);
+		border-radius: 1rem;
+	}
+	:is(.sound, .settings-range) input::-moz-range-track {
+		height: 7px;
+		background: var(--track);
+		border: 2px solid var(--ink);
+		border-radius: 1rem;
+	}
+	:is(.sound, .settings-range) input::-webkit-slider-thumb {
+		appearance: none;
+		background: var(--cap);
+		width: 24px;
+		height: 24px;
+		margin-top: -8.5px;
+	}
+	:is(.sound, .settings-range) input::-moz-range-thumb {
+		width: 24px;
+		height: 24px;
+		border: 0;
+		background: var(--cap);
+	}
+	.sound[data-muted="true"] input {
+		filter: grayscale(1);
+	}
+	.sound input:focus-visible {
+		outline-offset: -2px;
+	}
+}
+:where(.topbar, .cinema-controls) :is(.icon-btn, .saved, .sound button),
+.config-trigger {
+	border-radius: 0.85rem;
+}
+:where(.topbar, .cinema-controls) :is(.icon-btn, .saved, .sound button):hover,
+.config-trigger:hover {
+	background: #ffe6ef;
+}
+.launch-form[data-ready="true"] .target-field:where(:not(:focus-within)) {
+	box-shadow:
+		3px 4px var(--ink),
+		inset 0 0 0 4px var(--mint);
+}
+.launch-form .target-field:has([aria-invalid="true"]) {
+	border-color: var(--miku-pink);
+}
+.launch-actions .primary {
+	background-image: linear-gradient(#fff2, transparent 56%);
+}
+.launch-actions .sticker {
+	overflow: visible;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.folder-note,
+	.mix-a,
+	.mix-b,
+	.mix-heart,
+	[data-art="gear"] {
+		transition:
+			translate 0.24s cubic-bezier(0.2, 0.8, 0.25, 1.3),
+			rotate 0.32s ease-out;
+	}
+	.saved:is(:hover, :focus-visible) .folder-note {
+		translate: 0 -6px;
+	}
+	.icon-btn:is(:hover, :focus-visible) .mix-a {
+		translate: 0 20px;
+	}
+	.icon-btn:is(:hover, :focus-visible) .mix-b {
+		translate: 0 9px;
+	}
+	.icon-btn:is(:hover, :focus-visible) .mix-heart {
+		translate: 0 -23px;
+	}
+	.config-trigger:is(:hover, :focus-visible) [data-art="gear"] {
+		rotate: 60deg;
+	}
+	.ear-heart {
+		transform-origin: 0 0;
+		animation: heartbeat 0.45s ease-out;
+	}
+	.sound button:is(:hover, :focus-visible) .ear-heart {
+		animation: heartbeat 0.65s ease-in-out 2;
+	}
+	.launch-form[data-ready="true"] [data-art="web"] {
+		animation: turn-globe 0.5s ease-out;
+	}
+	.launch-form[data-ready="true"] .primary:is(:hover, :focus-visible) .beam-wing {
+		transform-origin: 22px 33px;
+		animation: flap 0.38s ease-in-out 2;
+	}
+	.launch-form[data-ready="true"] .primary:is(:hover, :focus-visible) .rays {
+		animation: gleam 0.38s ease-in-out 2;
+	}
+	.launch-form[data-ready="true"] .secondary:is(:hover, :focus-visible) [data-art="quick"] {
+		animation: charge-bolt 0.45s ease-out;
+	}
+	.sleepy-miku {
+		animation: peek-out 0.55s cubic-bezier(0.22, 0.78, 0.26, 1.22);
+	}
+}
+@keyframes heartbeat {
+	35% {
+		transform: translate(32px, 31px) scale(0.93);
+	}
+	60% {
+		transform: translate(32px, 31px) scale(0.65);
+	}
+	80% {
+		transform: translate(32px, 31px) scale(0.83);
+	}
+}
+@keyframes turn-globe {
+	35% {
+		rotate: -15deg;
+	}
+	70% {
+		rotate: 9deg;
+	}
+}
+@keyframes flap {
+	48% {
+		rotate: 29deg;
+	}
+}
+@keyframes gleam {
+	50% {
+		translate: 0 -4px;
+		opacity: 0.5;
+	}
+}
+@keyframes charge-bolt {
+	28% {
+		translate: 3px -4px;
+	}
+	45% {
+		translate: -3px 4px;
+	}
+	65% {
+		translate: 1px -1px;
+	}
+}
+@keyframes spin-vinyl {
+	to {
+		rotate: 1turn;
+	}
+}
+@keyframes peek-out {
+	from {
+		translate: 0 30%;
+		opacity: 0;
+	}
+}

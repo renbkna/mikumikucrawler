@@ -11,7 +11,7 @@ const LANGUAGE_CODES: Record<string, string> = {
 	jpn: "ja",
 	cmn: "zh",
 	kor: "ko",
-	ara: "ar",
+	arb: "ar",
 	nld: "nl",
 	pol: "pl",
 	tur: "tr",
@@ -25,13 +25,14 @@ const LANGUAGE_CODES: Record<string, string> = {
 	hun: "hu",
 	fin: "fi",
 	dan: "da",
-	nor: "no",
+	nob: "no",
+	nno: "no",
 };
 
 export function analyzeContent(text: string) {
 	const cleanText = text.trim();
 	const wordCount = cleanText ? cleanText.split(/\s+/).length : 0;
-	const detected = franc(cleanText, { minLength: 10 });
+	const detected = franc(cleanText);
 	return {
 		wordCount,
 		readingTime: Math.ceil(wordCount / 200),

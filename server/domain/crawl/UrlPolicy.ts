@@ -16,14 +16,10 @@ export interface CrawlUrlIdentity {
 export type CrawlUrlIdentityResult = CrawlUrlIdentity | { error: string };
 
 export type UrlRejectionReason =
-	| "missing-url"
-	| "invalid-url"
-	| "resource-extension"
-	| "external-link"
-	| "ssrf-blocked";
+	"missing-url" | "invalid-url" | "resource-extension" | "external-link" | "ssrf-blocked";
 
-export type NormalizedDiscoveredLink = {
-	link: { url: string; nofollow: boolean };
+type NormalizedDiscoveredLink = {
+	nofollow: boolean;
 	identity: CrawlUrlIdentity;
 };
 
@@ -53,15 +49,10 @@ export function isCanonicalDomainBudgetKey(domain: string): boolean {
 export function normalizeDiscoveredLink(
 	link: ExtractedLink,
 	options: CrawlOptions,
-	documentUrl: string,
+	document: CrawlUrlIdentity,
 ): NormalizedDiscoveredLink | { error: string; reason: UrlRejectionReason } {
 	if (!link.url) {
 		return { error: "Missing URL", reason: "missing-url" };
-	}
-
-	const currentIdentity = getCrawlUrlIdentity(documentUrl);
-	if ("error" in currentIdentity) {
-		return { error: "Invalid document URL", reason: "invalid-url" };
 	}
 
 	const identity = getCrawlUrlIdentity(link.url);
@@ -81,19 +72,13 @@ export function normalizeDiscoveredLink(
 		};
 	}
 
-	const isInternal = identity.originKey === currentIdentity.originKey;
-	if (options.crawlMethod !== "full" && !isInternal) {
+	const isInternal = identity.originKey === document.originKey;
+	if (!options.followExternalLinks && !isInternal) {
 		return {
-			error: "External links require full crawl mode",
+			error: "External links are disabled",
 			reason: "external-link",
 		};
 	}
 
-	return {
-		identity,
-		link: {
-			url: identity.canonicalUrl,
-			nofollow: Boolean(link.nofollow),
-		},
-	};
+	return { identity, nofollow: Boolean(link.nofollow) };
 }

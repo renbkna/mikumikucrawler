@@ -1,7 +1,7 @@
-import { t } from "elysia";
 import type { Static } from "typebox";
+import * as t from "typebox/type";
 import { API_LIST_LIMIT_BOUNDS } from "./http.js";
-import { maxUtf16LengthForCodePoints, PAGE_TEXT_LIMITS } from "./pageData.js";
+import { PAGE_TEXT_LIMITS } from "./pageData.js";
 import { StoredPageIdSchema } from "./schemas.js";
 
 /** Maximum editable search text accepted by the API and browser. */
@@ -11,14 +11,14 @@ export const SearchResultSchema = t.Object({
 	id: StoredPageIdSchema,
 	url: t.String(),
 	title: t.String({
-		maxLength: maxUtf16LengthForCodePoints(PAGE_TEXT_LIMITS.summaryTextCharacters),
+		maxLength: PAGE_TEXT_LIMITS.summaryTextCharacters,
 	}),
 	description: t.String({
-		maxLength: maxUtf16LengthForCodePoints(PAGE_TEXT_LIMITS.summaryTextCharacters),
+		maxLength: PAGE_TEXT_LIMITS.summaryTextCharacters,
 	}),
 	domain: t.String(),
 	snippet: t.String({
-		maxLength: maxUtf16LengthForCodePoints(PAGE_TEXT_LIMITS.searchSnippetCharacters),
+		maxLength: PAGE_TEXT_LIMITS.searchSnippetCharacters,
 	}),
 });
 

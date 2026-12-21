@@ -1,6 +1,11 @@
-import { Download, Music2 } from "lucide-react";
 import type { CrawlExportFormat } from "../../shared/contracts/index.js";
 import { Modal } from "./Modal";
+import { Sticker } from "./Sticker";
+
+const formats = [
+	["json", "JSON Format", "code", "Includes page content when saved."],
+	["csv", "CSV Format", "pages", "Page metadata for spreadsheets."],
+] as const;
 
 interface ExportDialogProps {
 	onClose: () => void;
@@ -9,50 +14,41 @@ interface ExportDialogProps {
 
 export function ExportDialog({ onClose, onExport }: Readonly<ExportDialogProps>) {
 	return (
-		<Modal labelledBy="export-dialog-title" size="md" onClose={onClose}>
-			<h2
-				id="export-dialog-title"
-				className="mb-4 text-xl font-bold gradient-text flex items-center gap-2"
-			>
-				<Music2 className="text-miku-teal" size={18} />
+		<Modal
+			labelledBy="export-dialog-title"
+			size="md"
+			onClose={(value) => {
+				if (value === "json" || value === "csv") onExport(value);
+				onClose();
+			}}
+		>
+			<h2 id="export-dialog-title" className="dialog-heading">
+				<Sticker name="record" size={26} />
 				Export Crawled Data
 			</h2>
 
-			<div className="space-y-3">
-				<button
-					type="button"
-					onClick={() => {
-						onExport("json");
-						onClose();
-					}}
-					className="flex items-center justify-between w-full p-4 border border-miku-teal/25 rounded-xl bg-white/65 hover:bg-miku-teal/5 hover:border-miku-teal/40 focus:ring-2 focus:ring-miku-teal/20 transition-colors group"
-				>
-					<span className="font-bold text-miku-text flex items-center gap-2">JSON Format</span>
-					<Download className="w-5 h-5 text-miku-teal group-hover:scale-110 transition-transform" />
-				</button>
-
-				<button
-					type="button"
-					onClick={() => {
-						onExport("csv");
-						onClose();
-					}}
-					className="flex items-center justify-between w-full p-4 border border-miku-pink/25 rounded-xl bg-white/65 hover:bg-miku-pink/5 hover:border-miku-pink/40 focus:ring-2 focus:ring-miku-pink/20 transition-colors group"
-				>
-					<span className="font-bold text-miku-text flex items-center gap-2">CSV Format</span>
-					<Download className="w-5 h-5 text-miku-pink group-hover:scale-110 transition-transform" />
-				</button>
-			</div>
-
-			<div className="flex justify-end mt-6">
-				<button
-					type="button"
-					onClick={onClose}
-					className="px-6 py-2.5 text-miku-text/60 font-bold hover:bg-miku-pink/10 rounded-xl transition-colors"
-				>
+			<form method="dialog" className="export-choices">
+				{formats.map(([format, name, icon, hint]) => (
+					<button
+						key={format}
+						type="submit"
+						className="export-choice"
+						value={format}
+						aria-labelledby={`${format}-title`}
+						aria-describedby={`${format}-description`}
+					>
+						<Sticker name={icon} size={32} />
+						<span>
+							<b id={`${format}-title`}>{name}</b>
+							<small id={`${format}-description`}>{hint}</small>
+						</span>
+						<Sticker name="download" size={21} />
+					</button>
+				))}
+				<button className="dialog-cancel" type="submit">
 					Cancel
 				</button>
-			</div>
+			</form>
 		</Modal>
 	);
 }

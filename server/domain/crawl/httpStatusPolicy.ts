@@ -1,6 +1,5 @@
 const RATE_LIMIT_STATUS_CODES = new Set([429, 503]);
 const ACCESS_BLOCKED_STATUS_CODES = new Set([401, 403]);
-const PERMANENT_FETCH_FAILURE_STATUS_CODES = new Set([404, 410, 501]);
 const TRANSIENT_FETCH_FAILURE_STATUS_CODES = new Set([408, 425, 500, 502, 504]);
 const ROBOTS_NO_RULES_STATUS_CODES = new Set([404, 410]);
 
@@ -10,10 +9,6 @@ export function isRateLimitedStatus(statusCode: number): boolean {
 
 export function isAccessBlockedStatus(statusCode: number): boolean {
 	return ACCESS_BLOCKED_STATUS_CODES.has(statusCode);
-}
-
-export function isPermanentFetchFailureStatus(statusCode: number): boolean {
-	return PERMANENT_FETCH_FAILURE_STATUS_CODES.has(statusCode);
 }
 
 export function isTransientFetchFailureStatus(statusCode: number): boolean {

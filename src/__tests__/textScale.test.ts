@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { appStyles as css } from "./appStyles";
 
-const [css, index] = await Promise.all([
-	readFile(new URL("../index.css", import.meta.url), "utf8"),
-	readFile(new URL("../../index.html", import.meta.url), "utf8"),
-]);
+const index = await readFile(new URL("../../index.html", import.meta.url), "utf8");
 
 test("the page opts into OS text scaling and leaves the root font size to the browser", () => {
 	expect(index).toContain('<meta name="text-scale" content="scale" />');

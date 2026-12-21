@@ -12,16 +12,18 @@ import {
 	type CrawlControllerState,
 	canStartCommand,
 	crawlControllerReducer,
+	crawlProgress,
 	createInitialCrawlControllerState,
 	getCrawlCommandAvailability,
 } from "../crawlControllerState";
-import { drainQueuedRefreshes, isStartOperationSettled } from "../useCrawlController";
+import { isStartOperationSettled } from "../useCrawlController";
+import { drainQueuedRefreshes } from "../useSavedCrawls";
 
 const options: CrawlOptions = {
 	target: "https://example.com/",
-	crawlMethod: "full",
+	followExternalLinks: true,
 	crawlDepth: 2,
-	crawlDelay: 100,
+	crawlDelay: 200,
 	maxPages: 10,
 	maxPagesPerDomain: 0,
 	maxConcurrentRequests: 2,
@@ -29,7 +31,7 @@ const options: CrawlOptions = {
 	dynamic: false,
 	respectRobots: true,
 	contentOnly: false,
-	saveMedia: false,
+	countMedia: false,
 };
 
 function counters(pagesScanned = 0): CrawlCounters {
@@ -103,6 +105,215 @@ function reduce(state: CrawlControllerState, action: CrawlControllerAction) {
 }
 
 describe("crawl controller state", () => {
+	test("the initial form and saved panel match the documented first launch", () => {
+		const state = createInitialCrawlControllerState();
+		expect(state.crawlOptions).toEqual({
+			target: "",
+			followExternalLinks: true,
+			crawlDepth: 2,
+			crawlDelay: 1000,
+			maxPages: 50,
+			maxPagesPerDomain: 0,
+			maxConcurrentRequests: 5,
+			retryLimit: 3,
+			dynamic: true,
+			respectRobots: true,
+			contentOnly: false,
+			countMedia: false,
+		});
+		expect(state.resumableSessions).toEqual({ items: [], isLoading: false, error: null });
+		expect(state.stats).toEqual(counters());
+	});
+
+	test.each([
+		["idle", true, false, false],
+		["starting", false, true, true],
+		["running", false, true, true],
+		["pausing", false, false, true],
+		["stopping", false, false, false],
+		["paused", true, false, false],
+		["interrupted", true, false, false],
+		["completed", true, false, false],
+		["stopped", true, false, false],
+		["failed", true, false, false],
+	] as const)("available controls during %s", (runPhase, canStart, canPause, canForceStop) => {
+		const state = { runPhase, pendingCommand: null };
+		expect(getCrawlCommandAvailability(state)).toEqual({
+			canStart,
+			canPause,
+			canForceStop,
+			isCrawling: !canStart,
+		});
+		expect(canStartCommand(state, "resume")).toBe(canStart);
+	});
+
+	test("a pending launch connects before a started frame and preserves a newer draft", () => {
+		const draft = { ...options, target: "https://next.example/" };
+		const launching = reduce(createInitialCrawlControllerState(), {
+			type: "crawlOptionsChanged",
+			crawlOptions: draft,
+		}).state;
+		const accepted = reduce(launching, {
+			type: "crawlAccepted",
+			kind: "start",
+			data: summary({ status: "pending" }),
+		}).state;
+		expect(accepted).toMatchObject({
+			connectionState: "connecting",
+			runPhase: "starting",
+			crawlOptions: draft,
+			activeCrawlOptions: options,
+		});
+		const connected = reduce(accepted, {
+			type: "connectionChanged",
+			connectionState: "connected",
+		}).state;
+		expect(connected.connectionState).toBe("connected");
+		const started = reduce(connected, {
+			type: "sseEventReceived",
+			envelope: event("crawl.started", {
+				resume: false,
+				target: options.target,
+				dynamicRendering: false,
+			}),
+		});
+		expect(started.state.runPhase).toBe("running");
+		expect(started.state.logs[0]).toMatchObject({
+			level: "info",
+			message: expect.stringContaining(options.target),
+		});
+		expect(started.effects).toEqual([]);
+		const searched = reduce(started.state, { type: "searchChanged", searchQuery: "needle" }).state;
+		expect(searched.searchQuery).toBe("needle");
+		const cleared = reduce(searched, { type: "logsCleared" }).state;
+		expect(cleared.logs).toEqual([]);
+		expect(cleared.searchQuery).toBe("needle");
+	});
+
+	test.each(["stop", "forceStop"] as const)("late telemetry cannot undo a %s request", (kind) => {
+		let state = reduce(active({ runPhase: "starting" }), { type: "commandStarted", kind }).state;
+		const phase = kind === "stop" ? "pausing" : "stopping";
+		const updates: CrawlControllerAction[] = [
+			{
+				type: "sseEventReceived",
+				envelope: event("crawl.started", {
+					resume: true,
+					target: options.target,
+					dynamicRendering: false,
+				}),
+			},
+			{ type: "sseEventReceived", envelope: event("crawl.page", { ...page(7), pageCount: 1 }, 2) },
+			{
+				type: "sseEventReceived",
+				envelope: event(
+					"crawl.progress",
+					{
+						counters: counters(1),
+						queue: { activeRequests: 1, queueLength: 1, elapsedTime: 2, pagesPerSecond: 0.5 },
+						stopReason: null,
+					},
+					3,
+				),
+			},
+			{
+				type: "crawlRecoverySnapshotSynchronized",
+				snapshot: {
+					crawl: summary({ eventSequence: 3, counters: counters(1) }),
+					results: [],
+					pages: [page(7)],
+					pageCount: 1,
+				},
+			},
+		];
+		for (const action of updates) {
+			const transition = reduce(state, action);
+			state = transition.state;
+			expect(state).toMatchObject({ pendingCommand: kind, runPhase: phase });
+			expect(transition.effects).toEqual([]);
+			if (action.type === "sseEventReceived" && action.envelope.type === "crawl.page")
+				expect(state).toMatchObject({
+					crawledPages: [page(7)],
+					storedPageCount: 1,
+					lastSequence: 2,
+				});
+		}
+		expect(state.logs[0]?.message).toContain(options.target);
+		expect(state.stats).toEqual(counters(1));
+		const obsolete = reduce(state, { type: "commandFailed", kind: "resume", error: "late" });
+		expect(obsolete).toEqual({ state, effects: [] });
+	});
+
+	test("the live page count includes unseen commits and ignores another crawl's recovery", () => {
+		const first = reduce(active(), {
+			type: "sseEventReceived",
+			envelope: event("crawl.page", { ...page(18), pageCount: 4 }, 8),
+		}).state;
+		const second = reduce(first, {
+			type: "sseEventReceived",
+			envelope: event("crawl.page", { ...page(22), pageCount: 5 }, 10),
+		}).state;
+		expect(second.crawledPages).toEqual([page(22), page(18)]);
+		expect(second.storedPageCount).toBe(5);
+		const foreign = reduce(second, {
+			type: "crawlRecoverySnapshotSynchronized",
+			snapshot: {
+				crawl: summary({ id: "other", eventSequence: 12 }),
+				pages: [page(40)],
+				pageCount: 6,
+				results: [],
+			},
+		});
+		expect(foreign).toEqual({ state: second, effects: [] });
+	});
+
+	test("a failed saved-list refresh keeps the last list and removing one entry leaves the others", () => {
+		const first = { ...summary(), status: "paused", resumable: true } as const;
+		const second = { ...first, id: "crawl-2" };
+		const loaded = reduce(active({ runPhase: "paused" }), {
+			type: "resumableSessionsLoaded",
+			sessions: [first, second],
+		}).state;
+		expect(loaded.resumableSessions).toEqual({
+			items: [first, second],
+			isLoading: false,
+			error: null,
+		});
+		const failed = reduce(loaded, { type: "resumableSessionsFailed", error: "offline" }).state;
+		expect(failed.resumableSessions).toEqual({
+			items: [first, second],
+			isLoading: false,
+			error: "offline",
+		});
+		const loading = reduce(failed, { type: "resumableSessionsLoading" }).state;
+		expect(loading.resumableSessions).toEqual({
+			items: [first, second],
+			isLoading: true,
+			error: null,
+		});
+		for (const action of [
+			{ type: "resumableSessionUnavailable", sessionId: first.id },
+			{ type: "resumableSessionDeleted", sessionId: second.id },
+		] as const) {
+			const next = reduce(loaded, action).state;
+			expect(next.activeCrawlId).toBe(first.id);
+			expect(next.resumableSessions).toEqual({
+				items: [action.sessionId === first.id ? second : first],
+				isLoading: false,
+				error: null,
+			});
+		}
+	});
+
+	test("resuming a saved crawl keeps edited settings for the next launch", () => {
+		const draft = { ...options, maxPages: 5 };
+		const resumed = reduce(active({ runPhase: "paused", crawlOptions: draft }), {
+			type: "crawlAccepted",
+			kind: "resume",
+			data: { crawl: summary(), pages: [], results: [], pageCount: 0 },
+		});
+		expect(resumed.state).toMatchObject({ crawlOptions: draft, activeCrawlOptions: options });
+	});
+
 	test("coalesces refresh requests received while a refresh is in flight", async () => {
 		const firstRefresh = Promise.withResolvers<void>();
 		const state = { queued: false };
@@ -148,14 +359,25 @@ describe("crawl controller state", () => {
 		const resumed = {
 			...options,
 			target: "https://resume.example/",
-			crawlMethod: "links" as const,
+			followExternalLinks: false,
+			countMedia: true,
 		};
 		const next = reduce(createInitialCrawlControllerState(), {
 			type: "crawlOptionsChanged",
 			crawlOptions: resumed,
 		}).state;
-		expect(next.crawlOptions).toEqual({ ...resumed, saveMedia: false });
+		expect(next.crawlOptions).toEqual(resumed);
 		expect(next).not.toHaveProperty("target");
+	});
+
+	test("resuming a saved crawl populates an untouched launch form", () => {
+		const { state } = reduce(createInitialCrawlControllerState(), {
+			type: "crawlAccepted",
+			kind: "resume",
+			data: { crawl: summary(), pages: [], results: [], pageCount: 0 },
+		});
+		expect(state.crawlOptions).toEqual(options);
+		expect(state.activeCrawlOptions).toEqual(options);
 	});
 
 	test("allows only one command, except force-stop escalation", () => {
@@ -167,6 +389,117 @@ describe("crawl controller state", () => {
 		const escalated = reduce(started, { type: "commandStarted", kind: "forceStop" }).state;
 		expect(escalated).toMatchObject({ pendingCommand: "forceStop", runPhase: "stopping" });
 		expect(getCrawlCommandAvailability(escalated).canForceStop).toBe(false);
+	});
+
+	test("a pause can only be superseded by force stop", () => {
+		const pending = reduce(active(), { type: "commandStarted", kind: "stop" }).state;
+		for (const kind of ["delete", "resume", "start", "stop"] as const) {
+			expect(reduce(pending, { type: "commandStarted", kind }).state).toBe(pending);
+		}
+		expect(canStartCommand(pending, "forceStop")).toBe(true);
+	});
+
+	test.each(["start", "resume", "delete"] as const)(
+		"requesting %s keeps the last settled phase until it is accepted",
+		(kind) => {
+			const state = active({ runPhase: "paused" });
+			expect(reduce(state, { type: "commandStarted", kind }).state).toMatchObject({
+				runPhase: "paused",
+				pendingCommand: kind,
+			});
+		},
+	);
+
+	test("a failed force stop without recovery leaves the active run controllable", () => {
+		const pending = reduce(active(), { type: "commandStarted", kind: "forceStop" }).state;
+		const { state, effects } = reduce(pending, {
+			type: "commandFailed",
+			kind: "forceStop",
+			error: "offline",
+		});
+		expect(state).toMatchObject({ runPhase: "running", pendingCommand: null });
+		expect(getCrawlCommandAvailability(state)).toMatchObject({
+			canPause: true,
+			canForceStop: true,
+		});
+		expect(effects).toEqual([{ type: "toast", level: "error", message: "offline" }]);
+	});
+
+	test("late snapshots preserve newer queue samples, but settlement cannot leave active requests", () => {
+		const queueStats = { activeRequests: 1, queueLength: 2, elapsedTime: 4, pagesPerSecond: 0.75 };
+		const state = active({ stats: counters(3), lastSequence: 12, queueStats });
+		const older = reduce(state, {
+			type: "crawlRecoverySnapshotSynchronized",
+			snapshot: {
+				crawl: summary({ eventSequence: 11, counters: counters(2) }),
+				pageCount: 2,
+				pages: [page(2), page(1)],
+				results: [],
+			},
+		}).state;
+		expect(older.queueStats).toEqual(queueStats);
+		const settled = reduce(older, {
+			type: "sseEventReceived",
+			envelope: event("crawl.stopped", { counters: counters(3), stopReason: "forced" }, 13),
+		}).state;
+		expect(settled.queueStats).toBeNull();
+		const late = reduce(settled, {
+			type: "crawlRecoverySnapshotSynchronized",
+			snapshot: {
+				crawl: summary({ eventSequence: 13, counters: counters(3) }),
+				pageCount: 3,
+				pages: [page(3)],
+				results: [],
+			},
+		}).state;
+		expect(late.runPhase).toBe("stopped");
+		expect(late.crawledPages).toHaveLength(3);
+	});
+
+	test("settlement preserves final elapsed time when the queue sample is still accurate", () => {
+		const queueStats = { activeRequests: 0, queueLength: 0, elapsedTime: 4, pagesPerSecond: 0.75 };
+		const state = active({ stats: counters(3), queueStats });
+		expect(
+			reduce(state, {
+				type: "sseEventReceived",
+				envelope: event("crawl.completed", { counters: counters(3) }),
+			}).state.queueStats,
+		).toEqual(queueStats);
+	});
+	test("newer durable counts do not double count work in stale queue telemetry", () => {
+		const state = active({
+			stats: counters(3),
+			queueStats: { activeRequests: 1, queueLength: 6, elapsedTime: 4, pagesPerSecond: 0.75 },
+		});
+		expect(crawlProgress(state)).toBe(30);
+		const recovered = reduce(state, {
+			type: "crawlRecoverySnapshotSynchronized",
+			snapshot: {
+				crawl: summary({ eventSequence: 40, counters: counters(9) }),
+				pageCount: 9,
+				pages: Array.from({ length: 9 }, (_, i) => page(i + 1)),
+				results: [],
+			},
+		}).state;
+		expect(crawlProgress(recovered)).toBe(90);
+		expect(recovered.queueStats).toBeNull();
+	});
+
+	test("a stale stop recovery cannot settle a newer run", () => {
+		const state = active({ lastSequence: 10, pendingCommand: "stop", runPhase: "pausing" });
+		const { state: next, effects } = reduce(state, {
+			type: "commandFailed",
+			kind: "stop",
+			error: "pause failed",
+			recoveredSnapshot: {
+				crawl: summary({ status: "paused", resumable: true, eventSequence: 9 }),
+				pages: [],
+				results: [],
+				pageCount: 0,
+			},
+		});
+		expect(next).toMatchObject({ runPhase: "running", lastSequence: 10, pendingCommand: null });
+		expect(effects).toEqual([{ type: "toast", level: "error", message: "pause failed" }]);
 	});
 
 	test("clears command identity on matching completion and reports matching failures", () => {
@@ -182,13 +515,42 @@ describe("crawl controller state", () => {
 		expect(failed.effects).toEqual([{ type: "toast", level: "error", message: "pause rejected" }]);
 	});
 
+	test.each([
+		["stop", "pausing", true, true],
+		["forceStop", "stopping", true, false],
+		["forceStop", "pausing", false, true],
+		["stop", "running", false, true],
+		["stop", "stopping", false, false],
+	] as const)(
+		"reconciles a lost %s response with a %s snapshot",
+		(kind, status, accepted, canForceStop) => {
+			const pending = reduce(active(), { type: "commandStarted", kind }).state;
+			const { state, effects } = reduce(pending, {
+				type: "commandFailed",
+				kind,
+				error: "Timeout",
+				recoveredSnapshot: { crawl: summary({ status }), results: [], pages: [], pageCount: 0 },
+			});
+			expect(state).toMatchObject({ pendingCommand: null, runPhase: status });
+			expect(effects).toEqual(
+				accepted ? [] : [{ type: "toast", level: "error", message: "Timeout" }],
+			);
+			expect(getCrawlCommandAvailability(state).canForceStop).toBe(canForceStop);
+		},
+	);
+
 	test("uses durable state after an ambiguous force-stop failure", () => {
 		const stopping = active({ pendingCommand: "forceStop", runPhase: "stopping" });
 		const recovered = reduce(stopping, {
 			type: "commandFailed",
 			kind: "forceStop",
 			error: "Only active crawls can be stopped",
-			recoveredCrawl: summary({ status: "paused", resumable: true }),
+			recoveredSnapshot: {
+				crawl: summary({ status: "paused", resumable: true }),
+				pages: [],
+				results: [],
+				pageCount: 0,
+			},
 		});
 
 		expect(recovered.state).toMatchObject({ pendingCommand: null, runPhase: "paused" });
@@ -202,7 +564,12 @@ describe("crawl controller state", () => {
 			type: "commandFailed",
 			kind: "stop",
 			error: "request connection closed",
-			recoveredCrawl: summary({ status: "paused", resumable: true }),
+			recoveredSnapshot: {
+				crawl: summary({ status: "paused", resumable: true }),
+				pages: [],
+				results: [],
+				pageCount: 0,
+			},
 		});
 
 		expect(recovered.state).toMatchObject({ pendingCommand: null, runPhase: "paused" });
@@ -217,33 +584,48 @@ describe("crawl controller state", () => {
 		});
 	});
 
-	test("binds a newly accepted crawl and handles resume sequence separately", () => {
-		const prior = active({ lastSequence: 9 });
+	test("acceptance resets the previous run and uses the selected crawl's own sequence", () => {
+		const prior = active({
+			lastSequence: 80,
+			logs: [{ id: 1, level: "info", message: "old" }],
+			crawledPages: [page(9)],
+			storedPageCount: 9,
+			pendingCommand: "start",
+		});
 		const started = reduce(prior, {
 			type: "crawlAccepted",
-			crawlId: "crawl-2",
 			kind: "start",
+			data: summary({ id: "crawl-2", status: "starting" }),
 		}).state;
-		const resumed = reduce(prior, {
-			type: "crawlAccepted",
-			crawlId: "crawl-2",
-			kind: "resume",
-			crawlOptions: options,
-		}).state;
-
-		expect(started).toMatchObject({ activeCrawlId: "crawl-2", lastSequence: 0 });
-		expect(resumed).toMatchObject({ activeCrawlId: "crawl-2", lastSequence: 9 });
-
-		// Command identity belongs to the command lifecycle, not to crawl acceptance.
-		const accepted = reduce(active({ pendingCommand: "start" }), {
-			type: "crawlAccepted",
-			crawlId: "crawl-2",
-			kind: "start",
-		}).state;
-		expect(accepted.pendingCommand).toBe("start");
-		expect(reduce(accepted, { type: "commandSucceeded", kind: "start" }).state).toMatchObject({
+		expect(started).toMatchObject({
+			activeCrawlId: "crawl-2",
+			lastSequence: 0,
+			pendingCommand: "start",
+			logs: [],
+			crawledPages: [],
+			storedPageCount: 0,
+		});
+		expect(reduce(started, { type: "commandSucceeded", kind: "start" }).state).toMatchObject({
 			pendingCommand: null,
 			runPhase: "starting",
+		});
+		const resumed = reduce(prior, {
+			type: "crawlAccepted",
+			kind: "resume",
+			data: {
+				crawl: summary({ id: "crawl-2", eventSequence: 9 }),
+				pages: [page(3)],
+				results: [],
+				pageCount: 1,
+			},
+		}).state;
+		expect(resumed).toMatchObject({
+			activeCrawlId: "crawl-2",
+			lastSequence: 9,
+			logs: [],
+			crawledPages: [page(3)],
+			storedPageCount: 1,
+			runPhase: "running",
 		});
 	});
 
@@ -280,7 +662,7 @@ describe("crawl controller state", () => {
 	});
 
 	test("reconciles validated counter tuples monotonically and derives progress from queue telemetry", () => {
-		const state = active({ stats: counters(5) });
+		const state = active({ runPhase: "starting", stats: counters(5) });
 		const older = reduce(state, {
 			type: "sseEventReceived",
 			envelope: event("crawl.progress", {
@@ -289,9 +671,10 @@ describe("crawl controller state", () => {
 				stopReason: null,
 			}),
 		}).state;
+		expect(older.runPhase).toBe("running");
 		expect(older.stats).toEqual(counters(5));
 		expect(older.queueStats?.elapsedTime).toBe(8);
-		expect(older.progress).toBe(50);
+		expect(crawlProgress(older)).toBe(50);
 
 		const newer = reduce(older, {
 			type: "sseEventReceived",
@@ -306,7 +689,73 @@ describe("crawl controller state", () => {
 			),
 		}).state;
 		expect(newer.stats).toEqual(counters(6));
-		expect(newer.progress).toBe(60);
+		expect(crawlProgress(newer)).toBe(60);
+	});
+
+	test("recovery restores discovery and issues without undoing a later live result", () => {
+		const root = {
+			url: page(1).url,
+			outcome: "success" as const,
+			depth: 0,
+			parentUrl: null,
+			effectiveUrl: page(1).url,
+			statusCode: 200,
+			redirectUrl: null,
+			responseMs: 7,
+			retries: 0,
+			linksFound: 2,
+			reason: null,
+		};
+		const child = {
+			...root,
+			url: page(2).url,
+			depth: 1,
+			parentUrl: root.url,
+			effectiveUrl: page(2).url,
+		};
+		const failure = {
+			...child,
+			url: page(3).url,
+			effectiveUrl: page(3).url,
+			outcome: "failure" as const,
+			statusCode: 404,
+			reason: "Not found",
+		};
+		const live = reduce(active(), {
+			type: "sseEventReceived",
+			envelope: event(
+				"crawl.progress",
+				{
+					counters: { ...counters(3), successCount: 2, failureCount: 1 },
+					queue: { activeRequests: 0, queueLength: 0, elapsedTime: 2, pagesPerSecond: 1 },
+					stopReason: null,
+					result: failure,
+				},
+				4,
+			),
+		}).state;
+		const next = reduce(live, {
+			type: "crawlRecoverySnapshotSynchronized",
+			snapshot: {
+				crawl: summary({ eventSequence: 3, counters: counters(2) }),
+				pages: [page(1), page(2)],
+				pageCount: 2,
+				results: [root, child],
+			},
+		}).state;
+		expect(next.crawledPages[0]?.parentUrl).toBe(root.url);
+		expect(next.results).toEqual([root, child, failure]);
+		const repeated = reduce(next, {
+			type: "crawlRecoverySnapshotSynchronized",
+			snapshot: {
+				crawl: summary({ eventSequence: 4, counters: live.stats }),
+				pages: [page(1), page(2)],
+				pageCount: 2,
+				results: [root, child, failure],
+			},
+		}).state;
+		expect(repeated.results).toEqual(next.results);
+		expect(next.lastSequence).toBe(4);
 	});
 
 	test("merges durable recovery by page identity without downgrading live data", () => {
@@ -320,6 +769,7 @@ describe("crawl controller state", () => {
 			snapshot: {
 				crawl: summary({ eventSequence: 3, counters: counters(2) }),
 				pages: [page(2, "Durable summary"), page(1)],
+				results: [],
 				pageCount: 3,
 			},
 		}).state;
@@ -334,42 +784,82 @@ describe("crawl controller state", () => {
 
 	test("accepts a newer durable terminal state after a local pause", () => {
 		const next = reduce(active({ runPhase: "paused", lastSequence: 2 }), {
-			type: "crawlSummarySynchronized",
-			crawl: summary({
-				status: "completed",
-				eventSequence: 3,
-				counters: counters(3),
-				completedAt: "2026-01-01T00:00:03.000Z",
-			}),
+			type: "crawlRecoverySnapshotSynchronized",
+			snapshot: {
+				pages: [],
+				results: [],
+				pageCount: 0,
+				crawl: summary({
+					status: "completed",
+					eventSequence: 3,
+					counters: counters(3),
+					completedAt: "2026-01-01T00:00:03.000Z",
+				}),
+			},
 		}).state;
 
+		expect(crawlProgress(next)).toBe(100);
 		expect(next).toMatchObject({
 			runPhase: "completed",
 			connectionState: "disconnected",
 			lastSequence: 3,
-			progress: 100,
 			stats: counters(3),
 		});
 	});
 
 	test.each([
-		["crawl.completed", "completed", { counters: counters(3) }],
-		["crawl.stopped", "stopped", { stopReason: "forced", counters: counters(3) }],
-		["crawl.failed", "failed", { error: "broken", counters: counters(3) }],
-	] as const)("settles %s authoritatively", (type, phase, payload) => {
-		const transition = reduce(active({ pendingCommand: "stop" }), {
+		["stop", "crawl.completed", "completed", { counters: counters(3) }],
+		["stop", "crawl.stopped", "stopped", { stopReason: "forced", counters: counters(3) }],
+		["forceStop", "crawl.stopped", "stopped", { stopReason: "forced", counters: counters(3) }],
+		["stop", "crawl.failed", "failed", { error: "broken", counters: counters(3) }],
+	] as const)("settles %s on %s authoritatively", (pendingCommand, type, phase, payload) => {
+		const transition = reduce(active({ pendingCommand }), {
 			type: "sseEventReceived",
 			envelope: event(type, payload),
 		});
+		expect(crawlProgress(transition.state)).toBe(100);
 		expect(transition.state).toMatchObject({
 			runPhase: phase,
 			connectionState: "disconnected",
 			pendingCommand: null,
-			progress: 100,
 			stats: counters(3),
 		});
-		expect(transition.effects[0]?.type).toBe("toast");
+		const stopReason =
+			"stopReason" in payload ? payload.stopReason : "error" in payload ? payload.error : null;
+		expect(transition.state.stopReason).toBe(stopReason);
+		if (stopReason) expect(transition.effects[0]?.message).toBe(stopReason);
+		expect(transition.effects).toEqual([
+			expect.objectContaining({
+				type: "toast",
+				level: phase === "failed" ? "error" : phase === "stopped" ? "info" : "success",
+			}),
+		]);
 	});
+
+	test.each([
+		[1, 0, "error", "No pages saved. 1 failed."],
+		[2, 1, "error", "No pages saved. 2 failed, 1 skipped."],
+		[0, 1, "info", "The crawler skipped every page."],
+	] as const)(
+		"reports %i failed and %i skipped without a success toast",
+		(failureCount, skippedCount, level, message) => {
+			const transition = reduce(active(), {
+				type: "sseEventReceived",
+				envelope: event("crawl.completed", {
+					counters: {
+						...counters(),
+						pagesScanned: failureCount + skippedCount,
+						failureCount,
+						skippedCount,
+					},
+				}),
+			});
+			expect(transition.state.runPhase).toBe("completed");
+			expect(transition.effects).toEqual([
+				expect.objectContaining({ type: "toast", level, message }),
+			]);
+		},
+	);
 
 	test("settles pauses without forcing terminal progress", () => {
 		const transition = reduce(active({ pendingCommand: "stop" }), {
@@ -382,6 +872,30 @@ describe("crawl controller state", () => {
 			pendingCommand: null,
 			stats: counters(2),
 		});
+	});
+
+	test.each([
+		["crawl.failed", { error: "", counters: counters() }, "Crawl failed"],
+		["crawl.stopped", { stopReason: "", counters: counters() }, "Crawler stopped"],
+		[
+			"crawl.paused",
+			{ stopReason: null, counters: counters() },
+			"Crawl paused. Resume it from saved sessions.",
+		],
+		["crawl.paused", { stopReason: "User paused", counters: counters() }, "User paused"],
+	] as const)("the %s notice gives the reason or a fallback", (type, payload, message) => {
+		expect(
+			reduce(active(), { type: "sseEventReceived", envelope: event(type, payload) }).effects,
+		).toEqual([{ type: "toast", level: type === "crawl.failed" ? "error" : "info", message }]);
+	});
+
+	test("a second pause acknowledgement updates the reason without notifying twice", () => {
+		const next = reduce(active({ runPhase: "paused" }), {
+			type: "sseEventReceived",
+			envelope: event("crawl.paused", { counters: counters(1), stopReason: "Paused by user" }),
+		});
+		expect(next.state.stopReason).toBe("Paused by user");
+		expect(next.effects).toEqual([]);
 	});
 
 	test("bounds logs", () => {
@@ -416,6 +930,7 @@ describe("crawl controller state", () => {
 				},
 			);
 			expect(transition.state.runPhase).toBe("running");
+			if (warnings) expect(transition.effects[0]?.message).toContain("JavaScript");
 			expect(
 				transition.effects.filter(
 					(effect) => effect.type === "toast" && effect.level === "warning",
@@ -424,14 +939,44 @@ describe("crawl controller state", () => {
 		},
 	);
 
+	test.each(["resume", "delete", "start"] as const)(
+		"a paused snapshot cannot release %s",
+		(kind) => {
+			const pending = reduce(active({ runPhase: "paused", lastSequence: 5 }), {
+				type: "commandStarted",
+				kind,
+			}).state;
+			const recovered = reduce(pending, {
+				type: "crawlRecoverySnapshotSynchronized",
+				snapshot: {
+					crawl: summary({ status: "paused", eventSequence: 5 }),
+					pages: [],
+					results: [],
+					pageCount: 0,
+				},
+			}).state;
+			expect(recovered.pendingCommand).toBe(kind);
+			expect(canStartCommand(recovered, "start")).toBe(false);
+			const failed = reduce(recovered, { type: "commandFailed", kind, error: "offline" }).state;
+			expect(canStartCommand(failed, "start")).toBe(true);
+			expect(failed.resumableSessions.error).toBe(kind === "start" ? null : "offline");
+		},
+	);
+
+	test("a live settlement cannot cancel deletion of a saved session", () => {
+		const pending = reduce(active(), { type: "commandStarted", kind: "delete" }).state;
+		const settled = reduce(pending, {
+			type: "sseEventReceived",
+			envelope: event("crawl.completed", { counters: counters() }),
+		}).state;
+		expect(settled).toMatchObject({ runPhase: "completed", pendingCommand: "delete" });
+	});
+
 	test("serializes resumable-session mutation and removes deleted state", () => {
 		const session = {
-			id: "paused-1",
-			target: options.target,
+			...summary({ id: "paused-1", counters: counters(2) }),
 			status: "paused" as const,
-			pagesScanned: 2,
-			createdAt: "2026-01-01T00:00:00.000Z",
-			updatedAt: "2026-01-01T00:00:01.000Z",
+			resumable: true as const,
 		};
 		let state = reduce(createInitialCrawlControllerState(), {
 			type: "resumableSessionsLoaded",
@@ -442,24 +987,22 @@ describe("crawl controller state", () => {
 			resumableSessions: { ...state.resumableSessions, isLoading: true },
 		};
 		const resuming = reduce(loading, {
-			type: "resumableSessionResuming",
-			sessionId: session.id,
+			type: "commandStarted",
+			kind: "resume",
 		}).state;
 		expect(resuming.resumableSessions.isLoading).toBe(false);
-		state = reduce(loading, { type: "resumableSessionDeleting", sessionId: session.id }).state;
+		state = reduce(loading, { type: "commandStarted", kind: "delete" }).state;
 		expect(state.resumableSessions.isLoading).toBe(false);
-		expect(reduce(state, { type: "resumableSessionResuming", sessionId: session.id }).state).toBe(
-			state,
-		);
+		expect(reduce(state, { type: "commandStarted", kind: "resume" }).state).toBe(state);
 		state = reduce(state, { type: "resumableSessionDeleted", sessionId: session.id }).state;
-		expect(state.resumableSessions).toMatchObject({ items: [], deletingId: null });
+		state = reduce(state, { type: "commandSucceeded", kind: "delete" }).state;
+		expect(state).toMatchObject({ pendingCommand: null, resumableSessions: { items: [] } });
 	});
 
 	test("active session deletion uses the live-state reset policy", () => {
 		const sessionId = "crawl-1";
 		const state = active({
 			lastSequence: 8,
-			progress: 70,
 			stats: counters(7),
 			queueStats: { activeRequests: 1, queueLength: 2, elapsedTime: 3, pagesPerSecond: 1 },
 			crawledPages: [page(1)],
@@ -469,23 +1012,19 @@ describe("crawl controller state", () => {
 			resumableSessions: {
 				items: [
 					{
-						id: sessionId,
-						target: options.target,
+						...summary({ id: sessionId, counters: counters(7) }),
 						status: "paused",
-						pagesScanned: 7,
-						createdAt: "2026-01-01T00:00:00.000Z",
-						updatedAt: "2026-01-01T00:00:01.000Z",
+						resumable: true,
 					},
 				],
 				isLoading: false,
 				error: null,
-				deletingId: sessionId,
-				resumingId: null,
 			},
 		});
 
 		const deleted = reduce(state, { type: "resumableSessionDeleted", sessionId }).state;
 
+		expect(crawlProgress(deleted)).toBe(0);
 		expect(deleted).toMatchObject({
 			activeCrawlId: null,
 			activeCrawlOptions: null,
@@ -495,11 +1034,10 @@ describe("crawl controller state", () => {
 			queueStats: null,
 			crawledPages: [],
 			storedPageCount: 0,
-			progress: 0,
 			logs: [],
 			searchQuery: "",
 			lastSequence: 0,
-			resumableSessions: { items: [], deletingId: null },
+			resumableSessions: { items: [] },
 		});
 	});
 });

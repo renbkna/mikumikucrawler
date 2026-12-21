@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { createServerListenOptions, MAX_API_REQUEST_BODY_BYTES } from "../listen.js";
+import { createServerListenOptions } from "../listen.js";
 
 test("server listen policy owns the API request-body ceiling", () => {
-	expect(createServerListenOptions(3000).maxRequestBodySize).toBe(MAX_API_REQUEST_BODY_BYTES);
+	expect(createServerListenOptions(3000)).toEqual({
+		hostname: "0.0.0.0",
+		port: 3000,
+		maxRequestBodySize: 16384,
+		reusePort: false,
+	});
 });
 
 test("localhost crawl capability implies a loopback-only listener", () => {

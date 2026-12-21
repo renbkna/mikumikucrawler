@@ -1,9 +1,8 @@
-import { startTransition, useEffect, useEffectEvent, useRef } from "react";
+import { startTransition, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
 	type CrawlEventEnvelope,
-	isResumableCrawlStatus,
+	isActiveCrawlStatus,
 	isSettledCrawlEventType,
-	isTerminalCrawlStatus,
 } from "../../shared/contracts/index.js";
 import { getCrawlRecoverySnapshot, subscribeToCrawlEvents } from "../api/crawls";
 import { getApiErrorMessage } from "../api/errors";
@@ -25,13 +24,11 @@ export function useCrawlLiveConnection({
 	readState,
 	dispatch,
 	getLifetimeSignal,
-	onSettled,
 	onRecoveryError,
 }: Pick<CrawlControllerState, "activeCrawlId" | "connectionState" | "runPhase"> & {
 	readState(): LiveState;
 	dispatch(action: CrawlControllerAction): void;
 	getLifetimeSignal(): AbortSignal;
-	onSettled(): void;
 	onRecoveryError(message: string): void;
 }) {
 	const subscriptionRef = useRef<{
@@ -44,6 +41,7 @@ export function useCrawlLiveConnection({
 		controller: AbortController;
 		queued: boolean;
 	} | null>(null);
+	const [retryCrawlId, setRetryCrawlId] = useState<string | null>(null);
 	const durableSyncErrorCrawlIdRef = useRef<string | null>(null);
 	const closeSubscription = useEffectEvent((crawlId?: string) => {
 		const subscription = subscriptionRef.current;
@@ -52,6 +50,11 @@ export function useCrawlLiveConnection({
 		subscription.controller.abort();
 		subscription.connection.close();
 	});
+
+	// A stop response may advance the sequence past the final event before SSE delivers it.
+	useEffect(() => {
+		if (activeCrawlId && !isActiveRunPhase(runPhase)) closeSubscription(activeCrawlId);
+	}, [activeCrawlId, runPhase]);
 
 	const cancelDurableSync = useEffectEvent(() => {
 		durableSyncRef.current?.controller.abort();
@@ -81,16 +84,18 @@ export function useCrawlLiveConnection({
 					if (!snapshotResult.ok) throw new Error(snapshotResult.error);
 					dispatch({ type: "crawlRecoverySnapshotSynchronized", snapshot: snapshotResult.data });
 					if (
-						isResumableCrawlStatus(snapshotResult.data.crawl.status) ||
-						isTerminalCrawlStatus(snapshotResult.data.crawl.status)
+						snapshotResult.data.crawl.eventSequence >= readState().lastSequence &&
+						!isActiveCrawlStatus(snapshotResult.data.crawl.status)
 					) {
 						closeSubscription(crawlId);
-						onSettled();
+						job.queued = false;
 					}
+					setRetryCrawlId(null);
 					durableSyncErrorCrawlIdRef.current = null;
 				} catch (error) {
 					if (!isCurrent()) return;
 					if (durableSyncErrorCrawlIdRef.current !== crawlId) {
+						setRetryCrawlId(crawlId);
 						durableSyncErrorCrawlIdRef.current = crawlId;
 						onRecoveryError(`Could not refresh stored crawl state: ${getApiErrorMessage(error)}`);
 					}
@@ -102,8 +107,9 @@ export function useCrawlLiveConnection({
 	});
 
 	const applyEnvelope = useEffectEvent((envelope: CrawlEventEnvelope) => {
-		if (readState().activeCrawlId !== envelope.crawlId) return;
-		const hasSequenceGap = envelope.sequence > readState().lastSequence + 1;
+		const { activeCrawlId, lastSequence } = readState();
+		if (activeCrawlId !== envelope.crawlId || envelope.sequence <= lastSequence) return;
+		const hasSequenceGap = envelope.sequence > lastSequence + 1;
 		startTransition(() => {
 			dispatch({ type: "sseEventReceived", envelope });
 		});
@@ -111,14 +117,8 @@ export function useCrawlLiveConnection({
 			void synchronizeDurableSnapshot(envelope.crawlId);
 		}
 
-		if (
-			subscriptionRef.current?.crawlId === envelope.crawlId &&
-			isSettledCrawlEventType(envelope.type)
-		) {
-			closeSubscription(envelope.crawlId);
-		}
 		if (isSettledCrawlEventType(envelope.type)) {
-			onSettled();
+			closeSubscription(envelope.crawlId);
 		}
 	});
 
@@ -127,6 +127,7 @@ export function useCrawlLiveConnection({
 		if (lifetimeSignal.aborted) return;
 		closeSubscription();
 		cancelDurableSync();
+		setRetryCrawlId(null);
 		durableSyncErrorCrawlIdRef.current = null;
 		dispatch({ type: "connectionChanged", connectionState: "connecting" });
 		const subscriptionController = new AbortController();
@@ -160,7 +161,12 @@ export function useCrawlLiveConnection({
 	});
 	useEffect(() => {
 		const crawlId = activeCrawlId;
-		if (!crawlId || connectionState === "connected" || !isActiveRunPhase(runPhase)) {
+		// Settlement closes SSE, but does not fill a delivery gap. Keep polling
+		// after failed reads until durable state arrives or the selection changes.
+		if (
+			!crawlId ||
+			(retryCrawlId !== crawlId && (connectionState === "connected" || !isActiveRunPhase(runPhase)))
+		) {
 			return;
 		}
 
@@ -183,7 +189,7 @@ export function useCrawlLiveConnection({
 			cancelled = true;
 			if (retryTimer) clearTimeout(retryTimer);
 		};
-	}, [activeCrawlId, connectionState, runPhase]);
+	}, [activeCrawlId, connectionState, runPhase, retryCrawlId]);
 
 	useEffect(
 		() => () => {

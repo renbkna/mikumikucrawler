@@ -20,37 +20,32 @@ export interface BuiltPageResult {
 }
 
 export function buildPageResult(
-	options: CrawlOptions,
+	options: Pick<CrawlOptions, "contentOnly">,
 	item: QueueItem,
 	fetchResult: SuccessfulFetchResult,
 	processedContent: ProcessedContent,
 ): BuiltPageResult {
-	const resolvedTitle = truncateUtf8Text(
-		fetchResult.title || processedContent.metadata.title || "",
-		PAGE_TEXT_LIMITS.metadataValueBytes,
-	);
-	const resolvedDescription = truncateUtf8Text(
-		fetchResult.description || processedContent.metadata.description || "",
-		PAGE_TEXT_LIMITS.metadataValueBytes,
-	);
-	const robotsDirectives = mergeRobotsDirectives(
-		processedContent.metadata.robots,
-		fetchResult.xRobotsTag,
-	);
-	// Valid crawl options only enable saveMedia for crawl methods that count media.
-	const mediaCount = options.saveMedia ? processedContent.mediaCount : 0;
-	const { wordCount, readingTime } = processedContent.analysis;
-	const language = truncateUtf8Text(
-		processedContent.analysis.language,
-		PAGE_TEXT_LIMITS.languageBytes,
-	);
-	const details = { wordCount, readingTime, language };
-
+	const metadata = {
+		title: truncateUtf8Text(
+			fetchResult.title || processedContent.metadata.title || "",
+			PAGE_TEXT_LIMITS.metadataValueBytes,
+		),
+		description: truncateUtf8Text(
+			fetchResult.description || processedContent.metadata.description || "",
+			PAGE_TEXT_LIMITS.metadataValueBytes,
+		),
+		contentType: fetchResult.contentType,
+	};
+	const { wordCount, readingTime, language } = processedContent.analysis;
+	const details = {
+		wordCount,
+		readingTime,
+		language: truncateUtf8Text(language, PAGE_TEXT_LIMITS.languageBytes),
+	};
 	const eventPayload: CrawlPageData = {
 		url: item.url,
-		title: resolvedTitle,
-		description: resolvedDescription,
-		contentType: fetchResult.contentType,
+		...(item.parentUrl ? { parentUrl: item.parentUrl } : {}),
+		...metadata,
 		domain: item.domain,
 		details,
 	};
@@ -59,19 +54,19 @@ export function buildPageResult(
 	}
 
 	return {
-		robotsDirectives,
+		robotsDirectives: mergeRobotsDirectives(
+			processedContent.metadata.robots,
+			fetchResult.xRobotsTag,
+		),
 		pageData: {
-			contentType: fetchResult.contentType,
+			effectiveUrl: fetchResult.effectiveUrl,
+			...metadata,
 			contentLength: fetchResult.contentLength,
-			title: resolvedTitle,
-			description: resolvedDescription,
 			content:
 				options.contentOnly || typeof fetchResult.content !== "string" ? null : fetchResult.content,
 			mainContent: processedContent.mainContent,
-			wordCount,
-			readingTime,
-			language,
-			mediaCount,
+			...details,
+			mediaCount: processedContent.mediaCount,
 			discoveredLinkCount: processedContent.links.length,
 		},
 		eventPayload,

@@ -1,3 +1,5 @@
+import { abortError, raceAbort } from "./abort.js";
+
 export class OperationTimeoutError extends Error {
 	constructor(operationName: string, timeoutMs: number, cause?: unknown) {
 		super(
@@ -13,21 +15,6 @@ interface RunWithTimeoutOptions<T> {
 	operationName: string;
 	signal?: AbortSignal;
 	run: (signal: AbortSignal) => Promise<T>;
-}
-
-function getAbortError(
-	operationSignal: AbortSignal,
-	timeoutSignal: AbortSignal,
-	externalSignal: AbortSignal | undefined,
-	operationName: string,
-	timeoutMs: number,
-): Error {
-	if (timeoutSignal.aborted && !externalSignal?.aborted) {
-		return new OperationTimeoutError(operationName, timeoutMs, operationSignal.reason);
-	}
-
-	const reason = externalSignal?.reason ?? operationSignal.reason;
-	return reason instanceof Error ? reason : new Error(`${operationName} aborted`);
 }
 
 /**
@@ -46,41 +33,18 @@ export async function runWithTimeout<T>({
 	const timeoutSignal = AbortSignal.timeout(timeoutMs);
 	const operationSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
-	let removeAbortListener = () => {};
-	const abortPromise = new Promise<never>((_, reject) => {
-		const rejectWithAbort = () => {
-			removeAbortListener();
-			reject(getAbortError(operationSignal, timeoutSignal, signal, operationName, timeoutMs));
-		};
-
-		if (operationSignal.aborted) {
-			rejectWithAbort();
-			return;
-		}
-
-		operationSignal.addEventListener("abort", rejectWithAbort, {
-			once: true,
-		});
-		removeAbortListener = () => {
-			operationSignal.removeEventListener("abort", rejectWithAbort);
-		};
-	});
-
-	const operationPromise = Promise.resolve().then(() => {
+	const operation = Promise.resolve().then(() => {
 		operationSignal.throwIfAborted();
 		return run(operationSignal);
 	});
-
 	try {
-		return await Promise.race([operationPromise, abortPromise]);
+		return await raceAbort(operation, operationSignal, (aborted) =>
+			timeoutSignal.aborted && aborted.reason === timeoutSignal.reason
+				? new OperationTimeoutError(operationName, timeoutMs, aborted.reason)
+				: abortError(aborted, `${operationName} aborted`),
+		);
 	} catch (error) {
-		const rejection =
-			timeoutSignal.aborted && !signal?.aborted
-				? getAbortError(operationSignal, timeoutSignal, signal, operationName, timeoutMs)
-				: error;
-		await Promise.allSettled([operationPromise]);
-		throw rejection;
-	} finally {
-		removeAbortListener();
+		await Promise.allSettled([operation]);
+		throw error;
 	}
 }

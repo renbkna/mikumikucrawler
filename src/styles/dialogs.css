@@ -1,0 +1,169 @@
+.dialog-heading {
+	display: flex;
+	align-items: center;
+	gap: 0.62rem;
+	letter-spacing: -0.045em;
+	font-weight: 875;
+	font-size: 1.34rem;
+	line-height: 1.15;
+	overflow-wrap: anywhere;
+}
+.saved-header,
+.saved-row,
+.session-actions,
+.saved-info div {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+}
+.saved-header,
+.saved-row {
+	justify-content: space-between;
+	gap: 0.75rem;
+}
+.saved-header {
+	margin-bottom: 1.1rem;
+}
+.saved-header button,
+.dialog-cancel,
+.session-actions button {
+	min-height: 2.75rem;
+	min-width: 2.75rem;
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+}
+.saved-empty {
+	text-align: center;
+	padding: clamp(0.65rem, 5dvh, 2.4rem) 0;
+}
+.saved-row {
+	background: white;
+	padding: 1rem;
+	border: 2px solid var(--ink);
+	border-radius: 1rem;
+	box-shadow: 0 3px var(--ink);
+}
+.saved-info {
+	min-width: 0;
+	flex: 1 1 11rem;
+}
+.saved-info p {
+	font-weight: 800;
+	font-size: 0.94rem;
+	letter-spacing: -0.025em;
+	overflow-wrap: anywhere;
+}
+.saved-info div {
+	margin-top: 0.32rem;
+	font-size: 0.8rem;
+	gap: 0.25rem 0.65rem;
+	color: var(--soft);
+}
+.session-actions {
+	margin-left: auto;
+	gap: 0.38rem;
+}
+.session-actions button:last-child {
+	background: var(--mint);
+	border: 2px solid var(--ink);
+	font-weight: 800;
+	font-size: 0.86rem;
+}
+.session-actions button:last-child:where(:hover) {
+	background: #9ef9eb;
+}
+.export-choices {
+	display: grid;
+	gap: 0.84rem;
+	margin-top: 1.4rem;
+}
+.export-choice {
+	display: grid;
+	align-items: center;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	gap: 0.78rem;
+	text-align: left;
+	border: 2px solid var(--ink);
+	box-shadow: 0 3px var(--ink);
+	border-radius: 1rem;
+	padding: 1rem;
+	background: #defdf7;
+}
+.export-choice[value="csv"] {
+	background: #ffe5ef;
+}
+.export-choice:is(:hover, :focus-visible) {
+	background: var(--lemon);
+}
+.export-choice b {
+	display: block;
+	letter-spacing: -0.025em;
+	font-weight: 820;
+}
+.export-choice small {
+	display: block;
+	margin-top: 0.125rem;
+	font-size: 0.8rem;
+	line-height: 1.38;
+	color: var(--soft);
+}
+.dialog-cancel {
+	justify-self: end;
+	color: var(--soft);
+	padding: 0.45rem 1rem;
+	font-weight: 750;
+	border-radius: 0.8rem;
+}
+.dialog-cancel:hover {
+	background: #ffe6ef;
+	color: var(--miku-pink-dark);
+}
+@media (max-width: 26rem) {
+	.popup:not(:has(> .settings)) {
+		padding: 0.9rem;
+		max-width: calc(100% - 1rem);
+		width: calc(100% - 1rem);
+	}
+	.dialog-heading {
+		font-size: 1.1rem;
+		gap: 0.45rem;
+	}
+	.saved-header {
+		gap: 0.4rem;
+	}
+	.saved-header form {
+		gap: 0;
+		margin-inline-start: auto;
+	}
+	.saved-header button,
+	.session-actions button {
+		min-width: 42px;
+		min-height: 44px;
+	}
+	.saved-row,
+	.export-choice {
+		padding: 0.72rem;
+		gap: 0.55rem;
+	}
+	.session-actions {
+		width: 100%;
+		justify-content: flex-end;
+	}
+	.session-actions button:last-child {
+		padding-inline: 0.5rem;
+	}
+	.saved-info {
+		flex-basis: 100%;
+	}
+	.export-choice > svg:last-child {
+		display: none;
+	}
+	.export-choice {
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+	.export-choice b,
+	.export-choice small {
+		overflow-wrap: anywhere;
+	}
+}

@@ -1,23 +1,25 @@
 import type { CrawlOptions } from "../../../shared/contracts/index.js";
 import type { ExtractedLink } from "../../types.js";
-import type { CrawlQueue, QueueAdmission, QueueItem } from "./CrawlQueue.js";
+import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
 import type { CrawlState } from "./CrawlState.js";
-import type { RobotsService } from "./RobotsService.js";
+import type { RobotsPolicy, RobotsService } from "./RobotsService.js";
 import {
 	type CrawlUrlIdentity,
-	type NormalizedDiscoveredLink,
+	getCrawlUrlIdentity,
 	normalizeDiscoveredLink,
 } from "./UrlPolicy.js";
 
-export type CrawlAdmissionState = Pick<CrawlState, "remainingAdmissionCapacity" | "setDomainDelay">;
+export type CrawlAdmissionState = Pick<
+	CrawlState,
+	"remainingAdmissionCapacity" | "setDomainDelay" | "canAdmit"
+>;
 export type CrawlAdmissionQueue = Pick<CrawlQueue, "enqueueNormalized">;
 export type RobotsPolicyEvaluator = Pick<RobotsService, "evaluateIdentity">;
 
-export type RobotsGateResult =
-	| { type: "allowed" }
-	| { type: "disallowed" }
-	| { type: "unavailable"; reason: string }
-	| { type: "blocked"; reason: string };
+function applyDelay(state: Pick<CrawlState, "setDomainDelay">, policy: RobotsPolicy) {
+	if (policy.type === "allowed" && policy.crawlDelayMs !== undefined)
+		state.setDomainDelay(policy.delayKey, policy.crawlDelayMs);
+}
 
 /**
  * The crawl's robots.txt policy: skipped unless the crawl respects robots, and an
@@ -32,106 +34,74 @@ export async function evaluateRobotsGate(
 	identity: CrawlUrlIdentity,
 	signal?: AbortSignal,
 	evaluation?: { allowLocalhostOnInitialRequest?: boolean },
-): Promise<RobotsGateResult> {
-	if (!context.options.respectRobots) return { type: "allowed" };
+) {
+	if (!context.options.respectRobots) return { type: "allowed" } as const;
 	const policy = await context.robotsService.evaluateIdentity(identity, signal, evaluation);
-	if (policy.type === "allowed" && policy.crawlDelayMs !== undefined) {
-		context.state.setDomainDelay(policy.delayKey, policy.crawlDelayMs);
-	}
+	signal?.throwIfAborted();
+	applyDelay(context.state, policy);
 	return policy;
 }
 
-export type AdmissionRejectionReason =
-	| "depth-limit"
-	| "nofollow"
-	| "robots-disallowed"
-	| "outbound-policy"
-	| "queue-rejected";
+export async function admitDiscoveredLinks(
+	context: {
+		options: CrawlOptions;
+		state: CrawlAdmissionState;
+		queue: CrawlAdmissionQueue;
+		robotsService: RobotsPolicyEvaluator;
+	},
+	parent: QueueItem,
+	documentUrl: string,
+	links: readonly ExtractedLink[],
+	signal?: AbortSignal,
+): Promise<void> {
+	const { options, state, queue } = context;
+	if (!links.length || parent.depth >= options.crawlDepth) return;
+	const document = getCrawlUrlIdentity(documentUrl);
+	if ("error" in document) throw new Error(`Invalid effective document URL: ${document.error}`);
 
-export type LinkAdmissionResult =
-	| {
-			type: "admitted";
-			item: QueueAdmission;
-			link: NormalizedDiscoveredLink;
-	  }
-	| {
-			type: "rejected";
-			reason: AdmissionRejectionReason;
-			url: string;
-	  };
-
-export class CrawlAdmissionPolicy {
-	constructor(
-		private readonly options: CrawlOptions,
-		private readonly state: CrawlAdmissionState,
-		private readonly queue: CrawlAdmissionQueue,
-		private readonly robotsService: RobotsPolicyEvaluator,
-	) {}
-
-	normalizeDiscoveredLinks(
-		documentUrl: string,
-		links: ExtractedLink[],
-	): NormalizedDiscoveredLink[] {
-		return links.flatMap((link) => {
-			const normalized = normalizeDiscoveredLink(link, this.options, documentUrl);
-			return "error" in normalized ? [] : [normalized];
-		});
-	}
-
-	async admitNormalizedDiscoveredLinks(
-		parent: QueueItem,
-		links: NormalizedDiscoveredLink[],
-		signal?: AbortSignal,
-	): Promise<LinkAdmissionResult[]> {
-		const rejected = (reason: AdmissionRejectionReason, url: string): LinkAdmissionResult => ({
-			type: "rejected",
-			reason,
-			url,
-		});
-		if (parent.depth >= this.options.crawlDepth) {
-			return links.map((link) => rejected("depth-limit", link.link.url));
-		}
-
-		const robotsContext = {
-			options: this.options,
-			state: this.state,
-			robotsService: this.robotsService,
-		};
-		const results: LinkAdmissionResult[] = [];
-		for (const normalized of links) {
-			signal?.throwIfAborted();
-			const url = normalized.link.url;
-			if (normalized.link.nofollow) {
-				results.push(rejected("nofollow", url));
-				continue;
-			}
-			if (this.state.remainingAdmissionCapacity() === 0) {
-				results.push(rejected("queue-rejected", url));
-				continue;
-			}
-
-			const robots = await evaluateRobotsGate(robotsContext, normalized.identity, signal);
-			if (robots.type === "blocked" || robots.type === "disallowed") {
-				results.push(
-					rejected(robots.type === "blocked" ? "outbound-policy" : "robots-disallowed", url),
-				);
-				continue;
-			}
-
-			const item: QueueAdmission = {
-				url: normalized.identity.canonicalUrl,
-				domain: normalized.identity.domainBudgetKey,
+	const seen = new Set<string>();
+	const batch: CrawlUrlIdentity[] = [];
+	// Lookups may finish in any order. Keep all scheduling writes on the
+	// ordered side of the await, including the hostname delay.
+	async function admitBatch() {
+		const policies = await Promise.all(
+			batch.map(async (identity) => ({
+				identity,
+				policy: options.respectRobots
+					? await context.robotsService.evaluateIdentity(identity, signal)
+					: undefined,
+			})),
+		);
+		signal?.throwIfAborted();
+		for (const { identity, policy } of policies) {
+			if (policy?.type === "blocked" || policy?.type === "disallowed") continue;
+			if (!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)) continue;
+			if (policy) applyDelay(state, policy);
+			queue.enqueueNormalized({
+				url: identity.canonicalUrl,
+				domain: identity.domainBudgetKey,
 				depth: parent.depth + 1,
 				retries: 0,
 				parentUrl: parent.url,
-			};
-			results.push(
-				this.queue.enqueueNormalized(item)
-					? { type: "admitted", item, link: normalized }
-					: rejected("queue-rejected", item.url),
-			);
+			});
 		}
-
-		return results;
+		batch.length = 0;
 	}
+	for (const link of links) {
+		signal?.throwIfAborted();
+		const capacity = state.remainingAdmissionCapacity();
+		if (!capacity) break;
+		const normalized = normalizeDiscoveredLink(link, options, document);
+		if ("error" in normalized || normalized.nofollow) continue;
+		const { identity } = normalized;
+		if (
+			seen.has(identity.canonicalUrl) ||
+			!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)
+		)
+			continue;
+		seen.add(identity.canonicalUrl);
+		batch.push(identity);
+		if (batch.length >= Math.min(capacity, options.maxConcurrentRequests)) await admitBatch();
+	}
+	if (batch.length) await admitBatch();
 }

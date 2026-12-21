@@ -1,0 +1,79 @@
+# configuration
+
+[quick start](../README.md#quick-start) · [crawl settings](../README.md#settings) · [deployment](deployment.md)
+
+copy [`.env.example`](../.env.example) to `.env` to change the database path, storage
+budget, browser executable or port. Vite proxies backend routes to `PORT` in
+development. the [interactive API](http://localhost:3000/openapi) and
+[OpenAPI JSON](http://localhost:3000/openapi/json) are available in development only.
+the backend defaults to <http://localhost:3000>.
+
+## storage
+
+> [!WARNING]
+> **Only the current [SQLite schema](../server/storage/schema.sql) is supported.**
+> startup creates an empty database or opens a matching one. if the schema
+> differs, startup stops. there are no migrations or automatic resets.
+> set `DB_PATH` to a new file to start fresh. use a new data volume with Docker.
+
+one server process owns the SQLite file at `DB_PATH` (default `./data/crawler.db`).
+the default `MAX_STORAGE_MB` budget is 2,048 MiB. to make room, the crawler can remove the oldest
+completed, stopped or failed runs. active, paused and interrupted runs are protected.
+
+## rendering and memory
+
+active crawls share a Chromium process. each rendered page gets a separate
+browser context. **Parallel jobs** defaults to five per crawl. with `bun run dev`,
+you can raise it to ten to render more pages concurrently. the shared browser
+limit is ten in local development and five in production, on Render and in
+other environments. static HTTP requests do not consume browser slots.
+page delays, robots rules and memory checks still apply.
+
+the browser closes after the last dynamic crawl. HTML extraction runs on up
+to two workers that retire after 15 idle seconds.
+
+`MEMORY_THRESHOLD_MB` defaults to 600 MiB (350 on Render). before launching
+Chromium or opening a page, the server checks process RSS and, in Docker and
+Podman, the container's memory counter when available. at the threshold it
+falls back to static fetching. already running pages can still grow, so set
+a container limit and leave headroom for the browser.
+
+with JavaScript rendering on, Chromium can proceed immediately if the page is
+readable. on initially empty pages or after dismissing a consent prompt, it
+waits up to four seconds for visible text to stay stable for 300 ms.
+a stable navigation menu can finish that wait early when there’s no loading
+indicator or empty main region. its links can be followed without saving
+the menu as an article. a loading label alone doesn't count as readable text. HTML with
+neither readable text nor links counts as a failure.
+page scripts can send `POST` and `PUT` requests.
+
+## links, retries and robots.txt
+
+external navigation and media counting are independent. the API requires
+both `followExternalLinks` and `countMedia` as booleans. unknown crawl options,
+including the retired `crawlMethod` and `saveMedia` fields, return HTTP 422.
+
+HTTP 429 and 503 responses with a valid `Retry-After` delay further requests
+to that hostname, including after a pause. the 30-second limit on locally
+calculated retry delays does not shorten a server deadline.
+
+page-level robots rules apply to generic directives and those addressed to
+the configured crawler. inactive templates do not supply metadata or media.
+
+the crawler checks discovered links in batches up to **Parallel jobs**, with at
+most ten simultaneous robots.txt downloads across runs. within a batch, link
+order decides which URLs get the remaining slots. ready pages can start while
+the next batch is still checking rules.
+
+backoff and robots rules can increase the page delay. waiting for permission
+to follow a redirect counts toward the overall page processing limit, but
+doesn't consume the network timeout.
+
+## stored content
+
+for static HTML, a byte order mark takes priority over the HTTP charset,
+then the document's encoding declaration. undeclared text defaults to UTF-8.
+
+**Skip original source** still retains extracted text. JSON documents retain
+their text, including large numeric identifiers. a top-level JSON string is
+indexed and exported as its decoded text.

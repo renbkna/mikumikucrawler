@@ -28,15 +28,11 @@ export interface Resolver {
 
 interface ResolveHostOptions {
 	allowLocalhost?: boolean;
-	signal?: AbortSignal;
+	signal?: AbortSignal | undefined;
 }
 
 type OutboundPolicyCode =
-	| "crawl-policy"
-	| "empty-host"
-	| "invalid-url"
-	| "localhost-denied"
-	| "private-address";
+	"crawl-policy" | "empty-host" | "invalid-url" | "localhost-denied" | "private-address";
 
 export class OutboundPolicyError extends Error {
 	constructor(
@@ -70,10 +66,12 @@ type HttpClientRequestMethod =
 type HttpClientRequest = HttpClientRequestMethod & {
 	url: string;
 	headers?: Record<string, string>;
-	signal?: AbortSignal;
+	signal?: AbortSignal | undefined;
 	redirect?: "manual";
 	/** Grants localhost only to this request's first hop; redirects remain public-only. */
 	allowLocalhostOnInitialRequest?: boolean;
+	/** Observe a normalized HTTP Location independently of whether it can be followed. */
+	onRedirect?: (url: string) => void;
 	/** Must authorize a normalized, public redirect destination before it is requested. */
 	authorizeRedirect?: (hop: RedirectHop, signal?: AbortSignal) => Promise<void> | void;
 };
@@ -235,7 +233,7 @@ export class PinnedHttpClient implements HttpClient {
 					headers: requestHeaders,
 					...(body ? { body } : {}),
 					redirect: "manual",
-					signal: request.signal,
+					signal: request.signal ?? null,
 				};
 
 				if (url.protocol === "https:") {
@@ -268,16 +266,14 @@ export class PinnedHttpClient implements HttpClient {
 				return withEffectiveUrl(response, currentUrl);
 			}
 
-			if (redirectCount >= MAX_REDIRECT_HOPS) {
-				await disposeResponseBody(response);
-				throw new Error(`Too many redirects for ${request.url}`);
-			}
-
 			let normalizedRedirectUrl: string;
 			let validatedRedirectUrl: URL;
 			try {
 				const redirectUrl = new URL(location, currentUrl);
 				normalizedRedirectUrl = normalizeOutboundUrl(redirectUrl.toString());
+				request.onRedirect?.(normalizedRedirectUrl);
+				if (redirectCount >= MAX_REDIRECT_HOPS)
+					throw new Error(`Too many redirects for ${request.url}`);
 				validatedRedirectUrl = new URL(normalizedRedirectUrl);
 
 				await this.resolver.assertPublicHostname(validatedRedirectUrl.hostname, request.signal);

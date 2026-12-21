@@ -1,0 +1,47 @@
+# using Miku Miku Crawler
+
+[quick start](../README.md#quick-start) · [crawl settings](../README.md#settings) · [configuration](configuration.md)
+
+## launch
+
+**Miku Miku Beam!** starts the crawl while the homepage fades to black. the countdown starts five seconds into the music. the monitor opens immediately after the beam.
+tap the black screen, press **Escape**, or use **Skip intro** to go straight to the monitor. the crawl continues.
+reduced motion skips the animation. **Quick launch** also skips the music.
+
+## follow a crawl
+
+the heart meter shows saved pages against the configured limit. the live percentage tracks crawl progress. once the run finishes, the outcome and scanned count replace the percentage.
+
+- **Explorer** traces the first link that put each URL in the queue. select a node to inspect it and light up its discovery path. choose an ancestor in the path above the map to jump back to it. **Found on** opens the immediate source page.
+- **Pages** searches across saved pages and shows up to 100 matches. PDF text is searchable, but the original PDF isn't stored.
+- **Issues** shows failures, skips and HTTP redirects. the inspector keeps the last redirect destination across retries. status and fetch time refer to the final attempt, including rendering and interrupted responses. browser history changes alone don't count as redirects.
+- **Activity** shows live requests, retries and errors. log messages are temporary.
+
+## inspect a page
+
+the inspector follows the newest saved page. select a page in **Pages** to pin it,
+even if it later drops out of the search results. **Follow latest** clears the search and returns to the newest page.
+
+- **Reader** displays saved HTML offline with embedded images, without site scripts or external styles.
+- **Links** filters internal and external links. **Captured** marks URLs in the crawl’s page list. the inspector reads the first 1,000 anchors with an `href` outside inert templates. it resolves relative links against the final URL after redirects and any document base.
+- **Source** lets you search and copy saved HTML or JSON. **Find** searches just the open source. if the editor can't load, plain text and copying still work.
+
+**Open original** opens the requested URL in a new tab.
+
+## pause, resume and recover
+
+**Pause crawl** keeps the queue. open **Saved crawls** to resume a paused or
+interrupted run with its original settings. **Force stop** cancels active requests
+and clears the pending queue. you can still export saved pages.
+
+if the launch response gets lost, retry with the same settings to reuse the crawl ID.
+if you edit the settings first, the app checks the earlier ID. if the earlier crawl
+is still active, the monitor opens it and keeps your edits for the next launch.
+
+after a disconnect, `GET /api/crawls/:id/snapshot` returns the crawl state,
+saved page summaries and URL results. stop and resume return the same snapshot format.
+
+## export
+
+**Export** downloads saved pages. JSON includes searchable text and falls back
+to the original source when extracted text is empty. CSV omits the `content` column.

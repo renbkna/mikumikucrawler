@@ -1,12 +1,16 @@
-import { Elysia } from "elysia";
+import { Elysia, t } from "elysia";
 import { API_PATHS } from "../../shared/contracts/index.js";
-import { ApiErrorSchema } from "../contracts/errors.js";
-import {
-	DEFAULT_SEARCH_LIMIT,
-	SearchQuerySchema,
-	SearchResponseSchema,
-} from "../contracts/search.js";
+import { MAX_SEARCH_QUERY_LENGTH, SearchResponseSchema } from "../../shared/contracts/search.js";
+import { ApiErrorSchema, optionalListLimitSchema } from "../contracts/http.js";
 import type { RouteServicesPlugin } from "./context.js";
+
+const DEFAULT_SEARCH_LIMIT = 20;
+
+const SearchQuerySchema = t.Object({
+	crawlId: t.String({ minLength: 1 }),
+	q: t.String({ minLength: 1, maxLength: MAX_SEARCH_QUERY_LENGTH }),
+	limit: optionalListLimitSchema(DEFAULT_SEARCH_LIMIT),
+});
 
 export function searchApi(services: RouteServicesPlugin) {
 	return new Elysia({ name: "search-api", prefix: API_PATHS.search }).use(services).get(

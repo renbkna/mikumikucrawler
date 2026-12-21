@@ -2,18 +2,17 @@ import { describe, expect, test } from "bun:test";
 import type { ExportPageRow } from "../../../../shared/contracts/index.js";
 import { createCrawlExportResponse } from "../CrawlExportService.js";
 
-const pages = [
-	{
-		id: 7,
-		url: "https://example.com/a?x=1,2",
-		title: 'A "quoted" title',
-		description: "=SUM(A1:A2)",
-		contentType: "text/html",
-		domain: "example.com",
-		content: "<main>Body</main>",
-		crawledAt: "2026-04-30T10:00:00Z",
-	},
-];
+const page: ExportPageRow = {
+	id: 7,
+	url: "https://example.com/a?x=1,2",
+	title: 'A "quoted" title',
+	description: "=SUM(A1:A2)",
+	contentType: "text/html",
+	domain: "example.com",
+	content: "<main>Body</main>",
+	crawledAt: "2026-04-30T10:00:00Z",
+};
+const pages = [page];
 
 describe("crawl export service contract", () => {
 	test("JSON export preserves stored page rows", async () => {
@@ -29,7 +28,7 @@ describe("crawl export service contract", () => {
 
 	test("exports nullable stored metadata without inventing values", async () => {
 		const nullablePage = {
-			...pages[0],
+			...page,
 			title: null,
 			description: null,
 			contentType: null,
@@ -64,7 +63,7 @@ describe("crawl export service contract", () => {
 	test("CSV prefixes dangerous cells", async () => {
 		const dangerousRows = ["=x", "+x", "-x", "@x", "|x", "\tx", "\r=x", "\n+x", " \t@x"].map(
 			(value, index) => ({
-				...pages[0],
+				...page,
 				id: index + 1,
 				description: value,
 			}),
@@ -79,7 +78,7 @@ describe("crawl export service contract", () => {
 
 		const safeBody = await createCrawlExportResponse(
 			"crawl-1",
-			["", " "].map((description, index) => ({ ...pages[0], id: index + 1, description })),
+			["", " "].map((description, index) => ({ ...page, id: index + 1, description })),
 			"csv",
 		).text();
 		expect(safeBody).toContain(',"",');
@@ -103,7 +102,7 @@ describe("crawl export service contract", () => {
 				try {
 					for (let index = 0; index < 100; index++) {
 						yielded += 1;
-						yield pages[0];
+						yield page;
 					}
 				} finally {
 					closed = true;
@@ -131,7 +130,7 @@ describe("crawl export service contract", () => {
 			function* rows(): Generator<ExportPageRow> {
 				try {
 					yield {
-						...pages[0],
+						...page,
 						get title(): string {
 							throw new Error("cannot serialize row");
 						},
@@ -145,5 +144,14 @@ describe("crawl export service contract", () => {
 			);
 			expect(closed).toBe(true);
 		},
+	);
+});
+
+test("multi-page JSON is one ordered array and CSV leaves absent metadata empty", async () => {
+	const rows = [page, { ...page, id: 8, title: null, description: null, contentType: null }];
+	expect(await createCrawlExportResponse("run", rows, "json").json()).toEqual(rows);
+	const csv = await createCrawlExportResponse("run", rows, "csv").text();
+	expect(csv.split("\n")[2]).toBe(
+		'"8","https://example.com/a?x=1,2","","","","example.com","2026-04-30T10:00:00Z"',
 	);
 });

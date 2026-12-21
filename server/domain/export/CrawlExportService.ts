@@ -50,7 +50,7 @@ function* csvChunks(pages: Iterable<ExportPageRow>): Generator<Uint8Array> {
 export function createCrawlExportResponse(
 	crawlId: string,
 	pages: Iterable<ExportPageRow>,
-	format: CrawlExportFormat = "json",
+	format: CrawlExportFormat,
 ): Response {
 	const filename = safeExportFilename(crawlId, format);
 	return new Response(Stream.from(format === "csv" ? csvChunks(pages) : jsonChunks(pages)), {

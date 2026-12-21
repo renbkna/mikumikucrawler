@@ -7,9 +7,7 @@ import {
 } from "../../shared/contracts/index.js";
 import { resolveBackendUrl } from "./backendUrl";
 
-export const backendUrl = resolveBackendUrl({
-	VITE_BACKEND_URL: import.meta.env.VITE_BACKEND_URL,
-});
+export const backendUrl = resolveBackendUrl(import.meta.env.VITE_BACKEND_URL);
 
 /** Type-safe Eden Treaty client for the Miku Crawler API */
 export const api: Treaty.Create<App> = treaty<App>(backendUrl, {

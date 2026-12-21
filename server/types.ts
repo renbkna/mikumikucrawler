@@ -22,5 +22,4 @@ export interface ProcessedContent {
 }
 
 export type ContentProcessingResult =
-	| { type: "processed"; content: ProcessedContent }
-	| { type: "failed"; message: string };
+	{ type: "processed"; content: ProcessedContent } | { type: "failed"; message: string };

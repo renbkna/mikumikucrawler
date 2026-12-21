@@ -1,15 +1,15 @@
-import { Heart, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 import type { ResumableSessionSummary } from "../../shared/contracts/index.js";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
+import { Sticker } from "./Sticker";
 
 interface ResumeSessionsPanelProps {
 	sessions: ResumableSessionSummary[];
 	isLoading: boolean;
 	fetchError: string | null;
-	deletingId: string | null;
-	resumingId: string | null;
+	isActionPending: boolean;
 	onRefresh: () => void;
 	onDelete: (sessionId: string) => void;
 	onClose: () => void;
@@ -32,29 +32,17 @@ function formatRelativeTime(isoDate: string): string {
 	return `${days}d ago`;
 }
 
-/** Shortens a URL to a readable length for display in the panel. */
-function shortenUrl(url: string, maxLength = 45): string {
-	try {
-		const { hostname, pathname } = new URL(url);
-		const display = `${hostname}${pathname}`;
-		return display.length > maxLength ? `${display.slice(0, maxLength)}…` : display;
-	} catch {
-		return url.length > maxLength ? `${url.slice(0, maxLength)}…` : url;
-	}
-}
-
 export function ResumeSessionsPanel({
 	sessions,
 	isLoading,
 	fetchError,
-	deletingId,
-	resumingId,
+	isActionPending,
 	onRefresh,
 	onDelete,
 	onClose,
 	onResume,
 }: Readonly<ResumeSessionsPanelProps>) {
-	const isActionPending = deletingId !== null || resumingId !== null;
+	const canRefresh = !isLoading && !isActionPending;
 	const refreshOnOpen = useEffectEvent(onRefresh);
 	const [pendingDelete, setPendingDelete] = useState<ResumableSessionSummary | null>(null);
 
@@ -79,35 +67,32 @@ export function ResumeSessionsPanel({
 	return (
 		<Modal labelledBy="resume-dialog-title" size="xl" onClose={onClose}>
 			{/* ── Header ─────────────────────────────────────────────────────── */}
-			<div className="flex items-center justify-between mb-6">
-				<h2
-					id="resume-dialog-title"
-					className="text-xl font-bold gradient-text tracking-tight flex items-center gap-2"
-				>
-					<History className="text-miku-teal w-5 h-5" />
+			<div className="saved-header">
+				<h2 id="resume-dialog-title" className="dialog-heading">
+					<Sticker name="folder" size={29} />
 					Resume Crawl
 				</h2>
 
-				<div className="flex items-center gap-2">
+				<form method="dialog" className="flex items-center gap-2">
+					{/* The dialog focuses this button before the opening refresh starts. Keep it focusable. */}
 					<button
 						type="button"
-						onClick={onRefresh}
-						disabled={isLoading || isActionPending}
-						className="p-2 rounded-full hover:bg-miku-teal/10 text-miku-text/40 hover:text-miku-teal transition-colors disabled:opacity-40"
+						onClick={canRefresh ? onRefresh : undefined}
+						aria-disabled={!canRefresh}
+						className="p-2 rounded-full hover:bg-miku-teal/10 text-[var(--soft)] hover:text-miku-teal-dark transition-colors aria-disabled:opacity-40 aria-disabled:cursor-not-allowed"
 						aria-label="Refresh session list"
 						title="Refresh"
 					>
-						<RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} />
+						<RefreshCw className={`w-4 h-4 ${isLoading ? "motion-safe:animate-spin" : ""}`} />
 					</button>
 					<button
-						type="button"
-						onClick={onClose}
-						className="p-2 rounded-full hover:bg-miku-pink/10 text-miku-text/40 hover:text-miku-pink transition-colors"
+						type="submit"
+						className="p-2 rounded-full hover:bg-miku-pink/10 text-[var(--soft)] hover:text-miku-pink transition-colors"
 						aria-label="Close dialog"
 					>
-						✕
+						<X size={18} />
 					</button>
-				</div>
+				</form>
 			</div>
 
 			{/* ── Body ───────────────────────────────────────────────────────── */}
@@ -123,17 +108,37 @@ export function ResumeSessionsPanel({
 				{isLoading && sessions.length === 0 && (
 					<div className="space-y-2">
 						{[1, 2].map((n) => (
-							<div key={n} className="h-20 rounded-xl bg-miku-teal/5 animate-pulse" />
+							<div key={n} className="h-20 rounded-xl bg-miku-teal/5 motion-safe:animate-pulse" />
 						))}
 					</div>
 				)}
 
 				{/* Empty state */}
 				{!isLoading && sessions.length === 0 && !fetchError && (
-					<div className="py-12 text-center">
-						<Heart className="text-miku-pink/30 mx-auto mb-3" size={40} fill="currentColor" />
-						<p className="text-miku-text/40 font-medium text-sm">No resumable crawls found.</p>
-						<p className="text-miku-text/30 text-xs mt-1">
+					<div className="saved-empty">
+						<div className="empty-sleeve" aria-hidden="true">
+							<div className="sleepy-miku">
+								<img src="/icons/miku-192.png" alt="" width="124" height="124" />
+								<svg
+									viewBox="0 0 192 192"
+									fill="none"
+									stroke="var(--ink)"
+									strokeLinecap="round"
+									aria-hidden="true"
+								>
+									<path d="M66 109q6 6 13 0m31 0q6 6 13 0" strokeWidth="4" />
+									<path d="M89 118q3 5 6 0q3 5 6 0" strokeWidth="2.7" />
+									<path
+										d="M66 118l-2 3m8-3-2 3m48-3-2 3m8-3-2 3"
+										strokeWidth="3"
+										stroke="#f77992"
+									/>
+								</svg>
+							</div>
+							<img src="/icons/sleeve.svg" alt="" width="216" height="122" />
+						</div>
+						<p className="text-[var(--soft)] font-medium text-sm">No resumable crawls found.</p>
+						<p className="text-[var(--soft)] text-xs mt-1">
 							Paused and interrupted crawls appear here.
 						</p>
 					</div>
@@ -141,64 +146,52 @@ export function ResumeSessionsPanel({
 
 				{/* Session list */}
 				{sessions.map((session) => (
-					<div
-						key={session.id}
-						className="p-4 rounded-xl border border-miku-border bg-white/65 hover:border-miku-teal/25 transition-colors duration-200"
-					>
-						<div className="flex items-start justify-between gap-3">
-							{/* Session info */}
-							<div className="min-w-0 flex-1">
-								<p className="font-bold text-miku-text text-sm truncate" title={session.target}>
-									{shortenUrl(session.target)}
-								</p>
-								<div className="flex items-center gap-3 mt-1 flex-wrap">
-									<span className="text-xs text-miku-text/50 font-medium">
-										{session.pagesScanned} page
-										{session.pagesScanned !== 1 ? "s" : ""} crawled
-									</span>
-									<span className="text-xs text-miku-text/40">·</span>
-									<span className="text-xs text-miku-text/50 font-medium">
-										{session.status === "paused" ? "Paused" : "Interrupted"}{" "}
-										{formatRelativeTime(session.updatedAt)}
-									</span>
-								</div>
-							</div>
-
-							{/* Actions */}
-							<div className="flex items-center gap-2 shrink-0">
-								<button
-									type="button"
-									onClick={() => setPendingDelete(session)}
-									disabled={isActionPending}
-									className="p-2 rounded-xl text-miku-text/30 hover:text-rose-500 hover:bg-rose-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-									aria-label={`Delete session for ${session.target}`}
-									title="Delete session"
-								>
-									<Trash2 className="w-4 h-4" />
-								</button>
-								<button
-									type="button"
-									onClick={() => {
-										void handleResume(session);
-									}}
-									disabled={isActionPending}
-									className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-miku-teal hover:bg-miku-teal-dark text-white text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-									aria-label={`Resume session for ${session.target}`}
-								>
-									<RotateCcw className="w-3.5 h-3.5" />
-									Resume
-								</button>
+					<article key={session.id} className="saved-row">
+						<div className="saved-info">
+							<p title={session.target}>{session.target}</p>
+							<div>
+								<span>
+									{session.counters.pagesScanned}{" "}
+									{session.counters.pagesScanned === 1 ? "page" : "pages"} scanned
+								</span>
+								<span>
+									{session.status === "paused" ? "Paused" : "Interrupted"}{" "}
+									<time dateTime={session.updatedAt}>{formatRelativeTime(session.updatedAt)}</time>
+								</span>
 							</div>
 						</div>
-					</div>
+						<div className="session-actions">
+							<button
+								type="button"
+								onClick={() => setPendingDelete(session)}
+								disabled={isActionPending}
+								className="p-2 rounded-xl text-[var(--soft)] hover:text-rose-700 hover:bg-rose-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+								aria-label={`Delete session for ${session.target}`}
+								title="Delete session"
+							>
+								<Trash2 className="w-4 h-4" />
+							</button>
+							<button
+								type="button"
+								onClick={() => {
+									void handleResume(session);
+								}}
+								disabled={isActionPending}
+								className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-miku-teal hover:bg-miku-teal-dark text-miku-text text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+								aria-label={`Resume session for ${session.target}`}
+							>
+								<RotateCcw className="w-3.5 h-3.5" />
+								Resume
+							</button>
+						</div>
+					</article>
 				))}
 			</div>
 
 			{/* ── Footer note ────────────────────────────────────────────────── */}
 			{sessions.length > 0 && (
-				<p className="mt-4 text-xs text-miku-text/30 text-center font-medium">
-					Resume continues from the saved queue and restores the saved crawl settings for that
-					session.
+				<p className="mt-4 text-xs text-[var(--soft)] text-center font-medium">
+					Resuming restores the saved settings and continues the queue.
 				</p>
 			)}
 			{pendingDelete && (

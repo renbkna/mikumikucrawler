@@ -10,7 +10,17 @@ function createLogger(): Pick<Logger, "error"> & { error: ReturnType<typeof mock
 }
 
 describe("app error handling", () => {
-	test("preserves validation errors as 422 responses", async () => {
+	test.each([
+		{
+			status: 422,
+			body: JSON.stringify({ value: "wrong" }),
+			expected: {
+				error: "must be number",
+				details: [{ path: "/value", message: "must be number" }],
+			},
+		},
+		{ status: 400, body: "{", expected: { error: "Bad Request" } },
+	])("preserves request errors as $status responses", async ({ body, status, expected }) => {
 		const logger = createLogger();
 		const app = new Elysia()
 			.onError(({ error, status }) => {
@@ -34,15 +44,11 @@ describe("app error handling", () => {
 			new Request("http://localhost/value", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ value: "wrong" }),
+				body,
 			}),
 		);
-
-		expect(response.status).toBe(422);
-		expect(await response.json()).toEqual({
-			error: "must be number",
-			details: [{ path: "/value", message: "must be number" }],
-		});
+		expect(response.status).toBe(status);
+		expect(await response.json()).toEqual(expected);
 		expect(logger.error).not.toHaveBeenCalled();
 	});
 
@@ -64,41 +70,6 @@ describe("app error handling", () => {
 		expect(response.status).toBe(500);
 		expect(await response.json()).toEqual({ error: "Internal Server Error" });
 		expect(logger.error).toHaveBeenCalledTimes(1);
-	});
-
-	test("preserves parse errors as 400 responses", async () => {
-		const logger = createLogger();
-		const app = new Elysia()
-			.onError(({ error, status }) => {
-				const response = handleAppError({
-					error,
-					logger,
-				});
-				return status(response.status, response.body);
-			})
-			.post(
-				"/value",
-				{
-					body: t.Object({
-						value: t.Number(),
-					}),
-				},
-				({ body }) => body,
-			);
-
-		const response = await app.handle(
-			new Request("http://localhost/value", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: "{",
-			}),
-		);
-
-		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({
-			error: "Bad Request",
-		});
-		expect(logger.error).not.toHaveBeenCalled();
 	});
 
 	test("does not expose raw internal error messages for 500 responses", async () => {

@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
 import { silentLogger } from "../../../__tests__/runtimeFixture.js";
+import { config } from "../../../config/env.js";
 import { DOMAIN_DELAY_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
+import { type HttpClient, OutboundPolicyError } from "../../../outbound/HttpClient.js";
 import { RobotsService } from "../RobotsService.js";
 import { getCrawlUrlIdentity } from "../UrlPolicy.js";
 
@@ -11,6 +13,113 @@ function evaluateUrl(service: RobotsService, url: string, signal?: AbortSignal) 
 }
 
 describe("RobotsService", () => {
+	test("cached rules retain path-specific exclusions and delay boundaries", async () => {
+		for (const seconds of [0, 60]) {
+			const fetch = mock<HttpClient["fetch"]>(
+				async () => new Response(`User-agent: *\nDisallow: /skip\nCrawl-delay: ${seconds}`),
+			);
+			const service = new RobotsService({ fetch }, silentLogger);
+			expect(await evaluateUrl(service, "https://shop.example/read")).toEqual({
+				type: "allowed",
+				delayKey: "shop.example",
+				crawlDelayMs: seconds * 1000,
+			});
+			expect(await evaluateUrl(service, "https://shop.example/skip")).toEqual({
+				type: "disallowed",
+				delayKey: "shop.example",
+			});
+			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(fetch.mock.calls[0]?.[0]).toMatchObject({
+				url: "https://shop.example/robots.txt",
+				headers: { "User-Agent": config.userAgent },
+			});
+			await service.close();
+		}
+	});
+	test("a destination refusal stays blocked and is not cached as an unavailable rule file", async () => {
+		const fetch = mock(async () => {
+			throw new OutboundPolicyError("crawl-policy", "destination denied");
+		});
+		const service = new RobotsService({ fetch }, silentLogger);
+		for (const path of ["a", "b"])
+			expect(await evaluateUrl(service, `https://shop.example/${path}`)).toEqual({
+				type: "blocked",
+				delayKey: "shop.example",
+				reason: "destination denied",
+			});
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
+	test("ordinary and development seed requests have independent temporary failures", async () => {
+		const identity = getCrawlUrlIdentity("http://localhost:3000/");
+		if ("error" in identity) throw new Error(identity.error);
+		const fetch = mock<HttpClient["fetch"]>(async () => new Response(null, { status: 503 }));
+		const service = new RobotsService({ fetch }, silentLogger);
+		for (const options of [undefined, { allowLocalhostOnInitialRequest: true }, undefined]) {
+			expect(await service.evaluateIdentity(identity, undefined, options)).toMatchObject({
+				type: "unavailable",
+				reason: "robots.txt returned HTTP 503",
+			});
+		}
+		expect(fetch.mock.calls.map(([r]) => r.allowLocalhostOnInitialRequest)).toEqual([
+			undefined,
+			true,
+		]);
+	});
+
+	test("shutdown cancels active loads, rejects their joiners and stops further work", async () => {
+		const started = Promise.withResolvers<AbortSignal>();
+		const fetch = mock<HttpClient["fetch"]>(async ({ signal }) => {
+			if (!signal) throw new Error("Missing robots lifetime");
+			started.resolve(signal);
+			return new Promise<Response>((_, reject) =>
+				signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+			);
+		});
+		const service = new RobotsService({ fetch }, silentLogger);
+		const first = evaluateUrl(service, "https://example.com/first");
+		const signal = await started.promise;
+		const second = evaluateUrl(service, "https://example.com/second");
+		const waiting = Promise.allSettled([first, second]);
+		await service.close();
+		expect(signal.aborted).toBe(true);
+		for (const result of await waiting) {
+			expect(result.status).toBe("rejected");
+			if (result.status === "rejected") expect(result.reason).toBe(signal.reason);
+		}
+		await expect(evaluateUrl(service, "https://example.com/new")).rejects.toThrow("shutting down");
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+	test("aborting a joiner leaves the network owner running and the eventual rules cached", async () => {
+		const gate = Promise.withResolvers<Response>();
+		const started = Promise.withResolvers<void>();
+		const fetch = mock(async () => {
+			started.resolve();
+			return gate.promise;
+		});
+		const service = new RobotsService({ fetch }, silentLogger);
+		const first = evaluateUrl(service, "https://example.com/first");
+		await started.promise;
+		const controller = new AbortController();
+		const joiner = evaluateUrl(service, "https://example.com/second", controller.signal);
+		controller.abort("stopped");
+		await expect(joiner).rejects.toThrow("Robots evaluation aborted");
+		gate.resolve(new Response("User-agent: *\nDisallow: /second"));
+		expect(await first).toEqual({ type: "allowed", delayKey: "example.com" });
+		expect((await evaluateUrl(service, "https://example.com/second")).type).toBe("disallowed");
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+	test("an abort after permit admission prevents dispatch and releases the permit", async () => {
+		const fetch = mock(async () => new Response(null, { status: 404 }));
+		const service = new RobotsService({ fetch }, silentLogger);
+		const controller = new AbortController();
+		const pending = evaluateUrl(service, "https://example.com/first", controller.signal);
+		controller.abort(new Error("cancelled"));
+		await expect(pending).rejects.toThrow("cancelled");
+		expect(fetch).not.toHaveBeenCalled();
+		await service.close();
+	});
+
 	test("bounds transient robots failures per origin and retries after the containment TTL", async () => {
 		const fetch = mock(async () => {
 			if (fetch.mock.calls.length === 1) {
@@ -73,6 +182,61 @@ describe("RobotsService", () => {
 		]);
 	});
 
+	test("bounds simultaneous origin loads across multiple discovery batches", async () => {
+		let active = 0,
+			peak = 0;
+		const release = Promise.withResolvers<void>();
+		const full = Promise.withResolvers<void>();
+		const service = new RobotsService(
+			{
+				fetch: async () => {
+					peak = Math.max(peak, ++active);
+					if (active === 10) full.resolve();
+					await release.promise;
+					active--;
+					return new Response("", { status: 404 });
+				},
+			},
+			silentLogger,
+		);
+		const pending = Array.from({ length: 24 }, (_, i) =>
+			evaluateUrl(service, `https://shop${i}.example/`),
+		);
+		await full.promise;
+		release.resolve();
+		await Promise.all(pending);
+		expect(peak).toBe(10);
+		expect(active).toBe(0);
+	});
+	test("abandoned queued origins never start fetching", async () => {
+		const gate = Promise.withResolvers<void>();
+		const full = Promise.withResolvers<void>();
+		const started: string[] = [];
+		const service = new RobotsService(
+			{
+				fetch: async ({ url }) => {
+					started.push(url);
+					if (started.length === 10) full.resolve();
+					await gate.promise;
+					return new Response("", { status: 404 });
+				},
+			},
+			silentLogger,
+		);
+		const controller = new AbortController();
+		const pending = Array.from({ length: 15 }, (_, i) =>
+			evaluateUrl(service, `https://shop${i}.example/`, controller.signal),
+		);
+		await full.promise;
+		controller.abort(new Error("no callers"));
+		const results = await Promise.allSettled(pending);
+		gate.resolve();
+		await evaluateUrl(service, "https://after.example/");
+		await service.close();
+		expect(results.every((result) => result.status === "rejected")).toBe(true);
+		expect(started).toHaveLength(11);
+		expect(started.at(-1)).toBe("https://after.example/robots.txt");
+	});
 	test("caller cancellation does not poison a shared rules load", async () => {
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
@@ -110,8 +274,8 @@ describe("RobotsService", () => {
 
 	test("propagates caller aborts instead of converting them to allow-all", async () => {
 		const controller = new AbortController();
-		const fetch = mock(
-			async ({ signal }: { signal?: AbortSignal }) =>
+		const fetch = mock<HttpClient["fetch"]>(
+			async ({ signal }) =>
 				new Promise<Response>((_resolve, reject) => {
 					signal?.addEventListener("abort", () => {
 						reject(signal.reason);
@@ -201,6 +365,7 @@ Disallow: /same
 
 		await expect(evaluateUrl(service, "https://one.example/page")).resolves.toMatchObject({
 			type: "unavailable",
+			reason: expect.stringContaining("exceeds"),
 		});
 		await expect(evaluateUrl(service, "https://two.example/page")).resolves.toMatchObject({
 			type: "unavailable",

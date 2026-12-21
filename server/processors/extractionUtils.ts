@@ -1,36 +1,44 @@
 import type { CheerioAPI } from "cheerio";
 import { PAGE_TEXT_LIMITS, type PageMetadata } from "../../shared/contracts/pageData.js";
+import {
+	documentLinks,
+	MAX_EXTRACTED_LINKS_PER_PAGE,
+	resolveDocumentBase,
+} from "../../shared/links.js";
+import { hiddenInlineStyle, INACTIVE_CONTENT } from "../../shared/reading.js";
 import { truncateUtf8Text } from "../../shared/text.js";
 import { normalizeCanonicalHttpUrl } from "../../shared/url.js";
+import { config } from "../config/env.js";
 import type { Logger } from "../config/logging.js";
 import { parseRobotsDirectives } from "../domain/crawl/PageDecisionPolicy.js";
 import type { ExtractedLink } from "../types.js";
 import { getErrorMessage } from "../utils/helpers.js";
 
-const MAIN_CONTENT_NOISE_SELECTOR =
-	"nav, header, footer, aside, .sidebar, .menu, .navigation, script, style, .ads, .advertisement";
+export const NAVIGATION_SELECTOR =
+	"nav,header,footer,aside,.sidebar,.menu,.navigation,[role=navigation],[role=banner],[role=search],[role=contentinfo]";
+export const MAIN_CONTENT_NOISE_SELECTOR = [
+	INACTIVE_CONTENT,
+	NAVIGATION_SELECTOR,
+	".ads,.advertisement",
+].join(",");
+const BLOCK_ELEMENTS = new Set(
+	"address article aside blockquote br caption dd details dialog div dl dt fieldset figcaption figure form h1 h2 h3 h4 h5 h6 hr li main ol p pre section summary table td th tr ul".split(
+		" ",
+	),
+);
 const SUBSTANTIAL_MAIN_CONTENT_LENGTH = 100;
 const BODY_FALLBACK_ADVANTAGE_LENGTH = 100;
 const MAX_MAIN_CONTENT_DOM_NODES = 50_000;
 const MAX_MAIN_CONTENT_DOM_DEPTH = 128;
 const MAX_MEDIA_CANDIDATES = 1_000;
-export const MAX_EXTRACTED_LINKS_PER_PAGE = 1_000;
+
+export { MAX_EXTRACTED_LINKS_PER_PAGE };
 
 type MainContentCandidateKind = "broad" | "focused";
 
 interface MainContentCandidate {
 	text: string;
 	kind: MainContentCandidateKind;
-}
-
-function resolveDocumentBase(cheerioInstance: CheerioAPI, baseUrl: string): string {
-	const baseTagHref = cheerioInstance("base[href]").first().attr("href");
-	if (!baseTagHref) return baseUrl;
-	try {
-		return new URL(baseTagHref, baseUrl).href;
-	} catch {
-		return baseUrl;
-	}
 }
 
 function normalizeResolvedResourceUrl(url: URL): string | null {
@@ -71,28 +79,46 @@ export function extractMainContent(cheerioInstance: CheerioAPI): string {
 	const body = cheerioInstance("body").first()[0];
 	if (!body) return "";
 
-	let visitedNodes = 0;
+	let discoveredNodes = 1;
 	type BodyNode = typeof body | (typeof body.children)[number];
 	const stack: Array<{ node: BodyNode; depth: number }> = [{ node: body, depth: 0 }];
-	while (stack.length > 0) {
-		const current = stack.pop();
-		if (!current) break;
-		visitedNodes += 1;
-		if (visitedNodes > MAX_MAIN_CONTENT_DOM_NODES) {
-			throw new Error(`HTML main-content DOM exceeds ${MAX_MAIN_CONTENT_DOM_NODES} nodes`);
-		}
-		if (current.depth > MAX_MAIN_CONTENT_DOM_DEPTH) {
+	for (let current = stack.pop(); current; current = stack.pop()) {
+		if (current.depth > MAX_MAIN_CONTENT_DOM_DEPTH)
 			throw new Error(`HTML main-content DOM exceeds depth ${MAX_MAIN_CONTENT_DOM_DEPTH}`);
-		}
 		if (!("children" in current.node)) continue;
-		for (let index = current.node.children.length - 1; index >= 0; index -= 1) {
-			const child = current.node.children[index];
-			if (child) stack.push({ node: child, depth: current.depth + 1 });
-		}
+		// Charge siblings before allocating space to visit them, including excluded subtrees.
+		discoveredNodes += current.node.children.length;
+		if (discoveredNodes > MAX_MAIN_CONTENT_DOM_NODES)
+			throw new Error(`HTML main-content DOM exceeds ${MAX_MAIN_CONTENT_DOM_NODES} nodes`);
+		for (const child of current.node.children)
+			stack.push({ node: child, depth: current.depth + 1 });
 	}
-
-	const bodyClone = cheerioInstance(body).clone();
-	bodyClone.find(MAIN_CONTENT_NOISE_SELECTOR).remove();
+	const excluded = (element: typeof body) =>
+		cheerioInstance(element).is(MAIN_CONTENT_NOISE_SELECTOR) ||
+		hiddenInlineStyle(element.attribs.style ?? "");
+	if (excluded(body) || cheerioInstance(body).parents("html").toArray().some(excluded)) return "";
+	// Use spans in a single text projection. Cloning the whole tree and
+	// inserting DOM nodes for every separator needlessly doubles large catalogs.
+	const root = cheerioInstance(body);
+	const skip = new Set(root.find(MAIN_CONTENT_NOISE_SELECTOR).toArray());
+	const spans = new Map<typeof body, { start: number; end: number }>();
+	let projection = "";
+	// Depth was bounded above, including the subtrees we omit here.
+	function append(node: BodyNode) {
+		if (node.type === "text") {
+			projection += node.data;
+			return;
+		}
+		if (node.type !== "tag" || skip.has(node) || hiddenInlineStyle(node.attribs.style ?? ""))
+			return;
+		const block = BLOCK_ELEMENTS.has(node.name);
+		if (block) projection += " ";
+		const start = projection.length;
+		for (const child of node.children) append(child);
+		spans.set(node, { start, end: projection.length });
+		if (block) projection += " ";
+	}
+	append(body);
 	let bestCandidate: MainContentCandidate | undefined;
 	const selectors: Array<{ selector: string; kind: MainContentCandidateKind }> = [
 		{ selector: "article", kind: "broad" },
@@ -107,8 +133,10 @@ export function extractMainContent(cheerioInstance: CheerioAPI): string {
 		{ selector: ".main-content", kind: "focused" },
 	];
 	for (const { selector, kind } of selectors) {
-		bodyClone.find(selector).each((_, element) => {
-			const text = cleanText(cheerioInstance(element).text());
+		root.find(selector).each((_, element) => {
+			const span = spans.get(element);
+			if (!span) return;
+			const text = cleanText(projection.slice(span.start, span.end));
 			if (
 				text &&
 				(!bestCandidate ||
@@ -122,7 +150,17 @@ export function extractMainContent(cheerioInstance: CheerioAPI): string {
 		});
 	}
 
-	return chooseMainContentCandidate(bestCandidate, cleanText(bodyClone.text()));
+	return chooseMainContentCandidate(bestCandidate, cleanText(projection));
+}
+
+// Cheerio also traverses the separate document fragments inside templates.
+// Only descendants of the document element contribute links, media and metadata.
+function documentElements($: CheerioAPI, selector: string) {
+	return $(`:root :is(${selector})`);
+}
+
+function documentBase($: CheerioAPI, url: string) {
+	return resolveDocumentBase(url, documentElements($, "base[href]").first().attr("href"));
 }
 
 export function extractMediaCount(
@@ -131,10 +169,10 @@ export function extractMediaCount(
 	logger?: Pick<Logger, "debug">,
 ): number {
 	const media = new Set<string>();
-	const resolveBase = resolveDocumentBase(cheerioInstance, baseUrl);
+	const resolveBase = documentBase(cheerioInstance, baseUrl);
 	let examined = 0;
 	const add = (type: "image" | "video" | "audio", source: string | undefined): void => {
-		if (!source || examined >= MAX_MEDIA_CANDIDATES) return;
+		if (examined >= MAX_MEDIA_CANDIDATES || !source?.trim()) return;
 		examined += 1;
 		try {
 			const normalized = normalizeResolvedResourceUrl(new URL(source, resolveBase));
@@ -158,23 +196,23 @@ export function extractMediaCount(
 		}
 	};
 
-	cheerioInstance("img").each((_, element) => {
+	documentElements(cheerioInstance, "img").each((_, element) => {
 		if (examined >= MAX_MEDIA_CANDIDATES) return false;
 		add("image", cheerioInstance(element).attr("src"));
 		addSrcset(cheerioInstance(element).attr("srcset"));
 		return undefined;
 	});
-	cheerioInstance("picture source[srcset]").each((_, element) => {
+	documentElements(cheerioInstance, "picture source[srcset]").each((_, element) => {
 		if (examined >= MAX_MEDIA_CANDIDATES) return false;
 		addSrcset(cheerioInstance(element).attr("srcset"));
 		return undefined;
 	});
-	cheerioInstance("video[src], video source[src]").each((_, element) => {
+	documentElements(cheerioInstance, "video[src], video source[src]").each((_, element) => {
 		if (examined >= MAX_MEDIA_CANDIDATES) return false;
 		add("video", cheerioInstance(element).attr("src"));
 		return undefined;
 	});
-	cheerioInstance("audio[src], audio source[src]").each((_, element) => {
+	documentElements(cheerioInstance, "audio[src], audio source[src]").each((_, element) => {
 		if (examined >= MAX_MEDIA_CANDIDATES) return false;
 		add("audio", cheerioInstance(element).attr("src"));
 		return undefined;
@@ -187,41 +225,24 @@ export function processLinks(
 	baseUrl: string,
 	logger?: Pick<Logger, "debug">,
 ): ExtractedLink[] {
-	const links = new Map<string, ExtractedLink>();
-	const resolveBase = resolveDocumentBase(cheerioInstance, baseUrl);
-	let examined = 0;
-	cheerioInstance("a[href]").each((_, element) => {
-		if (examined >= MAX_EXTRACTED_LINKS_PER_PAGE) return false;
-		examined += 1;
-		const href = cheerioInstance(element).attr("href");
-		if (!href) return undefined;
-		try {
-			const normalized = normalizeCanonicalHttpUrl(new URL(href, resolveBase).href);
-			if ("error" in normalized) return undefined;
-			const nofollow = /\bnofollow\b|\bugc\b/.test(
-				(cheerioInstance(element).attr("rel") ?? "").toLowerCase(),
-			);
-			const existing = links.get(normalized.url);
-			links.set(normalized.url, {
-				url: normalized.url,
-				nofollow: existing ? Boolean(existing.nofollow && nofollow) : nofollow,
-			});
-		} catch (error) {
-			logger?.debug(`Malformed link URL: ${getErrorMessage(error)}`);
-		}
-		return undefined;
-	});
-	if (examined >= MAX_EXTRACTED_LINKS_PER_PAGE) {
+	const base = documentBase(cheerioInstance, baseUrl);
+	const { links, truncated } = documentLinks(
+		documentElements(cheerioInstance, "a[href]"),
+		base,
+		(el, name) => el.attribs[name],
+		(error) => logger?.debug(`Malformed link URL: ${getErrorMessage(error)}`),
+	);
+	if (truncated)
 		logger?.debug(`Link extraction stopped at ${MAX_EXTRACTED_LINKS_PER_PAGE} candidates`);
-	}
-	return [...links.values()];
+	return links;
 }
 
 export function extractMetadata(cheerioInstance: CheerioAPI): PageMetadata {
 	let noindex = false;
 	let nofollow = false;
-	cheerioInstance("meta[name]").each((_, element) => {
-		if (asciiLower(cheerioInstance(element).attr("name") ?? "") !== "robots") return;
+	documentElements(cheerioInstance, "meta[name]").each((_, element) => {
+		const name = asciiLower(cheerioInstance(element).attr("name") ?? "");
+		if (name !== "robots" && name !== config.robotsProductToken.toLowerCase()) return;
 		const directives = parseRobotsDirectives(cheerioInstance(element).attr("content"));
 		noindex ||= directives.noindex;
 		nofollow ||= directives.nofollow;
@@ -231,14 +252,24 @@ export function extractMetadata(cheerioInstance: CheerioAPI): PageMetadata {
 	);
 	return {
 		title: truncateUtf8Text(
-			cheerioInstance("title").text().trim() ||
-				cleanMetadataValue(cheerioInstance('meta[property="og:title"]').attr("content")) ||
-				cheerioInstance("h1").first().text().trim(),
+			documentElements(cheerioInstance, "title")
+				.filter((_, element) => element.namespace === "http://www.w3.org/1999/xhtml")
+				.first()
+				.text()
+				.trim() ||
+				cleanMetadataValue(
+					documentElements(cheerioInstance, 'meta[property="og:title"]').attr("content"),
+				) ||
+				documentElements(cheerioInstance, "h1").first().text().trim(),
 			PAGE_TEXT_LIMITS.metadataValueBytes,
 		),
 		description:
-			cleanMetadataValue(cheerioInstance('meta[name="description"]').attr("content")) ||
-			cleanMetadataValue(cheerioInstance('meta[property="og:description"]').attr("content")),
+			cleanMetadataValue(
+				documentElements(cheerioInstance, 'meta[name="description"]').attr("content"),
+			) ||
+			cleanMetadataValue(
+				documentElements(cheerioInstance, 'meta[property="og:description"]').attr("content"),
+			),
 		robots,
 	};
 }

@@ -82,7 +82,7 @@ export function useStoredPageSearch({
 		};
 
 		requestPageSearchRef.current = schedule;
-		schedule(0);
+		schedule(200);
 		return () => {
 			requestPageSearchRef.current = () => {};
 			clearTimeout(timer);

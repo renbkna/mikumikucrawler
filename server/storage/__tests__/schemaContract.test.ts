@@ -4,9 +4,9 @@ import path from "node:path";
 import {
 	CrawlStatusValues,
 	TERMINAL_CRAWL_STATUS_VALUES,
+	TERMINAL_OUTCOME_VALUES,
 } from "../../../shared/contracts/index.js";
 import { DOMAIN_DELAY_CONSTANTS } from "../../constants.js";
-import { TERMINAL_OUTCOME_VALUES } from "../../domain/crawl/completion.js";
 
 // schema.sql cannot import TypeScript constants; these checks keep its literals in step.
 const schema = readFileSync(path.join(import.meta.dir, "..", "schema.sql"), "utf8");

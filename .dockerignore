@@ -5,6 +5,9 @@ npm-debug.log
 .git
 .gitignore
 README.md
+.github/
+docker/
+docs/
 .env
 .env.*
 .env.example
@@ -20,8 +23,14 @@ data/**
 *.sqlite3
 *.sqlite3-*
 dist
+tmp/
 .vite
 .DS_Store
 *.log
 .vscode
 .idea
+
+# Stryker mutation testing
+.stryker-tmp/
+reports/mutation/
+stryker.log

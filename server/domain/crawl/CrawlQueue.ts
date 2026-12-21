@@ -10,10 +10,14 @@ export interface QueueItem {
 	/** Epoch milliseconds before which the item must not be dispatched. */
 	readonly availableAt: number;
 	readonly parentUrl?: string;
+	/** Last observed HTTP redirect across attempts, including a resumed retry. */
+	readonly redirectUrl?: string;
 }
 
 /** A newly discovered item; without an explicit dispatch time it is available on admission. */
-export type QueueAdmission = Omit<QueueItem, "availableAt"> & { readonly availableAt?: number };
+export type QueueAdmission = Omit<QueueItem, "availableAt" | "redirectUrl"> & {
+	readonly availableAt?: number;
+};
 
 interface QueuePersistence {
 	enqueueMany(items: QueueItem[]): void;
@@ -22,8 +26,7 @@ interface QueuePersistence {
 }
 
 export class CrawlQueue {
-	private readonly pending: QueueItem[] = [];
-	private readonly queuedUrls = new Set<string>();
+	private readonly pending = new Map<string, QueueItem>();
 	private readonly activeItems = new Map<string, QueueItem>();
 	private discarded = false;
 
@@ -31,6 +34,7 @@ export class CrawlQueue {
 		private readonly options: CrawlOptions,
 		private readonly state: CrawlState,
 		private readonly persistence: QueuePersistence,
+		private readonly onAdmission?: () => void,
 	) {}
 
 	get activeCount(): number {
@@ -38,7 +42,7 @@ export class CrawlQueue {
 	}
 
 	get pendingCount(): number {
-		return this.pending.length;
+		return this.pending.size;
 	}
 
 	restore(records: readonly QueueItem[]): void {
@@ -48,7 +52,6 @@ export class CrawlQueue {
 		if ("error" in targetIdentity) {
 			throw new Error(`Cannot restore queue for invalid crawl target: ${this.options.target}`);
 		}
-		const restoredUrls = new Set<string>();
 		for (const item of items) {
 			const identity = getCrawlUrlIdentity(item.url);
 			if (
@@ -58,8 +61,8 @@ export class CrawlQueue {
 			) {
 				throw new Error(`Cannot restore invalid queued URL identity: ${item.url}`);
 			}
-			if (this.options.crawlMethod !== "full" && identity.originKey !== targetIdentity.originKey) {
-				throw new Error(`Cannot restore external URL outside full crawl mode: ${item.url}`);
+			if (!this.options.followExternalLinks && identity.originKey !== targetIdentity.originKey) {
+				throw new Error(`Cannot restore external URL with external links disabled: ${item.url}`);
 			}
 			if (
 				!Number.isSafeInteger(item.depth) ||
@@ -75,16 +78,23 @@ export class CrawlQueue {
 			) {
 				throw new Error(`Cannot restore queued retries outside crawl policy: ${item.retries}`);
 			}
-			if (this.queuedUrls.has(item.url) || restoredUrls.has(item.url)) {
-				throw new Error(`Cannot restore duplicate queued URL: ${item.url}`);
+			if (item.redirectUrl !== undefined) {
+				const destination = getCrawlUrlIdentity(item.redirectUrl);
+				if (
+					item.retries === 0 ||
+					"error" in destination ||
+					destination.canonicalUrl !== item.redirectUrl
+				)
+					throw new Error("Invalid redirect history for restored retry");
 			}
-			restoredUrls.add(item.url);
+			if (!Number.isSafeInteger(item.availableAt) || item.availableAt < 0) {
+				throw new Error(`Invalid restored dispatch time for ${item.url}`);
+			}
 		}
 
 		this.state.restoreQueueAdmissions(items);
 		for (const item of items) {
-			this.pending.push(item);
-			this.queuedUrls.add(item.url);
+			this.pending.set(item.url, item);
 		}
 	}
 
@@ -93,14 +103,6 @@ export class CrawlQueue {
 		if (item.retries !== 0) {
 			throw new Error("New queue admissions must start without retries");
 		}
-		if (
-			this.state.hasVisited(item.url) ||
-			this.activeItems.has(item.url) ||
-			this.queuedUrls.has(item.url)
-		) {
-			return false;
-		}
-
 		if (!this.state.canAdmit(item.url, item.domain)) {
 			return false;
 		}
@@ -112,82 +114,54 @@ export class CrawlQueue {
 
 		this.persistence.enqueueMany([queueItem]);
 		this.state.recordAdmission(queueItem.url, queueItem.domain);
-		this.pending.push(queueItem);
-		this.queuedUrls.add(queueItem.url);
+		this.pending.set(queueItem.url, queueItem);
+		this.onAdmission?.();
 		return true;
 	}
 
-	tryScheduleRetry(item: QueueItem, delayMs: number): boolean {
+	tryScheduleRetry(item: QueueItem, delayMs: number, redirectUrl: string | null = null): boolean {
 		this.requireActiveItem(item);
 		if (this.discarded) return false;
-		if (this.queuedUrls.has(item.url)) {
+		if (this.pending.has(item.url)) {
 			throw new Error(`Retry already scheduled for active item: ${item.url}`);
 		}
 		const availableAt = Date.now() + delayMs;
-		if (!Number.isFinite(delayMs) || delayMs < 0 || availableAt > Number.MAX_SAFE_INTEGER) {
+		if (!Number.isSafeInteger(availableAt) || delayMs < 0) {
 			throw new Error("Retry delay must produce a finite, nonnegative safe timestamp");
 		}
 		if (item.retries >= this.options.retryLimit) return false;
 		const retryItem: QueueItem = Object.freeze({
 			...item,
+			...(redirectUrl !== null ? { redirectUrl } : {}),
 			retries: item.retries + 1,
 			availableAt,
 		});
 
 		this.persistence.reschedule(retryItem);
-		this.pending.push(retryItem);
-		this.queuedUrls.add(retryItem.url);
+		this.pending.set(retryItem.url, retryItem);
 		return true;
 	}
 
 	nextReady(now = Date.now()): { item: QueueItem | null; waitMs: number } {
-		if (this.pending.length === 0) {
-			return { item: null, waitMs: 0 };
-		}
-
 		let minimumWait = Number.POSITIVE_INFINITY;
-		const iterations = this.pending.length;
-
-		for (let index = 0; index < iterations; index += 1) {
-			let candidate = this.pending.shift();
-			if (!candidate) {
-				break;
-			}
-			this.queuedUrls.delete(candidate.url);
-			const delayKey = candidate.domain;
-
-			if (this.activeItems.has(candidate.url)) {
-				this.pending.push(candidate);
-				this.queuedUrls.add(candidate.url);
-				continue;
-			}
-
+		for (const item of this.pending.values()) {
+			if (this.activeItems.has(item.url)) continue;
 			const waitMs = Math.max(
-				candidate.availableAt - now,
-				this.state.timeUntilDomainReady(delayKey, now),
+				item.availableAt - now,
+				this.state.timeUntilDomainReady(item.domain, now),
 			);
 			if (waitMs > 0) {
 				minimumWait = Math.min(minimumWait, waitMs);
-				this.pending.push(candidate);
-				this.queuedUrls.add(candidate.url);
 				continue;
 			}
 
-			this.state.reserveDomain(delayKey, now);
-			const nextAllowedAt = this.state.nextAllowedAtForDomain(delayKey);
-			if (nextAllowedAt > candidate.availableAt) {
-				candidate = Object.freeze({ ...candidate, availableAt: nextAllowedAt });
-				this.persistence.reschedule(candidate);
-			}
-			this.activeItems.set(candidate.url, candidate);
-			this.deferPendingToDomainDelays();
-			return { item: candidate, waitMs: 0 };
+			this.state.reserveDomain(item.domain, now);
+			this.pending.delete(item.url);
+			this.activeItems.set(item.url, item);
+			return { item, waitMs: 0 };
 		}
-
-		return {
-			item: null,
-			waitMs: Number.isFinite(minimumWait) ? minimumWait : this.options.crawlDelay,
-		};
+		// When only an active attempt's retry is pending, completion wakes the scheduler.
+		return { item: null, waitMs: Number.isFinite(minimumWait) ? minimumWait : 0 };
 	}
 
 	private requireActiveItem(item: QueueItem): void {
@@ -201,24 +175,10 @@ export class CrawlQueue {
 		this.activeItems.delete(item.url);
 	}
 
-	deferPendingToDomainDelays(): void {
-		for (const [index, item] of this.pending.entries()) {
-			const nextAllowedAt = this.state.nextAllowedAtForDomain(item.domain);
-			if (nextAllowedAt <= item.availableAt) {
-				continue;
-			}
-
-			const deferred = Object.freeze({ ...item, availableAt: nextAllowedAt });
-			this.persistence.reschedule(deferred);
-			this.pending[index] = deferred;
-		}
-	}
-
 	discard(): void {
 		if (this.discarded) return;
 		this.persistence.clear();
 		this.discarded = true;
-		this.pending.length = 0;
-		this.queuedUrls.clear();
+		this.pending.clear();
 	}
 }

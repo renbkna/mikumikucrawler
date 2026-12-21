@@ -1,24 +1,32 @@
 import { describe, expect, mock, test } from "bun:test";
-import type { CrawlOptions } from "../../../../shared/contracts/index.js";
+import { createCrawlOptionsFixture } from "../../../__tests__/runtimeFixture.js";
 import { CrawlQueue, type QueueItem } from "../CrawlQueue.js";
 import { CrawlState } from "../CrawlState.js";
 
-const options: CrawlOptions = {
+const options = createCrawlOptionsFixture({
 	target: "https://example.com",
-	crawlMethod: "links",
 	crawlDepth: 2,
-	crawlDelay: 200,
 	maxPages: 10,
-	maxPagesPerDomain: 0,
-	maxConcurrentRequests: 1,
 	retryLimit: 1,
-	dynamic: false,
-	respectRobots: false,
-	contentOnly: false,
-	saveMedia: false,
-};
+});
 
 describe("CrawlQueue", () => {
+	test("rejects redirect history on unattempted or corrupted pending records", () => {
+		const queue = new CrawlQueue(options, new CrawlState(options), {
+			enqueueMany() {},
+			reschedule() {},
+			clear() {},
+		});
+		const item = { url: "https://example.com/", domain: "example.com", depth: 0, availableAt: 0 };
+		for (const history of [
+			{ redirectUrl: "https://example.com/next", retries: 0 },
+			{ redirectUrl: "not a URL", retries: 1 },
+			{ redirectUrl: "https://example.com/next#fragment", retries: 1 },
+		]) {
+			expect(() => queue.restore([{ ...item, ...history }])).toThrow("Invalid redirect history");
+		}
+	});
+
 	test("queue ownership isolates restored records and publishes immutable work to adapters and workers", () => {
 		const saved: QueueItem[] = [];
 		const queue = new CrawlQueue(options, new CrawlState(options), {
@@ -42,7 +50,8 @@ describe("CrawlQueue", () => {
 		expect(active?.url).toBe("https://example.com/restored");
 		if (!active) throw new Error("Expected restored work");
 		expect(Reflect.set(active, "url", restored.url)).toBe(false);
-		queue.tryScheduleRetry(active, 0);
+		expect(queue.tryScheduleRetry(active, 0, "https://other.example/next")).toBe(true);
+		expect(saved[0]?.redirectUrl).toBe("https://other.example/next");
 		queue.markDone(active);
 		expect(queue.activeCount).toBe(0);
 		queue.enqueueNormalized({
@@ -136,7 +145,7 @@ describe("CrawlQueue", () => {
 		}
 	});
 
-	test("rejects restored external work outside full crawl mode", () => {
+	test("rejects restored external work with external links disabled", () => {
 		const state = new CrawlState(options);
 		const queue = new CrawlQueue(options, state, {
 			enqueueMany: mock(() => undefined),
@@ -154,7 +163,7 @@ describe("CrawlQueue", () => {
 					availableAt: 0,
 				},
 			]),
-		).toThrow("outside full crawl mode");
+		).toThrow("with external links disabled");
 		expect(queue.pendingCount).toBe(0);
 	});
 
@@ -180,120 +189,62 @@ describe("CrawlQueue", () => {
 		expect(state.canAdmit("https://example.com/persistence-failure", "example.com")).toBe(true);
 	});
 
-	test("persists pending domain delay state for resume", () => {
-		const reschedule = mock(() => undefined);
-		const queue = new CrawlQueue(
-			options,
-			{
-				hasVisited: () => false,
-				canAdmit: () => true,
-				recordAdmission: () => undefined,
-				nextAllowedAtForDomain: (delayKey: string) => (delayKey === "example.com" ? 500 : 50),
-			} as never,
-			{
-				enqueueMany: mock(() => undefined),
-				reschedule,
-				clear: mock(() => undefined),
-			},
-		);
-
-		queue.enqueueNormalized({
+	test("a failed hostname write leaves the same work ready and unclaimed", () => {
+		let fail = true;
+		const persist = mock(() => {
+			if (fail) throw new Error("delay persistence failed");
+		});
+		const state = new CrawlState(options, { onDomainStateChanged: persist });
+		const queue = new CrawlQueue(options, state, {
+			enqueueMany: () => {},
+			reschedule: () => {},
+			clear: () => {},
+		});
+		const item = {
 			url: "https://example.com/a",
 			domain: "example.com",
 			depth: 1,
 			retries: 0,
 			availableAt: 100,
-		});
-		queue.enqueueNormalized({
-			url: "https://other.example/b",
-			domain: "other.example",
-			depth: 1,
-			retries: 0,
-			availableAt: 100,
-		});
-
-		queue.deferPendingToDomainDelays();
-
-		expect(reschedule).toHaveBeenCalledTimes(1);
-		expect(reschedule).toHaveBeenCalledWith(
-			expect.objectContaining({
-				url: "https://example.com/a",
-				availableAt: 500,
-			}),
-		);
-	});
-
-	test("failed delay persistence cannot advance the in-memory projection", () => {
-		const item = {
-			url: "https://example.com/delay-write-failure",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 100,
 		};
-		const reschedule = mock(() => {
-			throw new Error("delay persistence failed");
-		});
-		const queue = new CrawlQueue(
-			options,
-			{
-				restoreQueueAdmissions: () => undefined,
-				nextAllowedAtForDomain: () => 500,
-			} as never,
-			{
-				enqueueMany: mock(() => undefined),
-				reschedule,
-				clear: mock(() => undefined),
-			},
-		);
 		queue.restore([item]);
-
-		expect(() => queue.deferPendingToDomainDelays()).toThrow("delay persistence failed");
-		// A second attempt must still try to persist the unchanged pending deadline.
-		expect(() => queue.deferPendingToDomainDelays()).toThrow("delay persistence failed");
-		expect(reschedule).toHaveBeenCalledTimes(2);
+		expect(() => queue.nextReady(100)).toThrow("delay persistence failed");
+		expect(queue.pendingCount).toBe(1);
+		expect(queue.activeCount).toBe(0);
+		expect(state.timeUntilDomainReady("example.com", 100)).toBe(0);
+		fail = false;
+		expect(queue.nextReady(100).item).toEqual(item);
+		expect(persist).toHaveBeenCalledTimes(2);
 	});
 
-	test("uses one hostname delay lane across schemes and ports", () => {
-		const timeUntilDomainReady = mock((delayKey: string) => (delayKey === "example.com" ? 300 : 0));
-		const reserveDomain = mock(() => undefined);
-		const queue = new CrawlQueue(
-			options,
-			{
-				hasVisited: () => false,
-				canAdmit: () => true,
-				recordAdmission: () => undefined,
-				timeUntilDomainReady,
-				reserveDomain,
-				nextAllowedAtForDomain: () => 300,
-			} as never,
-			{
-				enqueueMany: mock(() => undefined),
-				reschedule: mock(() => undefined),
-				clear: mock(() => undefined),
-			},
+	test("one hostname lane spans schemes and ports without reordering delayed work", () => {
+		const settings = { ...options, followExternalLinks: true };
+		const state = new CrawlState(settings);
+		const queue = new CrawlQueue(settings, state, {
+			enqueueMany: () => {},
+			reschedule: () => {},
+			clear: () => {},
+		});
+		const urls = [
+			"http://example.com:8080/a",
+			"https://example.com/b",
+			"https://other.example/c",
+			"https://example.com/d",
+		];
+		queue.restore(
+			urls.map((url) => ({
+				url,
+				domain: new URL(url).hostname,
+				depth: 1,
+				retries: 0,
+				availableAt: 100,
+			})),
 		);
-
-		queue.enqueueNormalized({
-			url: "http://example.com:8080/slow",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 100,
-		});
-		queue.enqueueNormalized({
-			url: "https://example.com/ready",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 100,
-		});
-
-		const ready = queue.nextReady(100);
-
-		expect(ready.item).toBeNull();
-		expect(timeUntilDomainReady).toHaveBeenCalledWith("example.com", 100);
-		expect(reserveDomain).not.toHaveBeenCalled();
+		expect(queue.nextReady(100).item?.url).toBe(urls[0]);
+		expect(queue.nextReady(100).item?.url).toBe(urls[2]);
+		expect(queue.nextReady(200)).toEqual({ item: null, waitMs: 100 });
+		expect(queue.nextReady(300).item?.url).toBe(urls[1]);
+		expect(queue.nextReady(500).item?.url).toBe(urls[3]);
 	});
 
 	test("only the current attempt can schedule one bounded retry or release active ownership", () => {
@@ -317,7 +268,7 @@ describe("CrawlQueue", () => {
 		const active = queue.nextReady(0).item;
 		if (!active) throw new Error("Expected active work");
 		expect(() => queue.tryScheduleRetry({ ...active }, 0)).toThrow("current active attempt");
-		for (const delay of [Number.NaN, Number.POSITIVE_INFINITY, -1, Number.MAX_SAFE_INTEGER]) {
+		for (const delay of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0.5, Number.MAX_SAFE_INTEGER]) {
 			expect(() => queue.tryScheduleRetry(active, delay)).toThrow("Retry delay");
 		}
 		expect(reschedule).not.toHaveBeenCalled();
@@ -365,22 +316,12 @@ describe("CrawlQueue", () => {
 
 	test("keeps a rescheduled item pending for the completion owner", () => {
 		const reschedule = mock(() => undefined);
-		const queue = new CrawlQueue(
-			options,
-			{
-				hasVisited: () => false,
-				canAdmit: () => true,
-				recordAdmission: () => undefined,
-				timeUntilDomainReady: () => 0,
-				reserveDomain: mock(() => undefined),
-				nextAllowedAtForDomain: () => 0,
-			} as never,
-			{
-				enqueueMany: mock(() => undefined),
-				reschedule,
-				clear: mock(() => undefined),
-			},
-		);
+		const settings = { ...options, crawlDelay: 0, maxConcurrentRequests: 2 };
+		const queue = new CrawlQueue(settings, new CrawlState(settings), {
+			enqueueMany: mock(() => undefined),
+			reschedule,
+			clear: mock(() => undefined),
+		});
 		const item = {
 			url: "https://example.com/rate",
 			domain: "example.com",
@@ -407,24 +348,14 @@ describe("CrawlQueue", () => {
 	});
 
 	test("failed retry persistence cannot expose an in-memory retry", () => {
-		const queue = new CrawlQueue(
-			{ ...options, crawlDelay: 0 },
-			{
-				hasVisited: () => false,
-				canAdmit: () => true,
-				recordAdmission: () => undefined,
-				timeUntilDomainReady: () => 0,
-				reserveDomain: mock(() => undefined),
-				nextAllowedAtForDomain: () => 0,
-			} as never,
-			{
-				enqueueMany: mock(() => undefined),
-				reschedule: () => {
-					throw new Error("retry persistence failed");
-				},
-				clear: mock(() => undefined),
+		const settings = { ...options, crawlDelay: 0, maxConcurrentRequests: 2 };
+		const queue = new CrawlQueue(settings, new CrawlState(settings), {
+			enqueueMany: mock(() => undefined),
+			reschedule: () => {
+				throw new Error("retry persistence failed");
 			},
-		);
+			clear: mock(() => undefined),
+		});
 		queue.enqueueNormalized({
 			url: "https://example.com/retry-write-failure",
 			domain: "example.com",
@@ -444,22 +375,12 @@ describe("CrawlQueue", () => {
 	});
 
 	test("does not dispatch a retried URL while the original item is active", () => {
-		const queue = new CrawlQueue(
-			{ ...options, maxConcurrentRequests: 2, crawlDelay: 0 },
-			{
-				hasVisited: () => false,
-				canAdmit: () => true,
-				recordAdmission: () => undefined,
-				timeUntilDomainReady: () => 0,
-				reserveDomain: mock(() => undefined),
-				nextAllowedAtForDomain: () => 0,
-			} as never,
-			{
-				enqueueMany: mock(() => undefined),
-				reschedule: mock(() => undefined),
-				clear: mock(() => undefined),
-			},
-		);
+		const settings = { ...options, crawlDelay: 0, maxConcurrentRequests: 2 };
+		const queue = new CrawlQueue(settings, new CrawlState(settings), {
+			enqueueMany: mock(() => undefined),
+			reschedule: mock(() => undefined),
+			clear: mock(() => undefined),
+		});
 
 		queue.enqueueNormalized({
 			url: "https://example.com/rate",
@@ -486,58 +407,38 @@ describe("CrawlQueue", () => {
 			}),
 		);
 	});
+});
 
-	test("persists dispatch delay watermarks for active and pending same-domain work", () => {
-		let nextAllowedAt = 0;
-		const reschedule = mock(() => undefined);
-		const queue = new CrawlQueue(
-			{ ...options, crawlDelay: 1000 },
-			{
-				hasVisited: () => false,
-				canAdmit: () => true,
-				recordAdmission: () => undefined,
-				timeUntilDomainReady: () => 0,
-				reserveDomain: mock((_delayKey: string, now: number) => {
-					nextAllowedAt = now + 1000;
-				}),
-				nextAllowedAtForDomain: () => nextAllowedAt,
-			} as never,
-			{
-				enqueueMany: mock(() => undefined),
-				reschedule,
-				clear: mock(() => undefined),
-			},
-		);
-
-		queue.enqueueNormalized({
-			url: "https://example.com/a",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 100,
-		});
-		queue.enqueueNormalized({
-			url: "https://example.com/b",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 100,
-		});
-
-		const ready = queue.nextReady(100);
-
-		expect(ready.item?.url).toBe("https://example.com/a");
-		expect(reschedule).toHaveBeenCalledWith(
-			expect.objectContaining({
-				url: "https://example.com/a",
-				availableAt: 1100,
-			}),
-		);
-		expect(reschedule).toHaveBeenCalledWith(
-			expect.objectContaining({
-				url: "https://example.com/b",
-				availableAt: 1100,
-			}),
-		);
-	});
+test("a bad later checkpoint never admits an earlier item or consumes its budget", () => {
+	const valid = {
+		url: "https://example.com/first",
+		domain: "example.com",
+		depth: 2,
+		retries: 1,
+		availableAt: 0,
+	};
+	const next = { ...valid, url: "https://example.com/second" };
+	const state = new CrawlState(options);
+	const queue = new CrawlQueue(options, state, { enqueueMany() {}, reschedule() {}, clear() {} });
+	for (const change of [
+		{ depth: -1 },
+		{ depth: 1.5 },
+		{ depth: 3 },
+		{ retries: -1 },
+		{ retries: 2 },
+		{ retries: 0.5 },
+		{ availableAt: -1 },
+		{ availableAt: 1.1 },
+		{ domain: "wrong.example" },
+		{ url: "https://example.com/second#hash" },
+		{ url: valid.url },
+	]) {
+		expect(() => queue.restore([valid, { ...next, ...change }])).toThrow();
+		expect(queue.pendingCount).toBe(0);
+		expect(state.remainingAdmissionCapacity()).toBe(10);
+	}
+	queue.restore([valid, next]);
+	expect(queue.nextReady(0).item).toEqual(valid);
+	expect(queue.nextReady(1)).toEqual({ item: null, waitMs: 199 });
+	expect(queue.nextReady(200).item).toEqual(next);
 });

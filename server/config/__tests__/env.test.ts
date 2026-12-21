@@ -6,6 +6,7 @@ import {
 } from "../../../shared/deploymentDefaults.js";
 import {
 	allowsLocalhostTargets,
+	browserPageLimit,
 	MAX_MEMORY_THRESHOLD_MB,
 	MAX_STORAGE_BUDGET_MB,
 	parseFrontendOrigin,
@@ -14,9 +15,24 @@ import {
 
 function importEnvironment(overrides: Record<string, string>) {
 	return Bun.spawnSync({
-		cmd: [process.execPath, "-e", 'await import("./server/config/env.ts")'],
+		cmd: [
+			process.execPath,
+			"--no-env-file",
+			"-e",
+			'const {config}=await import("./server/config/env.ts");console.log(JSON.stringify(config))',
+		],
 		cwd: process.cwd(),
-		env: { ...process.env, ...overrides },
+		env: {
+			...process.env,
+			RENDER: "",
+			MEMORY_THRESHOLD_MB: "",
+			MAX_STORAGE_MB: "",
+			FRONTEND_URL: "",
+			USER_AGENT: "",
+			ROBOTS_PRODUCT_TOKEN: "",
+			PORT: "",
+			...overrides,
+		},
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -56,6 +72,8 @@ describe("environment policy", () => {
 		expect(parseFrontendOrigin("https://crawler.example/")).toBe("https://crawler.example");
 		expect(parseFrontendOrigin("https://crawler.example:443")).toBe("https://crawler.example");
 		for (const raw of [
+			"not an origin",
+			"ftp://example.com",
 			"https://user@crawler.example",
 			"https://crawler.example/app",
 			"https://crawler.example?mode=prod",
@@ -65,6 +83,12 @@ describe("environment policy", () => {
 		}
 	});
 
+	test("only local development can render ten pages across crawls", () => {
+		expect(browserPageLimit("development", false)).toBe(10);
+		expect(browserPageLimit("development", true)).toBe(5);
+		expect(browserPageLimit("production", false)).toBe(5);
+		expect(browserPageLimit("preview", false)).toBe(5);
+	});
 	test("localhost targets are an explicit development-only capability", () => {
 		expect(allowsLocalhostTargets("development")).toBe(true);
 		expect(allowsLocalhostTargets("production")).toBe(false);
@@ -92,4 +116,31 @@ describe("environment policy", () => {
 			"must identify a product token present in USER_AGENT",
 		);
 	});
+});
+
+test.each([
+	["true", 350, 5],
+	["false", 600, 10],
+	["", 600, 10],
+] as const)(
+	"RENDER=%p selects browser defaults in development",
+	(render, memoryThreshold, pageLimit) => {
+		const result = importEnvironment({ NODE_ENV: "development", RENDER: render });
+		expect(result.exitCode, result.stderr.toString()).toBe(0);
+		expect(JSON.parse(result.stdout.toString())).toMatchObject({
+			isRender: render === "true",
+			frontendOrigin: "http://localhost:5173",
+			memoryThreshold,
+			maxStorageBytes: 2147483648,
+			browser: { pageLimit },
+			robotsProductToken: "MikuCrawler",
+		});
+	},
+);
+
+test("robots product names trim outer whitespace and reject partial matches", () => {
+	expect(resolveRobotsProductToken("  MikuCrawler/3.0  ")).toBe("MikuCrawler");
+	expect(resolveRobotsProductToken("MikuCrawler/3.0", " mikucrawler ")).toBe("mikucrawler");
+	for (const token of ["bot1", "1bot"])
+		expect(() => resolveRobotsProductToken(token, token)).toThrow("expected letters");
 });

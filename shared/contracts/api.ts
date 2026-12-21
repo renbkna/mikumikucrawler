@@ -19,23 +19,25 @@ export const CRAWL_ROUTE_SEGMENTS = {
 	events: "/:id/events",
 } as const;
 
-export const OPENAPI_CRAWL_EVENTS_PATH = `${API_PATHS.crawls}/{id}/events`;
-export const OPENAPI_CRAWL_EXPORT_PATH = `${API_PATHS.crawls}/{id}/export`;
-
 export const CRAWL_EXPORT_FORMAT_VALUES = ["json", "csv"] as const;
 export type CrawlExportFormat = (typeof CRAWL_EXPORT_FORMAT_VALUES)[number];
 
-function encodePathSegment(value: string | number): string {
-	return encodeURIComponent(String(value));
+export const DEFAULT_EXPORT_FORMAT = "json" satisfies CrawlExportFormat;
+
+function crawlPath(segment: string, crawlId: string): string {
+	return API_PATHS.crawls + segment.replace(":id", encodeURIComponent(crawlId));
 }
 
 export function buildCrawlEventsPath(crawlId: string): string {
-	return `${API_PATHS.crawls}/${encodePathSegment(crawlId)}/events`;
+	return crawlPath(CRAWL_ROUTE_SEGMENTS.events, crawlId);
 }
 
-export function buildCrawlExportPath(crawlId: string, format: CrawlExportFormat = "json"): string {
+export function buildCrawlExportPath(
+	crawlId: string,
+	format: CrawlExportFormat = DEFAULT_EXPORT_FORMAT,
+): string {
 	const query = new URLSearchParams({ format });
-	return `${API_PATHS.crawls}/${encodePathSegment(crawlId)}/export?${query}`;
+	return `${crawlPath(CRAWL_ROUTE_SEGMENTS.export, crawlId)}?${query}`;
 }
 
 /** Path prefixes the backend serves itself; the SPA and static files never claim them. */

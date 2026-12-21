@@ -10,7 +10,6 @@ import {
 	isCrawlSummary,
 	isResumableCrawlListResponse,
 	isSearchResponse,
-	normalizeCrawlOptions,
 	PAGE_TEXT_LIMITS,
 } from "../../../shared/contracts/index.js";
 import {
@@ -21,7 +20,7 @@ import {
 
 const OPTIONS: CrawlOptions = {
 	target: "https://example.com",
-	crawlMethod: "full",
+	followExternalLinks: true,
 	crawlDepth: 2,
 	crawlDelay: 250,
 	maxPages: 20,
@@ -31,7 +30,7 @@ const OPTIONS: CrawlOptions = {
 	dynamic: false,
 	respectRobots: true,
 	contentOnly: false,
-	saveMedia: true,
+	countMedia: true,
 };
 
 const COUNTERS: CrawlCounters = {
@@ -208,12 +207,13 @@ describe("shared semantic validation", () => {
 		).toBe(true);
 	});
 
-	test("one shared option policy rejects and normalizes links plus saved media", () => {
-		const invalid = { ...OPTIONS, crawlMethod: "links", saveMedia: true } as const;
-
-		expect(isCrawlOptions(invalid)).toBe(false);
-		expect(normalizeCrawlOptions(invalid)).toEqual({ ...invalid, saveMedia: false });
-		expect(isCrawlOptions(normalizeCrawlOptions(invalid))).toBe(true);
-		expect(normalizeCrawlOptions(OPTIONS)).toBe(OPTIONS);
+	test("external links and media counts are independent required booleans", () => {
+		for (const followExternalLinks of [false, true])
+			for (const countMedia of [false, true]) {
+				expect(isCrawlOptions({ ...OPTIONS, followExternalLinks, countMedia })).toBe(true);
+			}
+		expect(isCrawlOptions({ ...OPTIONS, countMedia: 1 })).toBe(false);
+		expect(isCrawlOptions({ ...OPTIONS, followExternalLinks: "false" })).toBe(false);
+		expect(isCrawlOptions({ ...OPTIONS, crawlMethod: "full" })).toBe(false);
 	});
 });

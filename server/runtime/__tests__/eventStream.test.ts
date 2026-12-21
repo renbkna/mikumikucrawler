@@ -154,3 +154,54 @@ describe("event stream contract", () => {
 		expect(stream.hasSubscriberCapacity("crawl-shutdown")).toBe(false);
 	});
 });
+
+test("a subscriber closed during delivery receives neither late events nor duplicate closes", () => {
+	const stream = new EventStream();
+	const calls: string[] = [];
+	stream.subscribe(
+		"run",
+		() => stream.closeCrawl("run"),
+		() => calls.push("first closed"),
+	);
+	stream.subscribe(
+		"run",
+		() => calls.push("late event"),
+		() => calls.push("second closed"),
+	);
+	stream.publish("run", 1, "crawl.log", logPayload("end"));
+	expect(calls).toEqual(["first closed", "second closed"]);
+});
+test("nested shutdown retires every subscription exactly once", () => {
+	const stream = new EventStream();
+	const calls: string[] = [];
+	stream.subscribe(
+		"run",
+		() => {},
+		() => {
+			calls.push("first");
+			stream.close();
+		},
+	);
+	stream.subscribe(
+		"run",
+		() => {},
+		() => calls.push("second"),
+	);
+	stream.closeCrawl("run");
+	expect(calls).toEqual(["first", "second"]);
+});
+
+test("client and global quotas count live subscriptions across crawls", () => {
+	const stream = new EventStream();
+	const remove = Array.from({ length: 100 }, (_, i) =>
+		stream.subscribe(`run-${i}`, () => {}, undefined, `client-${Math.floor(i / 4)}`),
+	);
+	expect(stream.hasSubscriberCapacity("new")).toBe(false);
+	remove[0]?.();
+	remove[0]?.();
+	expect(stream.hasSubscriberCapacity("new", "client-1")).toBe(false);
+	expect(stream.hasSubscriberCapacity("new", "client-0")).toBe(true);
+	stream.subscribe("new", () => {}, undefined, "client-0");
+	expect(stream.hasSubscriberCapacity("another")).toBe(false);
+	stream.close();
+});
