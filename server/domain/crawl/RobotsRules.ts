@@ -1,7 +1,8 @@
 /**
  * What one robots.txt says to this crawler: the access rules of RFC 9309, and the Crawl-delay that
- * many sites add to them. Reading and matching cost no more than the length of the file, whatever a
- * hostile site puts into it.
+ * many sites add to them. Reading costs time in proportion to the file. Checking a link costs a search
+ * of its path for each pattern with a fitting beginning. No wildcard is tried again, but a hostile
+ * file can give all of its patterns the same beginning.
  */
 export class RobotsRules {
 	/** Any number that the file states, so it can be negative or infinite. */
@@ -179,9 +180,10 @@ const END = "\n";
  * RFC 9309 escapes reserved characters before it compares, so "," and "%2C" are the same to a rule.
  * Its examples leave out the characters that divide a URL: "Disallow: /*?" means queries and not a
  * page such as /who%3F. They are clear about "/" and "%2F" only inside a query, where both are the
- * same. Elsewhere the crawler stays out: "/" excludes both spellings and allows only its own. But a
- * rule with "%2F" is only for links that hold an escaped slash, or any slash in their query:
- * "Disallow: /*%2F" would otherwise close every folder of a site.
+ * same. Elsewhere the crawler stays out: "/" excludes both spellings. An Allow opens only the one it
+ * names, in a query as well, which the RFC does not ask for. But a rule with "%2F" is only for links
+ * that hold an escaped slash, or any slash in their query: "Disallow: /*%2F" would otherwise close
+ * every folder of a site.
  */
 const RESERVED_ESCAPES = /%(?:2[14789ABC]|3[AB]|40|5[BD])/g;
 const RESERVED_ESCAPES_AND_SLASH = /%(?:2[14789ABCF]|3[AB]|40|5[BD])/g;
