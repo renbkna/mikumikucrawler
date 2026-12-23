@@ -12,6 +12,7 @@ Report: written at the end. Until then this file is the working memory.
 ## Done
 
 - Gate: static checks run together and tests use one worker per core. Same 1,023 tests with coverage.
+- `bun run bench`: a generated 200-host site, crawled end to end over HTTP, SSE and SQLite, then rendered, then watched live in the real UI. `--root` measures another checkout.
 
 ## Measured
 
@@ -21,7 +22,9 @@ Report: written at the end. Until then this file is the working memory.
 
 ## Next
 
-1. Map the contracts and hunt bugs, one finder per contract.
+1. Running: ten finders, one per contract, each finding refuted by another agent. Reproductions sit in the scratchpad under `hunt/`.
+2. Map jank during a live crawl: every log line re-renders all 200 nodes. Batch events per frame, memoise the map.
+3. Split the slowest test files: `crawlScenarios`, `launch.browser`, `useCrawlController.browser`.
 
 ## For you to decide
 
@@ -29,4 +32,5 @@ Nothing yet.
 
 ## Learned
 
-- `bun:sqlite`, Playwright 1.66 and Chromium 1243 work in this container. No browser install needed.
+- Pushing runs the whole gate through lefthook, so a push is the proof. No separate run needed.
+- Playwright 1.66 wants a newer Chromium than this container has. `resolveChromiumExecutable` finds the installed one: always launch through it.

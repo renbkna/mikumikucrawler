@@ -25,6 +25,7 @@
 		"preview": "bun --bun vite preview",
 		"start": "bun server/server.ts",
 		"test": "bun test --parallel --coverage --coverage-reporter=text --coverage-reporter=lcov",
+		"bench": "bun tools/benchmark.ts",
 		"mutate": "stryker run",
 		"clean": "rm -rf dist coverage node_modules/.tmp"
 	},
