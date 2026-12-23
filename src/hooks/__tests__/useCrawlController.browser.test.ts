@@ -33,21 +33,22 @@ window.root.render(React.createElement(Probe));
 `;
 
 const network = `
+// Like the real module, a lost request resolves to a failure without a status.
 window.posts=[];
 export async function createCrawl(id, options) {
  window.posts.push({id,options});
- if(window.offline)throw new Error("offline");
+ if(window.offline)return {ok:false,error:"offline"};
   if(window.run?.id===id)return {ok:true,data:window.run};
  window.run = {id, options, target: options.target, status: 'running', eventSequence: 0,
     counters: {pagesScanned: 0, successCount: 0, failureCount: 0, skippedCount: 0,
       linksFound: 0, mediaFiles: 0, totalDataKb: 0}};
-  if(window.loseCreate)throw new Error("create response lost");
+  if(window.loseCreate)return {ok:false,error:"create response lost"};
  return {ok: true, data: window.run};
 }
 export async function getCrawlRecoverySnapshot(id, signal) {
   const call = {signal};
   window.snapshotCalls.push(call);
- if(window.offline||window.failSnapshot)throw new Error("snapshot unavailable");
+ if(window.offline||window.failSnapshot)return {ok:false,error:"snapshot unavailable"};
   if(!window.run)return {ok:false,status:404,error:"not found"};
  const snapshot = storedSnapshot();
   if (window.holdSnapshot) await new Promise(resolve => {call.release = resolve;});
@@ -68,7 +69,7 @@ export async function deleteCrawl() {
 export function downloadCrawlExport() {throw new Error('Unexpected export');}
 export async function resumeCrawl(id, signal) {
   if(window.resumeFailure)return window.resumeFailure;
-  if(window.loseResume)throw new Error("resume response lost");
+  if(window.loseResume)return {ok:false,error:"resume response lost"};
   window.run.status = 'running';
   return getCrawlRecoverySnapshot(id, signal);
 }
@@ -79,7 +80,7 @@ export async function stopCrawl(id, mode, signal) {
   if (!window.failStop && !window.finalPages) throw new Error('Unexpected stop');
   window.run.status = mode === 'force' ? 'stopped' : 'paused';
   window.run.eventSequence += 1;
-  if(window.failStop) throw new Error('Stop response lost'); return {ok:true,data:storedSnapshot()};
+  if(window.failStop)return {ok:false,error:'Stop response lost'}; return {ok:true,data:storedSnapshot()};
 }
 export async function searchStoredPages(id, query, signal) {
   const count = query === 'needle' ? window.savedPages : 0;
@@ -369,7 +370,7 @@ test("stale pause frames cannot close a resumed stream or roll back its phase", 
 	});
 }, 20_000);
 
-test("thrown stop responses reconcile the durable outcome before reporting failure", async () => {
+test("lost stop responses reconcile the durable outcome before reporting failure", async () => {
 	for (const [command, expected] of [
 		["pauseCrawl", "paused"],
 		["forceStopCrawl", "stopped"],

@@ -5,7 +5,6 @@ import {
 	isSettledCrawlEventType,
 } from "../../shared/contracts/index.js";
 import { getCrawlRecoverySnapshot, subscribeToCrawlEvents } from "../api/crawls";
-import { getApiErrorMessage } from "../api/errors";
 import {
 	type CrawlControllerAction,
 	type CrawlControllerState,
@@ -78,28 +77,24 @@ export function useCrawlLiveConnection({
 		try {
 			do {
 				job.queued = false;
-				try {
-					const snapshotResult = await getCrawlRecoverySnapshot(crawlId, signal);
-					if (!isCurrent()) return;
-					if (!snapshotResult.ok) throw new Error(snapshotResult.error);
-					dispatch({ type: "crawlRecoverySnapshotSynchronized", snapshot: snapshotResult.data });
-					if (
-						snapshotResult.data.crawl.eventSequence >= readState().lastSequence &&
-						!isActiveCrawlStatus(snapshotResult.data.crawl.status)
-					) {
-						closeSubscription(crawlId);
-						job.queued = false;
-					}
-					setRetryCrawlId(null);
-					durableSyncErrorCrawlIdRef.current = null;
-				} catch (error) {
-					if (!isCurrent()) return;
+				const result = await getCrawlRecoverySnapshot(crawlId, signal);
+				if (!isCurrent()) return;
+				if (!result.ok) {
 					if (durableSyncErrorCrawlIdRef.current !== crawlId) {
 						setRetryCrawlId(crawlId);
 						durableSyncErrorCrawlIdRef.current = crawlId;
-						onRecoveryError(`Could not refresh stored crawl state: ${getApiErrorMessage(error)}`);
+						onRecoveryError(`Could not refresh stored crawl state: ${result.error}`);
 					}
+					continue;
 				}
+				const { crawl } = result.data;
+				dispatch({ type: "crawlRecoverySnapshotSynchronized", snapshot: result.data });
+				if (crawl.eventSequence >= readState().lastSequence && !isActiveCrawlStatus(crawl.status)) {
+					closeSubscription(crawlId);
+					job.queued = false;
+				}
+				setRetryCrawlId(null);
+				durableSyncErrorCrawlIdRef.current = null;
 			} while (job.queued && isCurrent());
 		} finally {
 			if (durableSyncRef.current === job) durableSyncRef.current = null;

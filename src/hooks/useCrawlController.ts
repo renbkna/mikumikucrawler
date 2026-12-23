@@ -13,7 +13,6 @@ import {
 	getCrawlRecoverySnapshot,
 	stopCrawl as stopCrawlRequest,
 } from "../api/crawls";
-import { getApiErrorMessage } from "../api/errors";
 import type { ApiFailure, ApiResult } from "../api/result";
 import {
 	crawlProgress,
@@ -21,12 +20,7 @@ import {
 	isActiveRunPhase,
 	isSavedMutation,
 } from "./crawlControllerState";
-import {
-	recoverCrawl,
-	settleRequest,
-	type UseCrawlControllerOptions,
-	useCrawlCommands,
-} from "./useCrawlCommands";
+import { type UseCrawlControllerOptions, useCrawlCommands } from "./useCrawlCommands";
 import { useCrawlLiveConnection } from "./useCrawlLiveConnection";
 import { useSavedCrawls } from "./useSavedCrawls";
 import { useStoredPageSearch } from "./useStoredPageSearch";
@@ -126,9 +120,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 			operation: StartOperation,
 			signal: AbortSignal,
 		): Promise<ApiResult<CrawlSummary | CrawlRecoverySnapshot>> => {
-			const result = await settleRequest(() =>
-				createCrawl(operation.crawlId, operation.options, signal),
-			);
+			const result = await createCrawl(operation.crawlId, operation.options, signal);
 			if (result.ok) {
 				if (!isActiveCrawlStatus(result.data.status)) {
 					// An idempotent retry may find a run that ended before we could subscribe.
@@ -141,7 +133,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 			}
 			if (signal.aborted) return result;
 
-			const recovery = await recoverCrawl(operation.crawlId, signal);
+			const recovery = await getCrawlRecoverySnapshot(operation.crawlId, signal);
 			if (signal.aborted) return result;
 			if (recovery.ok && crawlOptionsEqual(recovery.data.crawl.options, operation.options)) {
 				releaseStartOperation(operation);
@@ -178,8 +170,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 					// Only a read can reconcile an older launch after edits. Reposting
 					// its ID would create work with settings the user has replaced.
 					const recovered = await getCrawlRecoverySnapshot(previous.crawlId, signal);
-					signal.throwIfAborted();
-					if (!recovered.ok && recovered.status !== 404) return recovered;
+					if (signal.aborted || (!recovered.ok && recovered.status !== 404)) return recovered;
 					releaseStartOperation(previous);
 					if (recovered.ok && isActiveCrawlStatus(recovered.data.crawl.status)) {
 						addToast(
@@ -236,29 +227,24 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 	const exportCrawl = useCallback(
 		async (crawlId: string, format: CrawlExportFormat) => {
 			const signal = getControllerLifetimeSignal();
-
-			try {
-				const result = await downloadCrawlExport(crawlId, format, signal);
-				if (signal.aborted) return;
-				if (!result.ok) {
-					addToast("error", result.error);
-					return;
-				}
-
-				const url = URL.createObjectURL(result.data.blob);
-				const anchor = document.createElement("a");
-				anchor.href = url;
-				anchor.download = result.data.filename;
-				document.body.appendChild(anchor);
-				anchor.click();
-				setTimeout(() => {
-					anchor.remove();
-					URL.revokeObjectURL(url);
-				}, 100);
-				addToast("success", `${format.toUpperCase()} download ready`);
-			} catch (error) {
-				if (!signal.aborted) addToast("error", getApiErrorMessage(error));
+			const result = await downloadCrawlExport(crawlId, format, signal);
+			if (signal.aborted) return;
+			if (!result.ok) {
+				addToast("error", result.error);
+				return;
 			}
+
+			const url = URL.createObjectURL(result.data.blob);
+			const anchor = document.createElement("a");
+			anchor.href = url;
+			anchor.download = result.data.filename;
+			document.body.appendChild(anchor);
+			anchor.click();
+			setTimeout(() => {
+				anchor.remove();
+				URL.revokeObjectURL(url);
+			}, 100);
+			addToast("success", `${format.toUpperCase()} download ready`);
 		},
 		[addToast, getControllerLifetimeSignal],
 	);

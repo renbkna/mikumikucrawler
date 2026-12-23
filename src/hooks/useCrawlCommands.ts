@@ -22,21 +22,6 @@ interface CommandSpec<T> {
 	onSuccess?(data: T): void;
 }
 
-export async function settleRequest<T>(
-	request: () => Promise<ApiResult<T>>,
-): Promise<ApiResult<T>> {
-	try {
-		return await request();
-	} catch (error) {
-		return { ok: false, error: getApiErrorMessage(error) };
-	}
-}
-
-/** Recovery is best effort. Callers keep the original failure unless the snapshot proves acceptance. */
-export function recoverCrawl(crawlId: string, signal: AbortSignal) {
-	return settleRequest(() => getCrawlRecoverySnapshot(crawlId, signal));
-}
-
 export interface UseCrawlControllerOptions {
 	addToast: (type: Toast["type"], message: string, timeout?: number) => void;
 }
@@ -100,11 +85,17 @@ export function useCrawlCommands({ addToast }: UseCrawlControllerOptions) {
 			if (signal.aborted) return null;
 			const stopId =
 				kind === "stop" || kind === "forceStop" ? stateRef.current.activeCrawlId : null;
-			const result = await settleRequest(() => spec.request(signal));
-			if (signal.aborted) return null;
-
-			if (!result.ok) {
-				const recovery = stopId ? await recoverCrawl(stopId, signal) : undefined;
+			// A throw is a bug in the command. It must still release the pending command.
+			try {
+				const result = await spec.request(signal);
+				if (signal.aborted) return null;
+				if (result.ok) {
+					spec.onSuccess?.(result.data);
+					dispatch({ type: "commandSucceeded", kind });
+					return result;
+				}
+				// The original failure stands unless this snapshot proves that the stop was accepted.
+				const recovery = stopId ? await getCrawlRecoverySnapshot(stopId, signal) : undefined;
 				if (signal.aborted) return null;
 				dispatch({
 					type: "commandFailed",
@@ -113,17 +104,12 @@ export function useCrawlCommands({ addToast }: UseCrawlControllerOptions) {
 					...(recovery?.ok ? { recoveredSnapshot: recovery.data } : {}),
 				});
 				return result;
-			}
-
-			try {
-				spec.onSuccess?.(result.data);
 			} catch (error) {
+				if (signal.aborted) return null;
 				const message = getApiErrorMessage(error);
 				dispatch({ type: "commandFailed", kind, error: message });
 				return { ok: false, error: message };
 			}
-			dispatch({ type: "commandSucceeded", kind });
-			return result;
 		},
 		[dispatch, addToast, getControllerLifetimeSignal, stateRef],
 	);

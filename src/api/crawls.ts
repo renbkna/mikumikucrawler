@@ -18,7 +18,7 @@ import { parseCrawlEventEnvelope } from "../../shared/contracts/validation.js";
 import { api, createCrawlEventSource, getCrawlExportUrl } from "./client";
 import { getApiErrorMessage } from "./errors";
 import { createRequestSignal } from "./requestLifetime";
-import { type ApiResult, mapApiResult, unwrapApiResponse } from "./result";
+import { type ApiResult, mapApiResult, requestApi, settleRequest } from "./result";
 
 const CRAWL_RESPONSE_MESSAGES = {
 	invalid: "Unexpected crawl response",
@@ -55,31 +55,32 @@ function crawlRecoverySnapshotContract(
 	};
 }
 
-export async function createCrawl(
+export function createCrawl(
 	crawlId: string,
 	options: CrawlOptions,
 	lifetimeSignal?: AbortSignal,
 ): Promise<ApiResult<CrawlSummary>> {
 	const signal = createRequestSignal(lifetimeSignal);
-	const response = await api.api.crawls.post({ id: crawlId, options }, { fetch: { signal } });
-	return unwrapApiResponse(response, crawlSummaryContract(crawlId));
+	return requestApi(
+		() => api.api.crawls.post({ id: crawlId, options }, { fetch: { signal } }),
+		crawlSummaryContract(crawlId),
+	);
 }
 
-async function requestSnapshot(
+function requestSnapshot(
 	crawlId: string,
 	action: "snapshot" | "resume" | StopCrawlMode,
 	lifetimeSignal?: AbortSignal,
 ): Promise<ApiResult<CrawlRecoverySnapshot>> {
 	const crawl = api.api.crawls({ id: crawlId });
 	const options = { fetch: { signal: createRequestSignal(lifetimeSignal) } };
-	const response =
-		action === "snapshot"
-			? await crawl.snapshot.get(options)
-			: action === "resume"
-				? await crawl.resume.post(undefined, options)
-				: await crawl.stop.post({ mode: action }, options);
-	return unwrapApiResponse(
-		response,
+	return requestApi(
+		() =>
+			action === "snapshot"
+				? crawl.snapshot.get(options)
+				: action === "resume"
+					? crawl.resume.post(undefined, options)
+					: crawl.stop.post({ mode: action }, options),
 		crawlRecoverySnapshotContract(
 			crawlId,
 			action === "snapshot" ? CRAWL_RECOVERY_RESPONSE_MESSAGES : CRAWL_RESPONSE_MESSAGES,
@@ -107,9 +108,8 @@ export async function listResumableCrawls(
 	lifetimeSignal?: AbortSignal,
 ): Promise<ApiResult<ResumableSessionSummary[]>> {
 	const signal = createRequestSignal(lifetimeSignal);
-	const response = await api.api.crawls.resumable.get({ fetch: { signal } });
 	return mapApiResult(
-		unwrapApiResponse(response, {
+		await requestApi(() => api.api.crawls.resumable.get({ fetch: { signal } }), {
 			isValid: isResumableCrawlListResponse,
 			invalidMessage: "Unexpected crawl list response",
 		}),
@@ -122,44 +122,48 @@ export async function deleteCrawl(
 	lifetimeSignal?: AbortSignal,
 ): Promise<ApiResult<void>> {
 	const signal = createRequestSignal(lifetimeSignal);
-	const response = await api.api.crawls({ id: crawlId }).delete(undefined, { fetch: { signal } });
 	return mapApiResult(
-		unwrapApiResponse(response, {
-			isValid: isDeleteCrawlResponse,
-			invalidMessage: "Unexpected delete response",
-		}),
+		await requestApi(
+			() => api.api.crawls({ id: crawlId }).delete(undefined, { fetch: { signal } }),
+			{
+				isValid: isDeleteCrawlResponse,
+				invalidMessage: "Unexpected delete response",
+			},
+		),
 		() => undefined,
 	);
 }
 
-export async function downloadCrawlExport(
+export function downloadCrawlExport(
 	crawlId: string,
 	format: CrawlExportFormat,
 	signal?: AbortSignal,
 ): Promise<ApiResult<{ blob: Blob; filename: string }>> {
-	const response = await fetch(getCrawlExportUrl(crawlId, format), { signal: signal ?? null });
-	if (!response.ok) {
-		let body: unknown;
-		try {
-			body = await response.json();
-		} catch {
-			// The status still identifies non-JSON failures.
+	return settleRequest(async () => {
+		const response = await fetch(getCrawlExportUrl(crawlId, format), { signal: signal ?? null });
+		if (!response.ok) {
+			let body: unknown;
+			try {
+				body = await response.json();
+			} catch {
+				// The status still identifies non-JSON failures.
+			}
+			return {
+				ok: false,
+				error: getApiErrorMessage(body, `Export failed (${response.status})`),
+				status: response.status,
+			};
 		}
-		return {
-			ok: false,
-			error: getApiErrorMessage(body, `Export failed (${response.status})`),
-			status: response.status,
-		};
-	}
 
-	const filename = response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1];
-	return {
-		ok: true,
-		data: {
-			blob: await response.blob(),
-			filename: filename ?? `crawl-export.${format}`,
-		},
-	};
+		const filename = response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1];
+		return {
+			ok: true,
+			data: {
+				blob: await response.blob(),
+				filename: filename ?? `crawl-export.${format}`,
+			},
+		};
+	});
 }
 
 function createEnvelopeListener(

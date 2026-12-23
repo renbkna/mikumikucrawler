@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef } from "react";
 import { type CrawlRecoverySnapshot, isResumableCrawlStatus } from "../../shared/contracts";
-import { deleteCrawl, listResumableCrawls, resumeCrawl as resumeCrawlRequest } from "../api/crawls";
+import {
+	deleteCrawl,
+	getCrawlRecoverySnapshot,
+	listResumableCrawls,
+	resumeCrawl as resumeCrawlRequest,
+} from "../api/crawls";
 import { isActiveRunPhase, isSavedMutation } from "./crawlControllerState";
-import { recoverCrawl, settleRequest, type useCrawlCommands } from "./useCrawlCommands";
+import type { useCrawlCommands } from "./useCrawlCommands";
 
 export async function drainQueuedRefreshes(
 	state: { queued: boolean },
@@ -45,7 +50,7 @@ export function useSavedCrawls(
 		try {
 			await drainQueuedRefreshes(job, async () => {
 				dispatch({ type: "resumableSessionsLoading" });
-				const result = await settleRequest(() => listResumableCrawls(signal));
+				const result = await listResumableCrawls(signal);
 				if (signal.aborted || refreshJob.current !== job) return;
 				dispatch(
 					result.ok
@@ -73,14 +78,14 @@ export function useSavedCrawls(
 			const outcome = await executeCommand("resume", {
 				request: async (signal) => {
 					cancelResumableRefresh();
-					const result = await settleRequest(() => resumeCrawlRequest(sessionId, signal));
+					const result = await resumeCrawlRequest(sessionId, signal);
 					if (result.ok || signal.aborted) return result;
 					// An explicit rejection cannot establish a new selection. Another client
 					// may have changed the currently displayed run, so refresh it in place.
 					if (result.status === 404 || result.status === 409) {
 						dispatch({ type: "resumableSessionUnavailable", sessionId });
 						if (result.status === 409 && stateRef.current.activeCrawlId === sessionId) {
-							const current = await recoverCrawl(sessionId, signal);
+							const current = await getCrawlRecoverySnapshot(sessionId, signal);
 							if (!signal.aborted && current.ok) onResumeSnapshot(current.data, "conflict");
 						}
 						return result;
@@ -90,7 +95,7 @@ export function useSavedCrawls(
 						(result.status < 500 || result.status === 503 || result.status === 507)
 					)
 						return result;
-					const recovery = await recoverCrawl(sessionId, signal);
+					const recovery = await getCrawlRecoverySnapshot(sessionId, signal);
 					return recovery.ok && !isResumableCrawlStatus(recovery.data.crawl.status)
 						? recovery
 						: result;

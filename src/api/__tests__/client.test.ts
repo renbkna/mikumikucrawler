@@ -14,6 +14,7 @@ import {
 } from "../crawls";
 import { getApiErrorMessage } from "../errors";
 import { getPageContent } from "../pages";
+import { searchStoredPages } from "../search";
 
 const originalFetch = globalThis.fetch;
 const originalEventSource = globalThis.EventSource;
@@ -254,6 +255,61 @@ describe("API client", () => {
 		lifetime.abort();
 		for (const request of requests)
 			expect(request.signal.aborted, `${request.method} ${request.url}`).toBe(true);
+	});
+
+	// A caller may only read an HTTP answer from `status`: a lost request can still have been accepted.
+	describe.each<[string, (signal?: AbortSignal) => Promise<unknown>]>([
+		["create", (signal) => createCrawl(id, options, signal)],
+		["snapshot", (signal) => getCrawlRecoverySnapshot(id, signal)],
+		["pause", (signal) => stopCrawl(id, "pause", signal)],
+		["force stop", (signal) => stopCrawl(id, "force", signal)],
+		["resume", (signal) => resumeCrawl(id, signal)],
+		["saved list", (signal) => listResumableCrawls(signal)],
+		["deletion", (signal) => deleteCrawl(id, signal)],
+		["page content", (signal) => getPageContent(id, 42, signal)],
+		["search", (signal) => searchStoredPages(id, "needle", signal)],
+		["export", (signal) => downloadCrawlExport(id, "json", signal)],
+	])("a %s request without a complete answer resolves to a failure without a status", (_, send) => {
+		test("when the connection drops", async () => {
+			globalThis.fetch = mock(async () => {
+				throw new TypeError("Failed to fetch");
+			}) as unknown as typeof fetch;
+			expect(await send()).toStrictEqual({ ok: false, error: "Failed to fetch" });
+		});
+
+		test("when the request times out", async () => {
+			globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+				const signal = init?.signal;
+				if (!signal) throw new Error("The request has no signal");
+				const aborted = Promise.withResolvers<never>();
+				signal.addEventListener("abort", () => aborted.reject(signal.reason));
+				return aborted.promise;
+			}) as unknown as typeof fetch;
+			const timeout = new AbortController();
+			const result = send(timeout.signal);
+			setTimeout(() => timeout.abort(new DOMException("The request timed out", "TimeoutError")));
+			expect(await result).toStrictEqual({ ok: false, error: "The request timed out" });
+		});
+
+		test("when the body breaks off", async () => {
+			globalThis.fetch = mock(
+				async () =>
+					new Response(
+						new ReadableStream({
+							pull(controller) {
+								controller.error(new TypeError("network error"));
+							},
+						}),
+						{ headers: { "Content-Type": "application/json" } },
+					),
+			) as unknown as typeof fetch;
+			expect(await send()).toStrictEqual({ ok: false, error: "network error" });
+		});
+	});
+
+	test("a body that is not JSON resolves to a failure without a status", async () => {
+		respondWith(new Response("{oops", { headers: { "Content-Type": "application/json" } }));
+		expect(await resumeCrawl(id)).toStrictEqual({ ok: false, error: expect.any(String) });
 	});
 
 	test("the page inspector distinguishes missing source, malformed content and request failures", async () => {

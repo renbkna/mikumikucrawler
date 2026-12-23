@@ -25,6 +25,7 @@ export async function withBrowserProbe(
 	const build = await Bun.build({
 		entrypoints: ["browser-probe"],
 		target: "browser",
+		define: { "import.meta.env.VITE_BACKEND_URL": "undefined" },
 		plugins: [
 			{
 				name: "browser-probe",
@@ -67,8 +68,10 @@ export async function withBrowserProbe(
 		// An exception in mounted code fails the test instead of surfacing as a timeout or not at all.
 		const pageErrors: Error[] = [];
 		page.on("pageerror", (error) => pageErrors.push(error));
-		await page.route(`${origin}/**`, (route) =>
-			route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }),
+		// API requests pass through, so a probe can run against a real server on its origin.
+		await page.route(
+			(url) => url.origin === origin && !url.pathname.startsWith("/api/"),
+			(route) => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }),
 		);
 		await page.goto(origin);
 		await page.addScriptTag({ content: await bundle.text(), type: "module" });
