@@ -89,7 +89,7 @@ I can't send you messages: that needs the owner's approval on their own device. 
   - In forced colours pressed buttons look unpressed. One shared rule for `button[aria-pressed="true"]:not(.map-node, .edition)` with system colours fixes it.
 - The inspector requests the content of every new page while it follows. On a fast crawl that alone used up the limit of 100 requests a minute, and **Pause crawl** was refused. I separate the limits on the server. `usePageContent.ts` should also wait about 2 s between pages it only follows, and load a page the user selects at once.
 
-- `ToastRegion.browser.test.ts` line 123, "a focused toast pauses…", fails now and then under load, on 2.0.0 too: its clock runs in real time with 50 ms of slack. Pause the clock after `install`.
+- A fake clock in a browser test now stands still until the test moves it (`browserFixture.ts`). It used to run on in real time, which made `ToastRegion.browser.test.ts` fail in a third of the runs under load. If a new test of yours waits for something after `page.clock.install()`, advance the clock with `runFor`.
 - `inspectHtml` in `pageDocument.ts` parses XHTML sources as HTML, so a self-closing script swallows the page in Reader and Links. `isXhtml` in `shared/documentKind.ts` tells them apart. Links in `<template shadowrootmode>` are missing from the Links view.
 - When a search refresh is refused, the hook now keeps the last results and reports the error. The status line shows only the error.
 

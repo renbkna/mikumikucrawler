@@ -4,10 +4,11 @@ import { startExample, withController } from "./controllerFixture.js";
 test("mounted search follows durable revisions and isolates superseded requests", async () => {
 	await withController(async (page) => {
 		await startExample(page);
-		// Refreshes are two seconds apart. Skip that wait instead of sitting through it.
+		// Typing pauses for 200 ms and refreshes are two seconds apart. The clock skips both.
 		await page.clock.install();
 		const passInterval = () => page.clock.fastForward(2_000);
 		await page.evaluate("c.setSearchQuery('needle')");
+		await passInterval();
 		await page.waitForFunction("calls.length === 1 && !c.isSearchingPages");
 		expect(await page.evaluate<number>("c.searchResultCount")).toBe(0);
 
@@ -29,9 +30,10 @@ test("mounted search follows durable revisions and isolates superseded requests"
 		const beforeBurst = await page.evaluate<number>("calls.length");
 		await page.evaluate("window.pending = calls.at(-1); savePage(); savePage()");
 		await page.waitForFunction("c.storedPageCount === 5");
-		expect(await page.evaluate<boolean>("pending.signal.aborted")).toBe(false);
 		await passInterval();
+		expect(await page.evaluate<boolean>("pending.signal.aborted")).toBe(false);
 		await page.evaluate("hold = false; pending.release()");
+		await passInterval();
 		await page.waitForFunction("c.searchResultCount === 5 && !c.isSearchingPages");
 		expect(await page.evaluate<number>("calls.length")).toBe(beforeBurst + 1);
 
@@ -54,18 +56,19 @@ test("mounted search follows durable revisions and isolates superseded requests"
 		);
 
 		await page.evaluate("hold = true; c.setSearchQuery('missing')");
+		await passInterval();
 		await page.waitForFunction("calls.at(-1).query === 'missing' && !!calls.at(-1).release");
 		await page.evaluate("window.obsolete = calls.at(-1); hold = false; c.setSearchQuery('needle')");
+		await passInterval();
 		await page.waitForFunction("c.searchResultCount === 6 && !c.isSearchingPages");
 		expect(await page.evaluate<boolean>("obsolete.signal.aborted")).toBe(true);
 		await page.evaluate("obsolete.release()");
 		// Let promise handlers and React paint before checking that the late result was ignored.
-		await page.evaluate(
-			"new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
-		);
+		await passInterval();
 		expect(await page.evaluate<number>("c.searchResultCount")).toBe(6);
 
 		await page.evaluate("hold = true; c.setSearchQuery('unmount')");
+		await passInterval();
 		await page.waitForFunction("calls.at(-1).query === 'unmount' && !!calls.at(-1).release");
 		await page.evaluate("root.unmount()");
 		expect(await page.evaluate<boolean>("calls.at(-1).signal.aborted")).toBe(true);

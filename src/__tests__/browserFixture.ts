@@ -6,6 +6,19 @@ import { resolveChromiumExecutable } from "../../server/config/browser.js";
 // loaded machine. The tests' own timing runs on Playwright's fake clock; this bounds only the launch.
 setDefaultTimeout(30_000);
 
+/**
+ * Playwright's fake clock keeps running after its installation, which adds the machine's own delays
+ * to every step. A probe's clock moves only when its test moves it.
+ */
+function freezeInstalledClock({ clock }: Page): void {
+	const install = clock.install.bind(clock);
+	clock.install = async (options) => {
+		const start = new Date(options?.time ?? Date.now()).getTime();
+		await install({ time: start });
+		await clock.pauseAt(start + 1000);
+	};
+}
+
 interface BrowserProbe {
 	origin?: string;
 	/** Module source bundled as the page script; imports resolve from `resolveDir`. */
@@ -65,6 +78,7 @@ export async function withBrowserProbe(
 	try {
 		const page = await browser.newPage();
 		page.setDefaultTimeout(5_000);
+		freezeInstalledClock(page);
 		// An exception in mounted code fails the test instead of surfacing as a timeout or not at all.
 		const pageErrors: Error[] = [];
 		page.on("pageerror", (error) => pageErrors.push(error));
