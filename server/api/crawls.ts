@@ -6,7 +6,6 @@ import {
 	type CrawlRecoverySnapshot,
 	type CrawlSummary,
 	DEFAULT_EXPORT_FORMAT,
-	isCrawlOptions,
 } from "../../shared/contracts/index.js";
 import {
 	CrawlIdParamsSchema,
@@ -258,19 +257,12 @@ export function crawlsApi(services: RouteServicesPlugin) {
 				if ("error" in normalizedTarget) {
 					return status(422, { error: normalizedTarget.error, code: "INVALID_TARGET" });
 				}
-				const normalizedOptions = {
-					...body.options,
-					target: normalizedTarget.url,
-				};
-				if (!isCrawlOptions(normalizedOptions)) {
-					return status(422, {
-						error: "Normalized crawl options are outside the supported bounds",
-						code: "INVALID_CRAWL_OPTIONS",
-					});
-				}
 
 				try {
-					return crawlManager.create(body.id, normalizedOptions);
+					return crawlManager.create(body.id, {
+						...body.options,
+						target: normalizedTarget.url,
+					});
 				} catch (error) {
 					if (error instanceof CrawlIdentityConflictError) {
 						return status(409, { error: error.message, code: "CRAWL_IDENTITY_CONFLICT" });

@@ -3,7 +3,7 @@ import { isPrivateOrReservedIpAddressLiteral } from "./ipPolicy.js";
 /**
  * URL normalization contract:
  * - input: user-entered or discovered URL text
- * - output: normalized HTTP(S) URL string or an explicit error
+ * - output: normalized HTTP(S) URL string of at most MAX_URL_LENGTH characters or an explicit error
  * - shared invariants: lowercase hostname, no fragment, default ports removed,
  *   one terminal DNS dot removed, and otherwise lossless path/query preservation.
  *   Normalizing a normalized URL never yields a different one.
@@ -17,8 +17,9 @@ export type NormalizedUrlResult = { url: string } | { error: string };
 
 export type ValidateUrlOptions = { allowLocalhost?: boolean };
 
-/** Maximum untrusted URL text accepted before parsing or normalization. */
+/** Maximum length of a URL, both as untrusted text and with its other scripts encoded. */
 export const MAX_URL_LENGTH = 2000;
+const TOO_LONG = { error: `URL exceeds maximum length of ${MAX_URL_LENGTH} characters` };
 
 export function validatePublicHttpUrl(
 	url: string,
@@ -56,9 +57,7 @@ function parseHttpUrl(url: string): URL | { error: string } {
 	if (!url) {
 		return { error: "URL is required" };
 	}
-	if (url.length > MAX_URL_LENGTH) {
-		return { error: `URL exceeds maximum length of ${MAX_URL_LENGTH} characters` };
-	}
+	if (url.length > MAX_URL_LENGTH) return TOO_LONG;
 
 	let candidate = url.trim();
 	const hasExplicitHttpScheme = /^https?:\/\//i.test(candidate);
@@ -91,7 +90,7 @@ function parseHttpUrl(url: string): URL | { error: string } {
 		}
 
 		parsed.hash = "";
-		return parsed;
+		return parsed.href.length > MAX_URL_LENGTH ? TOO_LONG : parsed;
 	} catch {
 		return { error: "Invalid URL format" };
 	}

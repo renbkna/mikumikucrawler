@@ -352,23 +352,20 @@ describe("api contract", () => {
 		expect(response.status).toBe(422);
 	});
 
-	test("rejects invalid crawl targets at create time", async () => {
+	test.each([
+		["of another scheme", "mailto:test@example.com", "Only HTTP and HTTPS URLs are supported"],
+		[
+			"that is too long once it is encoded",
+			`https://example.com/${"図書館".repeat(100)}`,
+			"URL exceeds maximum length of 2000 characters",
+		],
+	])("rejects a crawl target %s and says why", async (_, target, error) => {
 		const { app, storage } = buildApp();
 
-		const response = await app.handle(
-			postCrawl(
-				createCrawlRequestBody({
-					...crawlBody,
-					target: "mailto:test@example.com",
-				}),
-			),
-		);
+		const response = await app.handle(postCrawl(createCrawlRequestBody({ ...crawlBody, target })));
 
 		expect(response.status).toBe(422);
-		expect(await response.json()).toEqual({
-			error: "Only HTTP and HTTPS URLs are supported",
-			code: "INVALID_TARGET",
-		});
+		expect(await response.json()).toEqual({ error, code: "INVALID_TARGET" });
 		expect(storage.repos.crawlRuns.list({ limit: 25 })).toHaveLength(0);
 	});
 

@@ -197,6 +197,18 @@ describe("normalizeCanonicalHttpUrl", () => {
 			error: `URL exceeds maximum length of ${MAX_URL_LENGTH} characters`,
 		});
 	});
+
+	test("measures the normalized URL, in which other scripts take more characters", () => {
+		// Each letter is three bytes and becomes nine characters, such as %E3%81%82.
+		const longest = `https://example.com/${"a".repeat(8)}${"あ".repeat(219)}`;
+		const normalized = normalizeCanonicalHttpUrl(longest);
+		if ("error" in normalized) throw new Error(normalized.error);
+		expect(normalized.url).toHaveLength(1999);
+		expect(normalizeCanonicalHttpUrl(normalized.url)).toEqual(normalized);
+		expect(normalizeCanonicalHttpUrl(`${longest}あ`)).toEqual({
+			error: `URL exceeds maximum length of ${MAX_URL_LENGTH} characters`,
+		});
+	});
 });
 
 describe("validatePublicHttpUrl", () => {
