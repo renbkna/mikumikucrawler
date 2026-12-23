@@ -13,7 +13,7 @@ import {
 	type ResumableCrawlListResponse,
 } from "../../../shared/contracts/index.js";
 import { bytesToKilobytes } from "../../../shared/text.js";
-import { normalizeCanonicalHttpUrl } from "../../../shared/url.js";
+import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "../../domain/crawl/UrlPolicy.js";
 import { canonicalizeStorageDateTime } from "../dateTime.js";
 import { sqlTextList } from "../sql.js";
 import type { createCrawlQueueRepo } from "./crawlQueueRepo.js";
@@ -150,7 +150,7 @@ function listBound(value: string, bound: "from" | "to"): Date {
 
 export function createCrawlRunRepo(
 	db: Database,
-	queue: Pick<ReturnType<typeof createCrawlQueueRepo>, "enqueueMany" | "clear">,
+	queue: Pick<ReturnType<typeof createCrawlQueueRepo>, "enqueue" | "clear">,
 ) {
 	const insertRun = db.prepare<never, [string, string, string]>(
 		"INSERT INTO crawl_runs (id, status, options_json) VALUES (?, ?, ?)",
@@ -204,18 +204,18 @@ export function createCrawlRunRepo(
 		return crawl;
 	}
 
-	const createRunTransaction = db.transaction((id: string, options: CrawlOptions) => {
-		insertRun.run(id, "pending", JSON.stringify(options));
-		queue.enqueueMany(id, [
-			{
-				url: options.target,
+	const createRunTransaction = db.transaction(
+		(id: string, options: CrawlOptions, { canonicalUrl, domainBudgetKey }: CrawlUrlIdentity) => {
+			insertRun.run(id, "pending", JSON.stringify({ ...options, target: canonicalUrl }));
+			queue.enqueue(id, {
+				url: canonicalUrl,
+				domain: domainBudgetKey,
 				depth: 0,
 				retries: 0,
-				domain: new URL(options.target).hostname,
 				availableAt: 0,
-			},
-		]);
-	});
+			});
+		},
+	);
 
 	const transitionTransaction = db.transaction(
 		(id: string, status: TransitionStatus, { stopReason, eventSequence }: RunTransition) => {
@@ -241,11 +241,11 @@ export function createCrawlRunRepo(
 			if (!isCrawlOptions(options)) {
 				throw new Error("Cannot persist crawl options outside the current contract");
 			}
-			const normalizedTarget = normalizeCanonicalHttpUrl(options.target);
-			if ("error" in normalizedTarget) {
-				throw new Error(`Cannot persist invalid crawl target: ${normalizedTarget.error}`);
+			const target = getCrawlUrlIdentity(options.target);
+			if ("error" in target) {
+				throw new Error(`Cannot persist invalid crawl target: ${target.error}`);
 			}
-			createRunTransaction(id, { ...options, target: normalizedTarget.url });
+			createRunTransaction(id, options, target);
 			return requireById(id);
 		},
 		deleteRun(id: string): void {

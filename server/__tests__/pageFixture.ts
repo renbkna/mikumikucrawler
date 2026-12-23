@@ -46,15 +46,13 @@ export function persistPageFixture(storage: Storage, overrides: PageFixtureOverr
 
 	const { crawlId, url, domain, ...page } = input;
 	if (!storage.repos.crawlQueue.listPending(crawlId).some((item) => item.url === url)) {
-		storage.repos.crawlQueue.enqueueMany(crawlId, [
-			{
-				url,
-				depth: 0,
-				retries: 0,
-				availableAt: 0,
-				domain,
-			},
-		]);
+		storage.repos.crawlQueue.enqueue(crawlId, {
+			url,
+			depth: 0,
+			retries: 0,
+			availableAt: 0,
+			domain,
+		});
 	}
 	const result = storage.repos.crawlItems.commitCompletedItem({
 		crawlId,

@@ -116,8 +116,7 @@ export class CrawlRuntime {
 			this.state,
 			hosts,
 			{
-				enqueueMany: (items) =>
-					this.withStorage(() => deps.repos.crawlQueue.enqueueMany(id, items)),
+				enqueue: (item) => this.withStorage(() => deps.repos.crawlQueue.enqueue(id, item)),
 				reschedule: (item) => this.withStorage(() => deps.repos.crawlQueue.reschedule(id, item)),
 				clear: () => deps.repos.crawlQueue.clear(id),
 			},

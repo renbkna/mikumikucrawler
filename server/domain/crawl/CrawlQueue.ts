@@ -15,13 +15,11 @@ export interface QueueItem {
 	readonly redirectUrl?: string;
 }
 
-/** A newly discovered item; without an explicit dispatch time it is available on admission. */
-export type QueueAdmission = Omit<QueueItem, "availableAt" | "redirectUrl"> & {
-	readonly availableAt?: number;
-};
+/** A newly found page. It has no attempts behind it and may be requested at once. */
+export type QueueAdmission = Pick<QueueItem, "url" | "domain" | "depth" | "parentUrl">;
 
 interface QueuePersistence {
-	enqueueMany(items: QueueItem[]): void;
+	enqueue(item: QueueItem): void;
 	reschedule(item: QueueItem): void;
 	clear(): void;
 }
@@ -110,19 +108,13 @@ export class CrawlQueue {
 
 	enqueueNormalized(item: QueueAdmission): boolean {
 		if (this.discarded) return false;
-		if (item.retries !== 0) {
-			throw new Error("New queue admissions must start without retries");
-		}
 		if (!this.state.canAdmit(item.url, item.domain)) {
 			return false;
 		}
 
-		const queueItem: QueueItem = Object.freeze({
-			...item,
-			availableAt: item.availableAt ?? Date.now(),
-		});
+		const queueItem: QueueItem = Object.freeze({ ...item, retries: 0, availableAt: Date.now() });
 
-		this.persistence.enqueueMany([queueItem]);
+		this.persistence.enqueue(queueItem);
 		this.state.recordAdmission(queueItem.url, queueItem.domain);
 		this.pending.set(queueItem.url, queueItem);
 		this.onAdmission?.();

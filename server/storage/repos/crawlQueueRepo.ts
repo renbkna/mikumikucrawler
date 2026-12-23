@@ -41,8 +41,8 @@ export function createCrawlQueueRepo(db: Database) {
 		"DELETE FROM crawl_queue_items WHERE crawl_id = ?",
 	);
 
-	const insertManyTransaction = db.transaction((crawlId: string, items: QueueItem[]) => {
-		for (const item of items) {
+	return {
+		enqueue(crawlId: string, item: QueueItem): void {
 			insertItem.run(
 				crawlId,
 				item.url,
@@ -53,13 +53,6 @@ export function createCrawlQueueRepo(db: Database) {
 				item.availableAt,
 				item.redirectUrl ?? null,
 			);
-		}
-	});
-
-	return {
-		enqueueMany(crawlId: string, items: QueueItem[]): void {
-			if (items.length === 0) return;
-			insertManyTransaction(crawlId, items);
 		},
 		listPending(crawlId: string): QueueItem[] {
 			return listItems.all(crawlId).map((row) => ({

@@ -415,7 +415,7 @@ describe("crawl manager contract", () => {
 				await request.authorize?.(request.url);
 				request.onRedirect?.("https://final.example/page");
 				await request.authorize?.("https://final.example/page");
-				storage.repos.crawlQueue.enqueueMany = () => {
+				storage.repos.crawlQueue.enqueue = () => {
 					throw new Error("queue write failed");
 				};
 				return htmlDocumentResponse(

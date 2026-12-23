@@ -25,7 +25,7 @@ function fixture(overrides: Partial<CrawlOptions> = {}) {
 	const hosts = new HostSchedule(options.crawlDelay);
 	const saved: QueueItem[] = [];
 	const queue = new CrawlQueue(options, state, hosts, {
-		enqueueMany: (items) => saved.push(...items),
+		enqueue: (item) => saved.push(item),
 		reschedule: () => {},
 		clear: () => {},
 	});

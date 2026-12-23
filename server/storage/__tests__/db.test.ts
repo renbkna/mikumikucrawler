@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempDisposableSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,7 +10,7 @@ import {
 	createStorageFixture,
 	getTestDatabase,
 } from "../../__tests__/storageFixture.js";
-import { CrawlQueue } from "../../domain/crawl/CrawlQueue.js";
+import { CrawlQueue, type QueueItem } from "../../domain/crawl/CrawlQueue.js";
 import { CrawlState } from "../../domain/crawl/CrawlState.js";
 import { HostSchedule } from "../../domain/crawl/HostSchedule.js";
 import { DurableStorageBudget } from "../DurableStorageBudget.js";
@@ -463,24 +463,20 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 			createCrawlOptionsFixture({ target: "https://b.example" }),
 		);
 
-		storage.repos.crawlQueue.enqueueMany("crawl-a", [
-			{
-				url: "https://a.example/one",
-				domain: "a.example",
-				depth: 1,
-				retries: 0,
-				availableAt: 0,
-			},
-		]);
-		storage.repos.crawlQueue.enqueueMany("crawl-b", [
-			{
-				url: "https://b.example/two",
-				domain: "b.example",
-				depth: 1,
-				retries: 0,
-				availableAt: 0,
-			},
-		]);
+		storage.repos.crawlQueue.enqueue("crawl-a", {
+			url: "https://a.example/one",
+			domain: "a.example",
+			depth: 1,
+			retries: 0,
+			availableAt: 0,
+		});
+		storage.repos.crawlQueue.enqueue("crawl-b", {
+			url: "https://b.example/two",
+			domain: "b.example",
+			depth: 1,
+			retries: 0,
+			availableAt: 0,
+		});
 
 		expect(storage.repos.crawlQueue.listPending("crawl-a")).toEqual([
 			{
@@ -509,7 +505,7 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 		const initial = storage.repos.crawlQueue.listPending(crawl.id)[0];
 		if (!initial) throw new Error("Expected the initial queue item");
 
-		expect(() => storage.repos.crawlQueue.enqueueMany(crawl.id, [initial])).toThrow();
+		expect(() => storage.repos.crawlQueue.enqueue(crawl.id, initial)).toThrow();
 		getTestDatabase(storage)
 			.query("DELETE FROM crawl_queue_items WHERE crawl_id = ? AND url = ?")
 			.run(crawl.id, initial.url);
@@ -521,6 +517,8 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 
 	test("one durable hostname update protects active, pending and later admissions on restart", () => {
 		const storage = createInMemoryStorage();
+		// The queue makes a newly found page available on admission.
+		setSystemTime(100);
 		try {
 			const { crawlRuns, crawlQueue, crawlDomainState } = storage.repos;
 			const id = "dispatch-recovery";
@@ -534,20 +532,21 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 				onChanged: (record) => crawlDomainState.upsert(id, record),
 			});
 			const persistence = {
-				enqueueMany: (items: Parameters<typeof crawlQueue.enqueueMany>[1]) =>
-					crawlQueue.enqueueMany(id, items),
-				reschedule: (item: Parameters<typeof crawlQueue.reschedule>[1]) =>
-					crawlQueue.reschedule(id, item),
+				enqueue: (item: QueueItem) => crawlQueue.enqueue(id, item),
+				reschedule: (item: QueueItem) => crawlQueue.reschedule(id, item),
 				clear: () => crawlQueue.clear(id),
 			};
 			const queue = new CrawlQueue(options, new CrawlState(options), hosts, persistence);
 			queue.restore(crawlQueue.listPending(id));
-			const item = { domain: "example.com", depth: 1, retries: 0, availableAt: 100 };
+			const item = { domain: "example.com", depth: 1 };
 			queue.enqueueNormalized({ ...item, url: "https://example.com/b" });
 			queue.enqueueNormalized({ ...item, url: "https://other.example/c", domain: "other.example" });
-			crawlQueue.enqueueMany(id, [
-				{ ...item, url: "https://example.com/retry", retries: 1, availableAt: 1800 },
-			]);
+			crawlQueue.enqueue(id, {
+				...item,
+				url: "https://example.com/retry",
+				retries: 1,
+				availableAt: 1800,
+			});
 			const changes = getTestDatabase(storage).query<{ n: number }, []>(
 				"SELECT total_changes() AS n",
 			);
@@ -576,6 +575,7 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 			expect(recovered.nextReady(1099)).toEqual({ item: null, waitMs: 1 });
 			expect(recovered.nextReady(1100).item?.url).toBe(options.target);
 		} finally {
+			setSystemTime();
 			storage.close();
 		}
 	});
@@ -1033,15 +1033,13 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 		expect(storage.repos.crawlRuns.getById("crawl-item")?.eventSequence).toBe(7);
 
 		expect(() =>
-			storage.repos.crawlQueue.enqueueMany("crawl-item", [
-				{
-					url: "https://item.example/page",
-					depth: 0,
-					retries: 0,
-					availableAt: 0,
-					domain: "item.example",
-				},
-			]),
+			storage.repos.crawlQueue.enqueue("crawl-item", {
+				url: "https://item.example/page",
+				depth: 0,
+				retries: 0,
+				availableAt: 0,
+				domain: "item.example",
+			}),
 		).toThrow("cannot queue a terminal crawl URL");
 		expect(() =>
 			storage.repos.crawlItems.commitCompletedItem({
@@ -1145,22 +1143,15 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 			createCrawlOptionsFixture({ target: "https://order.example" }),
 		);
 
-		storage.repos.crawlQueue.enqueueMany("crawl-terminal-order", [
-			{
-				url: "https://order.example/z-skip",
+		for (const path of ["z-skip", "a-failure"]) {
+			storage.repos.crawlQueue.enqueue("crawl-terminal-order", {
+				url: `https://order.example/${path}`,
 				depth: 0,
 				retries: 0,
 				availableAt: 0,
 				domain: "order.example",
-			},
-			{
-				url: "https://order.example/a-failure",
-				depth: 0,
-				retries: 0,
-				availableAt: 0,
-				domain: "order.example",
-			},
-		]);
+			});
+		}
 		storage.repos.crawlItems.commitCompletedItem({
 			crawlId: "crawl-terminal-order",
 			url: "https://order.example/z-skip",
@@ -1206,15 +1197,13 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 			"crawl-item-rollback",
 			createCrawlOptionsFixture({ target: "https://rollback.example" }),
 		);
-		storage.repos.crawlQueue.enqueueMany("crawl-item-rollback", [
-			{
-				url: "https://rollback.example/page",
-				depth: 0,
-				retries: 0,
-				availableAt: 0,
-				domain: "rollback.example",
-			},
-		]);
+		storage.repos.crawlQueue.enqueue("crawl-item-rollback", {
+			url: "https://rollback.example/page",
+			depth: 0,
+			retries: 0,
+			availableAt: 0,
+			domain: "rollback.example",
+		});
 
 		expect(() =>
 			storage.repos.crawlItems.commitCompletedItem({
@@ -1375,7 +1364,7 @@ test("a restored retry keeps discovery and redirect history until the owner clea
 			availableAt: 7,
 			redirectUrl: `${target}first`,
 		};
-		queue.enqueueMany(id, [item]);
+		queue.enqueue(id, item);
 		expect(queue.listPending(id)[1]).toEqual(item);
 		const retry = { ...item, retries: 2, availableAt: 15, redirectUrl: `${target}last` };
 		queue.reschedule(id, retry);

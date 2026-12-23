@@ -50,16 +50,10 @@ export function startQueuedCrawl(
 		id,
 		crawlOptions({ target, maxConcurrentRequests: 5, followExternalLinks: true, ...overrides }),
 	);
-	crawlQueue.enqueueMany(
-		id,
-		rest.map((url) => ({
-			url,
-			domain: new URL(url).hostname,
-			depth: 1,
-			retries: 0,
-			availableAt: 0,
-		})),
-	);
+	for (const url of rest) {
+		const domain = new URL(url).hostname;
+		crawlQueue.enqueue(id, { url, domain, depth: 1, retries: 0, availableAt: 0 });
+	}
 	crawlRuns.transition(id, "paused", { stopReason: "Pause requested", eventSequence: 0 });
 	const messages: string[] = [];
 	scenario.eventStream.subscribe(id, (event) => {

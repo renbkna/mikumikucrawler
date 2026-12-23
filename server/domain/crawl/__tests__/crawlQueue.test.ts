@@ -4,6 +4,13 @@ import { CrawlQueue, type QueueItem } from "../CrawlQueue.js";
 import { CrawlState } from "../CrawlState.js";
 import { HostSchedule } from "../HostSchedule.js";
 
+/** A newly found page of the crawled site. */
+const found = (path: string) => ({
+	url: `https://example.com/${path}`,
+	domain: "example.com",
+	depth: 1,
+});
+
 const options = createCrawlOptionsFixture({
 	target: "https://example.com",
 	crawlDepth: 2,
@@ -18,7 +25,7 @@ describe("CrawlQueue", () => {
 			new CrawlState(options),
 			new HostSchedule(options.crawlDelay),
 			{
-				enqueueMany() {},
+				enqueue() {},
 				reschedule() {},
 				clear() {},
 			},
@@ -40,7 +47,7 @@ describe("CrawlQueue", () => {
 			new CrawlState(options),
 			new HostSchedule(options.crawlDelay),
 			{
-				enqueueMany: (items) => saved.push(...items),
+				enqueue: (item) => saved.push(item),
 				reschedule: (item) => {
 					saved.push(item);
 				},
@@ -65,12 +72,7 @@ describe("CrawlQueue", () => {
 		expect(saved[0]?.redirectUrl).toBe("https://other.example/next");
 		queue.markDone(active);
 		expect(queue.activeCount).toBe(0);
-		queue.enqueueNormalized({
-			url: "https://example.com/new",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-		});
+		queue.enqueueNormalized(found("new"));
 		for (const record of saved) {
 			expect(Reflect.set(record, "url", restored.url)).toBe(false);
 		}
@@ -86,8 +88,8 @@ describe("CrawlQueue", () => {
 			new CrawlState(options),
 			new HostSchedule(options.crawlDelay),
 			{
-				enqueueMany: (items) => {
-					for (const item of items) durableUrls.add(item.url);
+				enqueue: (item) => {
+					durableUrls.add(item.url);
 				},
 				reschedule: (item) => {
 					durableUrls.add(item.url);
@@ -98,16 +100,8 @@ describe("CrawlQueue", () => {
 				},
 			},
 		);
-		for (const name of ["active", "pending"]) {
-			queue.enqueueNormalized({
-				url: `https://example.com/${name}`,
-				domain: "example.com",
-				depth: 1,
-				retries: 0,
-				availableAt: 0,
-			});
-		}
-		const active = queue.nextReady(100).item;
+		for (const name of ["active", "pending"]) queue.enqueueNormalized(found(name));
+		const active = queue.nextReady().item;
 		if (!active) throw new Error("Expected active work");
 		expect(() => queue.discard()).toThrow("clear failed");
 		expect(queue.pendingCount).toBe(1);
@@ -119,15 +113,11 @@ describe("CrawlQueue", () => {
 		expect(durableUrls.size).toBe(0);
 		expect(queue.activeCount).toBe(1);
 		expect(queue.tryScheduleRetry(active, 0)).toBe(false);
-		const lateItem = {
-			url: "https://example.com/late",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 0,
-		};
-		expect(queue.enqueueNormalized(lateItem)).toBe(false);
-		expect(() => queue.restore([lateItem])).toThrow("discarded queue");
+		const late = found("late");
+		expect(queue.enqueueNormalized(late)).toBe(false);
+		expect(() => queue.restore([{ ...late, retries: 0, availableAt: 0 }])).toThrow(
+			"discarded queue",
+		);
 		expect(queue.pendingCount).toBe(0);
 		expect(durableUrls.size).toBe(0);
 		queue.markDone(active);
@@ -141,7 +131,7 @@ describe("CrawlQueue", () => {
 		]) {
 			const state = new CrawlState({ ...options, crawlDepth: 2, retryLimit: 0 });
 			const queue = new CrawlQueue({ ...options, retryLimit: 0 }, state, new HostSchedule(0), {
-				enqueueMany: mock(() => undefined),
+				enqueue: mock(() => undefined),
 				reschedule: mock(() => undefined),
 				clear: mock(() => undefined),
 			});
@@ -164,7 +154,7 @@ describe("CrawlQueue", () => {
 	test("rejects restored external work with external links disabled", () => {
 		const state = new CrawlState(options);
 		const queue = new CrawlQueue(options, state, new HostSchedule(options.crawlDelay), {
-			enqueueMany: mock(() => undefined),
+			enqueue: mock(() => undefined),
 			reschedule: mock(() => undefined),
 			clear: mock(() => undefined),
 		});
@@ -186,21 +176,16 @@ describe("CrawlQueue", () => {
 	test("durable enqueue succeeds before queue and admission state become visible", () => {
 		const state = new CrawlState({ ...options, maxPagesPerDomain: 1 });
 		const queue = new CrawlQueue(options, state, new HostSchedule(options.crawlDelay), {
-			enqueueMany: () => {
+			enqueue: () => {
 				throw new Error("queue persistence failed");
 			},
 			reschedule: mock(() => undefined),
 			clear: mock(() => undefined),
 		});
 
-		expect(() =>
-			queue.enqueueNormalized({
-				url: "https://example.com/persistence-failure",
-				domain: "example.com",
-				depth: 1,
-				retries: 0,
-			}),
-		).toThrow("queue persistence failed");
+		expect(() => queue.enqueueNormalized(found("persistence-failure"))).toThrow(
+			"queue persistence failed",
+		);
 		expect(queue.pendingCount).toBe(0);
 		expect(state.canAdmit("https://example.com/persistence-failure", "example.com")).toBe(true);
 	});
@@ -209,7 +194,7 @@ describe("CrawlQueue", () => {
 		const settings = { ...options, followExternalLinks: true };
 		const hosts = new HostSchedule(settings.crawlDelay);
 		const queue = new CrawlQueue(settings, new CrawlState(settings), hosts, {
-			enqueueMany: () => {},
+			enqueue: () => {},
 			reschedule: () => {},
 			clear: () => {},
 		});
@@ -236,7 +221,7 @@ describe("CrawlQueue", () => {
 		const reschedule = mock(() => undefined);
 		const settings = { ...options, crawlDelay: 0 };
 		const queue = new CrawlQueue(settings, new CrawlState(settings), new HostSchedule(0), {
-			enqueueMany: () => {},
+			enqueue: () => {},
 			reschedule,
 			clear: () => {},
 		});
@@ -279,7 +264,7 @@ describe("CrawlQueue", () => {
 		const settings = { ...options, followExternalLinks: true };
 		const state = new CrawlState(settings);
 		const queue = new CrawlQueue(settings, state, new HostSchedule(settings.crawlDelay), {
-			enqueueMany: () => {},
+			enqueue: () => {},
 			reschedule: () => {},
 			clear: () => {},
 		});
@@ -313,22 +298,17 @@ describe("CrawlQueue", () => {
 			new CrawlState(settings),
 			new HostSchedule(settings.crawlDelay),
 			{
-				enqueueMany: () => {},
+				enqueue: () => {},
 				reschedule,
 				clear: () => {},
 			},
 		);
-		const item = {
-			url: "https://example.com/retry",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 0,
-		};
-		expect(() => queue.enqueueNormalized({ ...item, retries: 1 })).toThrow("without retries");
-		expect(() => queue.tryScheduleRetry(item, 0)).toThrow("current active attempt");
+		const item = found("retry");
+		expect(() => queue.tryScheduleRetry({ ...item, retries: 0, availableAt: 0 }, 0)).toThrow(
+			"current active attempt",
+		);
 		queue.enqueueNormalized(item);
-		const active = queue.nextReady(0).item;
+		const active = queue.nextReady().item;
 		if (!active) throw new Error("Expected active work");
 		expect(() => queue.tryScheduleRetry({ ...active }, 0)).toThrow("current active attempt");
 		for (const delay of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0.5, Number.MAX_SAFE_INTEGER]) {
@@ -362,19 +342,13 @@ describe("CrawlQueue", () => {
 			new CrawlState(settings),
 			new HostSchedule(settings.crawlDelay),
 			{
-				enqueueMany: () => {},
+				enqueue: () => {},
 				reschedule,
 				clear: () => {},
 			},
 		);
-		queue.enqueueNormalized({
-			url: "https://example.com/no-retries",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 0,
-		});
-		const active = queue.nextReady(0).item;
+		queue.enqueueNormalized(found("no-retries"));
+		const active = queue.nextReady().item;
 		if (!active) throw new Error("Expected active work");
 		expect(queue.tryScheduleRetry(active, 0)).toBe(false);
 		expect(queue.pendingCount).toBe(0);
@@ -390,20 +364,12 @@ describe("CrawlQueue", () => {
 			new CrawlState(settings),
 			new HostSchedule(settings.crawlDelay),
 			{
-				enqueueMany: mock(() => undefined),
+				enqueue: mock(() => undefined),
 				reschedule,
 				clear: mock(() => undefined),
 			},
 		);
-		const item = {
-			url: "https://example.com/rate",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 0,
-		};
-
-		queue.enqueueNormalized(item);
+		queue.enqueueNormalized(found("rate"));
 		const active = queue.nextReady().item;
 		if (!active) throw new Error("Expected active work");
 		expect(queue.tryScheduleRetry(active, 0)).toBe(true);
@@ -427,20 +393,14 @@ describe("CrawlQueue", () => {
 			new CrawlState(settings),
 			new HostSchedule(settings.crawlDelay),
 			{
-				enqueueMany: mock(() => undefined),
+				enqueue: mock(() => undefined),
 				reschedule: () => {
 					throw new Error("retry persistence failed");
 				},
 				clear: mock(() => undefined),
 			},
 		);
-		queue.enqueueNormalized({
-			url: "https://example.com/retry-write-failure",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 0,
-		});
+		queue.enqueueNormalized(found("retry-write-failure"));
 		const active = queue.nextReady(Date.now()).item;
 		if (!active) {
 			throw new Error("Expected active queue item");
@@ -459,19 +419,13 @@ describe("CrawlQueue", () => {
 			new CrawlState(settings),
 			new HostSchedule(settings.crawlDelay),
 			{
-				enqueueMany: mock(() => undefined),
+				enqueue: mock(() => undefined),
 				reschedule: mock(() => undefined),
 				clear: mock(() => undefined),
 			},
 		);
 
-		queue.enqueueNormalized({
-			url: "https://example.com/rate",
-			domain: "example.com",
-			depth: 1,
-			retries: 0,
-			availableAt: 0,
-		});
+		queue.enqueueNormalized(found("rate"));
 		const active = queue.nextReady(Date.now()).item;
 		if (!active) {
 			throw new Error("Expected active queue item");
@@ -503,7 +457,7 @@ test("a bad later checkpoint never admits an earlier item or consumes its budget
 	const next = { ...valid, url: "https://example.com/second" };
 	const state = new CrawlState(options);
 	const queue = new CrawlQueue(options, state, new HostSchedule(options.crawlDelay), {
-		enqueueMany() {},
+		enqueue() {},
 		reschedule() {},
 		clear() {},
 	});

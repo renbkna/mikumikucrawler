@@ -104,7 +104,6 @@ export async function admitDiscoveredLinks(
 				url: identity.canonicalUrl,
 				domain: identity.domainBudgetKey,
 				depth: parent.depth + 1,
-				retries: 0,
 				parentUrl: parent.url,
 			});
 		}
