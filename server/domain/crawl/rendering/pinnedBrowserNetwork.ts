@@ -1,4 +1,6 @@
 import type { BrowserContextOptions, Frame, Page, WebSocketRoute } from "playwright";
+import type { Logger } from "../../../config/logging.js";
+import { getErrorMessage } from "../../../utils/helpers.js";
 import { createDynamicRouteBudget, createDynamicSubrequestAdmission } from "./pageBudget.js";
 import { type PausedRoute, pausedByPlaywright, routeRedirectedDocuments } from "./pausedRoute.js";
 import {
@@ -51,6 +53,7 @@ export interface PinnedBrowserPageOptions
 	extends Pick<PageRequestContext, "httpClient" | "signal" | "pageLifetime"> {
 	/** `allowLocalhost` holds for the first document that the main frame loads, and no other. */
 	document: MainDocumentRoute;
+	logger: Logger;
 }
 
 /**
@@ -59,7 +62,7 @@ export interface PinnedBrowserPageOptions
  */
 export async function configurePinnedBrowserPage(
 	page: Page,
-	{ document, ...shared }: PinnedBrowserPageOptions,
+	{ document, logger, ...shared }: PinnedBrowserPageOptions,
 ): Promise<void> {
 	const context = page.context();
 	const mainFrame = page.mainFrame();
@@ -95,7 +98,16 @@ export async function configurePinnedBrowserPage(
 			document: granted,
 		});
 	};
-	await context.route("**/*", (route) => handle(pausedByPlaywright(route)));
-	await routeRedirectedDocuments(page, handle);
+	// Nobody awaits a route callback, so whatever it threw would end the whole process.
+	const answer = async (route: PausedRoute): Promise<void> => {
+		try {
+			await handle(route);
+		} catch (error) {
+			logger.error(`A request of a rendered page was not answered: ${getErrorMessage(error)}`);
+			await route.abort("failed");
+		}
+	};
+	await context.route("**/*", (route) => answer(pausedByPlaywright(route)));
+	await routeRedirectedDocuments(page, answer);
 	await context.routeWebSocket("**/*", abortWebSocketRoute);
 }

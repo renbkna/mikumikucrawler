@@ -78,6 +78,7 @@ async function captureRouteHandler(
 		signal: new AbortController().signal,
 		pageLifetime: new AbortController().signal,
 		document: documentRoute(document),
+		logger: silentLogger,
 	});
 	if (!handler) throw new Error("Expected browser route handler");
 	return handler;
@@ -328,6 +329,7 @@ describe("dynamic renderer network contract", () => {
 			signal: new AbortController().signal,
 			pageLifetime: new AbortController().signal,
 			document: documentRoute(),
+			logger: silentLogger,
 		});
 		if (!initScript) throw new Error("Expected a browser initialization script");
 		const realm = {
@@ -498,6 +500,20 @@ describe("dynamic renderer network contract", () => {
 			expect(abort).toHaveBeenCalledTimes(1);
 		}
 		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	test("a request that cannot be answered fails in the browser instead of ending the process", async () => {
+		const handler = await captureRouteHandler(
+			{ fetch: async () => new Response("ok") },
+			{
+				onResult: () => {
+					throw new Error("an unforeseen error");
+				},
+			},
+		);
+		const { route, calls } = createRoute({ url: "https://example.com/" });
+		await handler(route);
+		expect(calls.abort).toHaveBeenCalledWith("failed");
 	});
 
 	test("keeps iframe documents out of main-document policy and result ownership", async () => {

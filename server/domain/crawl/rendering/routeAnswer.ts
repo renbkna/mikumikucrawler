@@ -80,12 +80,22 @@ function shouldSkipSecurityValidation(url: string): boolean {
 	return url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("about:");
 }
 
+function describeFailure(error: unknown): DynamicRouteResult {
+	if (error instanceof DynamicRouteBudgetError) {
+		return { type: "aborted", reason: "request-budget", message: error.message };
+	}
+	if (isOutboundPolicyError(error)) {
+		return { type: "aborted", reason: "policy", message: error.message };
+	}
+	return { type: "aborted", reason: "transport-failure", message: getErrorMessage(error) };
+}
+
 /** Fetches what a paused request asks for through the pinned client, and answers it. */
 export async function fulfillRouteWithPinnedHttpClient(
 	route: PausedRoute,
 	context: PageRequestContext,
 ): Promise<DynamicRouteResult> {
-	const result = await dispatchRoute(route, context);
+	const result = await dispatchRoute(route, context).catch(describeFailure);
 	// Aborting can reject page.goto immediately. Report every main-document
 	// outcome before that rejection, including refusals and transport failures.
 	context.document?.onResult(result, route.request().url());
@@ -105,8 +115,9 @@ async function dispatchRoute(
 		return { type: "continued" };
 	}
 
-	const parsed = new URL(requestUrl);
-	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+	// Null for a host that only Chromium accepts, such as damaged punycode.
+	const protocol = URL.parse(requestUrl)?.protocol;
+	if (protocol !== "http:" && protocol !== "https:") {
 		return { type: "aborted", reason: "policy" };
 	}
 
@@ -226,18 +237,6 @@ async function dispatchRoute(
 						},
 					}
 				: {}),
-		};
-	} catch (error) {
-		if (error instanceof DynamicRouteBudgetError) {
-			return { type: "aborted", reason: "request-budget", message: error.message };
-		}
-		if (isOutboundPolicyError(error)) {
-			return { type: "aborted", reason: "policy", message: error.message };
-		}
-		return {
-			type: "aborted",
-			reason: "transport-failure",
-			message: getErrorMessage(error),
 		};
 	} finally {
 		releaseSubrequest?.();

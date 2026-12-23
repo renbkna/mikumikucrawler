@@ -207,6 +207,7 @@ export class DynamicRenderer implements CrawlRenderer {
 					httpClient: this.httpClient,
 					signal: clock.signal,
 					pageLifetime: lifetime.signal,
+					logger: this.logger,
 					document: {
 						allowLocalhost: url === this.localSeedUrl,
 						authorize: (target, targetSignal) =>

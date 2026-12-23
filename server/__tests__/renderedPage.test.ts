@@ -36,6 +36,30 @@ test("a pop-up is never loaded, so it cannot reach pages the crawl may not visit
 	expect(requested).toEqual(["/", "/app.js"]);
 });
 
+// Chromium accepts this damaged spelling of an international name, and Bun's URL parser does not.
+test.each([
+	["an image", '<img src="https://xn--a/logo.png">'],
+	["a script", '<script src="https://xn--a/app.js"></script>'],
+	[
+		"a navigation",
+		'<script>addEventListener("load", () => { location.href = "https://xn--a/"; })</script>',
+	],
+])("a link to a host that cannot be read costs a page only %s", async (_, element) => {
+	const { result, text, requested } = await renderOnce({
+		"/": () =>
+			shell(
+				`${element}<script>
+					addEventListener("load", () => setTimeout(() => {
+						document.querySelector("main").textContent = "The catalogue is open.";
+					}, 100));
+				</script>`,
+			),
+	});
+	expect(result).toMatchObject({ outcome: "success", effectiveUrl: `${SITE}/` });
+	expect(text).toContain("The catalogue is open.");
+	expect(requested).toEqual(["/"]);
+});
+
 test("an open event stream and a stalled advertisement do not withhold the page's own data", async () => {
 	let started = 0;
 	const allStarted = Promise.withResolvers<void>();
