@@ -125,7 +125,9 @@ export class HostSchedule {
 
 	/**
 	 * Starts a page of this host and returns zero, or returns how long the queue should wait.
-	 * Requests that are already in line go first.
+	 * Requests that are already in line go first, and no page starts meanwhile. That leaves the
+	 * job to other hosts, but a page that takes longer to prepare than the one before is late for
+	 * its turn: rendered pages of a single host leave about 205 ms apart instead of 200.
 	 */
 	tryStart(host: string, now = Date.now()): number {
 		const clock = this.clock(host);

@@ -276,6 +276,8 @@ export class FetchService {
 		try {
 			const { acquirePdfWork } = this.deps;
 			if (kind === "pdf" && acquirePdfWork) {
+				// A body can take 50 MB, so it stays on the wire until its turn. Servers that give up on
+				// a reader who pauses, often after a minute, break it off and cost the page a retry.
 				releasePdfWork = await queued(() => acquirePdfWork(documentSignal));
 			}
 		} catch (error) {
