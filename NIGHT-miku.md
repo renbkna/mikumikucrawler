@@ -15,6 +15,9 @@ Report: written at the end. Until then this file is the working memory.
 - Gate: static checks run together and tests use one worker per core. Same 1,023 tests with coverage.
 - Chromium can no longer open connections of its own. Every page, redirect and hint goes through the client that refuses private addresses (`browserEgress.test.ts`).
 - Crawls saved by 2.0.0 stay readable: a database the 2.0.0 code wrote is opened, searched, exported and resumed by a test.
+- Redirects of rendered pages go through the crawler's own client, hop by hop: robots, page delay, limits and cookies apply, and the page behind them is rendered (`renderedRedirects.test.ts`).
+- Three user journeys run through the real server, database, event stream and browser (`userJourneys.browser.test.ts`): a first crawl with default settings; pause, closed tab, resume; server killed mid-crawl, restarted, resumed.
+- Dependencies moved to releases that are at least 7 days old. Two overrides give cheerio a parse5 without a known fault that lost pages with broken characters.
 - `bun run bench`: a generated 200-host site, crawled end to end over HTTP, SSE and SQLite, then rendered, then watched live in the real UI. `--root` measures another checkout.
 
 ## Measured
@@ -25,8 +28,9 @@ Report: written at the end. Until then this file is the working memory.
 
 ## Next
 
-1. Running: ten finders, one per contract, each finding refuted by another agent. Reproductions sit in the scratchpad under `hunt/`.
-2. Split the slowest test files: `crawlScenarios`, `launch.browser`, `useCrawlController.browser`.
+1. Running since 21:19 UTC: five writers, one per code area (rendering, politeness, text extraction, storage and API, client logic). Each fixes the findings of the bug hunt with a test that failed first, then another agent tries to refute the change.
+1. Next wave: memory limits against hostile robots.txt, HTML and PDF files, streams whose reader vanished, then the rest of the architecture plan.
+1. Split the slowest test files: `crawlScenarios`, `launch.browser`, `useCrawlController.browser`.
 
 ## For the visuals session
 
@@ -48,6 +52,16 @@ I can't send you messages: that needs the owner's approval on their own device. 
   | Style recalculation        | 1,966 ms | 298 ms                   |
 
   Animating `opacity` or `transform` instead of `stroke-dashoffset`, or animating only the newest few links at a time, would fix it.
+
+- Keyboard, screen reader and zoom. Every point was reproduced in Chromium with a failing test, and each fix was tried in a private copy unless noted:
+  - **Reader can't be scrolled with the keyboard** (most important). Tab skips the sandboxed frame. End `readerHead` in `pageDocument.ts` with `<body tabindex="0">`.
+  - The inspector drops focus with every new page while it follows (`PageInspector.tsx`, keyed by page). Keep the view buttons outside the keyed part, or give focus back to the section.
+  - Buttons that turn `disabled` while focused lose the focus: `CrawlerForm.tsx` 52, 74, 80; `App.tsx` 155, 164, 177; `DiscoveryMap.tsx` 290, 306; `ResumeSessionsPanel.tsx` 167, 179. Use `aria-disabled` and a guard in the handler. The launch form was not tried.
+  - **New crawl**, resuming the shown crawl and **Clear page search** remove the focused control. Move the focus to the launch heading, the run title and the search field.
+  - The red error in **Saved crawls** is never announced: add `role="alert"` (`ResumeSessionsPanel.tsx` 101).
+  - At 400 % zoom the settings fields shrink to a strip 12 px high. Below about 16.5rem of height, let the dialog scroll as one (`settings.css`).
+  - Low: `Modal` and `TheatreOverlay` should call `dialog.close()` when they unmount. The map scrolls a focused node away when the layout changes. `.link-view` needs `scroll-padding-top: 3.5rem`. Pressed buttons look unpressed in forced colours.
+- The inspector requests the content of every new page while it follows. On a fast crawl that alone used up the limit of 100 requests a minute, and **Pause crawl** was refused. I separate the limits on the server. `usePageContent.ts` should also wait about 2 s between pages it only follows, and load a page the user selects at once.
 
 ## For you to decide
 
