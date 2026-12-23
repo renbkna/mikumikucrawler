@@ -1,9 +1,14 @@
+import { fileURLToPath } from "node:url";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { PAGE_TEXT_LIMITS } from "../../shared/contracts/pageData.js";
 import { truncateUtf8Text } from "../../shared/text.js";
 import { PDF_CONSTANTS } from "../constants.js";
 import type { ProcessedContent } from "../types.js";
 import { analyzeContent } from "./analysisUtils.js";
+
+// pdf.js reads these files by path when a document uses a font without including it.
+const pdfjsData = (directory: string) =>
+	fileURLToPath(new URL(directory, import.meta.resolve("pdfjs-dist/package.json")));
 
 /**
  * Reads text and metadata from a PDF and consumes its bytes. Rejects a document beyond a limit.
@@ -14,7 +19,12 @@ export async function extractPdf(bytes: Uint8Array): Promise<ProcessedContent> {
 	if (Buffer.from(bytes.subarray(0, 5)).toString("latin1") !== "%PDF-")
 		throw new Error("Invalid PDF header");
 	const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
-	const loading = getDocument({ data: bytes });
+	const loading = getDocument({
+		data: bytes,
+		cMapUrl: pdfjsData("cmaps/"),
+		cMapPacked: true,
+		standardFontDataUrl: pdfjsData("standard_fonts/"),
+	});
 	const processed = await readPdfDocument(await loading.promise);
 	await loading.destroy();
 	return processed;

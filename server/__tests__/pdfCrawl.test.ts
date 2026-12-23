@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { API_PATHS } from "../../shared/contracts/index.js";
 import { createApp } from "../app.js";
 import { crawlOptions, SITE, settled, startScenario } from "./crawlFixture.js";
-import { drawingPdf } from "./pdfFixture.js";
+import { cjkFont, drawingPdf, pdfDocument } from "./pdfFixture.js";
 import { silentLogger } from "./runtimeFixture.js";
 
 const pdfResponse = (bytes: Buffer) =>
@@ -41,4 +41,15 @@ test("force stop interrupts a heavy PDF, and the API answers while it is read", 
 	await site.manager.stop(id, "force");
 	const run = await settled(site.storage, id, "stopped", 2000);
 	expect(run?.counters.pagesScanned).toBe(0);
+});
+
+test("the text of a Japanese PDF that names its character map is found by search", async () => {
+	const bytes = pdfDocument(["BT /F1 12 Tf 72 700 Td <8f8989b9837e834e> Tj ET"], {
+		F1: cjkFont("90ms-RKSJ-H", "Japan1"),
+	});
+	await using site = startScenario({ "/miku.pdf": () => pdfResponse(bytes) });
+	const id = crypto.randomUUID();
+	site.manager.create(id, crawlOptions({ target: `${SITE}/miku.pdf`, respectRobots: false }));
+	await settled(site.storage, id, "completed");
+	expect(site.storage.repos.search.search(id, "初音ミク", 10).count).toBe(1);
 });

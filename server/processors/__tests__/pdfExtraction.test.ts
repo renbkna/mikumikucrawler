@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { PAGE_TEXT_LIMITS } from "../../../shared/contracts/index.js";
+import { cjkFont, pdfDocument } from "../../__tests__/pdfFixture.js";
 import { PDF_CONSTANTS } from "../../constants.js";
 import { extractPdf, readPdfDocument } from "../pdfExtraction.js";
 
@@ -36,6 +37,21 @@ test("bytes without a PDF header are refused before pdf.js sees them", async () 
 	await expect(extractPdf(Buffer.from("<html>not a PDF</html>"))).rejects.toThrow(
 		"Invalid PDF header",
 	);
+});
+
+const readFile = (...document: Parameters<typeof pdfDocument>) =>
+	extractPdf(new Uint8Array(pdfDocument(...document)));
+
+test.each([
+	["90ms-RKSJ-H", "Japan1", "8f8989b9837e834e", "初音ミク"],
+	["UniJIS-UCS2-H", "Japan1", "521d97f330df30af", "初音ミク"],
+	["GBK-EUC-H", "GB1", "d6d0b9fa", "中国"],
+	["Identity-H", "Japan1", "03db03ab", "ミク"],
+])("text in the named character map %s of %s is read", async (encoding, ordering, hex, text) => {
+	const { mainContent } = await readFile([`BT /F1 12 Tf 72 700 Td <${hex}> Tj ET`], {
+		F1: cjkFont(encoding, ordering),
+	});
+	expect(mainContent).toBe(text);
 });
 
 describe("PDF limits", () => {
