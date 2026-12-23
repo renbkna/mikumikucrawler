@@ -1,26 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import type { CrawlOptions } from "../../../../shared/contracts/index.js";
 import { createCrawlOptionsFixture } from "../../../__tests__/runtimeFixture.js";
-import type { ExtractedLink } from "../../../types.js";
-import { getCrawlUrlIdentity, normalizeDiscoveredLink } from "../UrlPolicy.js";
+import { admissibleLink, getCrawlUrlIdentity } from "../UrlPolicy.js";
 
-function makeOptions(overrides: Partial<CrawlOptions> = {}): CrawlOptions {
-	return createCrawlOptionsFixture({
-		target: "https://example.com",
-		crawlDepth: 2,
-		maxPages: 10,
-		...overrides,
-	});
-}
-
-function normalize(
-	link: ExtractedLink,
-	options = makeOptions(),
-	documentUrl = "https://example.com/start",
+/** The page a link on `documentUrl` leads to, or null when the crawl leaves it alone. */
+function followed(
+	url: string,
+	{
+		followExternalLinks = false,
+		nofollow = false,
+		documentUrl = "https://example.com/start",
+	}: Partial<Pick<CrawlOptions, "followExternalLinks">> & {
+		nofollow?: boolean;
+		documentUrl?: string;
+	} = {},
 ) {
 	const document = getCrawlUrlIdentity(documentUrl);
 	if ("error" in document) throw new Error(document.error);
-	return normalizeDiscoveredLink(link, options, document);
+	const options = createCrawlOptionsFixture({ followExternalLinks });
+	return admissibleLink({ url, nofollow }, options, document)?.canonicalUrl ?? null;
 }
 
 describe("crawl URL identity", () => {
@@ -58,81 +56,56 @@ describe("crawl URL identity", () => {
 	});
 });
 
-describe("discovered URL normalization", () => {
-	test("rejects unsupported schemes and skipped resource extensions with diagnostic reasons", () => {
-		const cases = [
-			["", "missing-url"],
-			["mailto:test@example.com", "invalid-url"],
-			["javascript:void(0)", "invalid-url"],
-			["ftp://files.example.com", "invalid-url"],
-			["https://example.com/app.css", "resource-extension"],
-			["https://example.com/archive.zip", "resource-extension"],
-		] as const;
+describe("links a crawl may follow", () => {
+	test.each([
+		["no address", ""],
+		["an address that is no web page", "mailto:test@example.com"],
+		["a script", "javascript:void(0)"],
+		["another protocol", "ftp://files.example.com"],
+		["a resource of a page", "https://example.com/app.css"],
+		["an archive", "https://example.com/archive.zip"],
+	])("%s is not a page to follow", (_, url) => {
+		// Leaving the site is allowed here, so only the rule under test can refuse the link.
+		expect(followed(url, { followExternalLinks: true })).toBeNull();
+	});
 
-		for (const [url, reason] of cases) {
-			expect(normalize({ url })).toMatchObject({ reason, error: expect.stringMatching(/\S/) });
+	test.each([
+		"https://example.com/releases/data.JSON?download=1",
+		"https://example.com/releases/manual.pdf?download=1",
+	])("%s is a document to read", (url) => {
+		expect(followed(url)).toBe(url);
+	});
+
+	test("another scheme, port or host is another site", () => {
+		const documentUrl = "http://example.com/start";
+		expect(followed("http://example.com/page", { documentUrl })).toBe("http://example.com/page");
+		for (const url of [
+			"https://example.com/page",
+			"http://example.com:8080/page",
+			"http://external.example/page",
+		]) {
+			expect(followed(url, { documentUrl })).toBeNull();
+			expect(followed(url, { documentUrl, followExternalLinks: true })).toBe(url);
 		}
 	});
 
-	test("retains supported JSON and PDF documents", () => {
-		const urls = [
-			"https://example.com/releases/data.JSON?download=1",
-			"https://example.com/releases/manual.pdf?download=1",
-		];
-
-		expect(
-			urls
-				.map((url) => normalize({ url }))
-				.map((result) => ("error" in result ? result.error : result.identity.canonicalUrl)),
-		).toEqual(urls);
+	test.each([
+		"http://localhost:3000/admin",
+		"http://127.0.0.1:8080/internal",
+		"http://10.0.0.1/api",
+		"http://[::1]:9090",
+	])("%s on a private network is never followed", (url) => {
+		expect(followed(url, { followExternalLinks: true })).toBeNull();
 	});
 
-	test("treats scheme and port changes as external origin changes", () => {
-		for (const url of ["https://example.com/page", "http://example.com:8080/page"]) {
-			expect(normalize({ url }, makeOptions(), "http://example.com/start")).toMatchObject({
-				reason: "external-link",
-			});
-		}
+	test("a bare document hostname stands for its HTTP origin", () => {
+		expect(followed("https://example.com/page", { documentUrl: "example.com" })).toBeNull();
+		expect(followed("http://example.com/page", { documentUrl: "example.com" })).toBe(
+			"http://example.com/page",
+		);
 	});
 
-	test("allows external origins only when external links are enabled", () => {
-		const link = { url: "https://external.example/page" };
-
-		expect(normalize(link)).toMatchObject({ reason: "external-link" });
-		expect(normalize(link, makeOptions({ followExternalLinks: true }))).toMatchObject({
-			identity: { canonicalUrl: link.url },
-			nofollow: false,
-		});
-	});
-
-	test("rejects localhost and private IP targets with external links enabled", () => {
-		const urls = [
-			"http://localhost:3000/admin",
-			"http://127.0.0.1:8080/internal",
-			"http://10.0.0.1/api",
-			"http://[::1]:9090",
-		];
-
-		for (const url of urls) {
-			expect(normalize({ url }, makeOptions({ followExternalLinks: true }))).toMatchObject({
-				reason: "ssrf-blocked",
-			});
-		}
-	});
-
-	test("normalizes a bare document hostname as HTTP instead of fabricating an HTTPS origin", () => {
-		expect(normalize({ url: "https://example.com/page" }, makeOptions(), "example.com")).toEqual({
-			error: "External links are disabled",
-			reason: "external-link",
-		});
-	});
-
-	test("normalizes nofollow to the boundary boolean contract", () => {
-		expect(normalize({ url: "https://example.com/a" })).toMatchObject({
-			nofollow: false,
-		});
-		expect(normalize({ url: "https://example.com/b", nofollow: true })).toMatchObject({
-			nofollow: true,
-		});
+	test("a link marked nofollow is left alone", () => {
+		expect(followed("https://example.com/b", { nofollow: true })).toBeNull();
 	});
 });

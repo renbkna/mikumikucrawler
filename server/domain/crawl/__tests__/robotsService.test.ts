@@ -34,12 +34,10 @@ describe("RobotsService", () => {
 			const service = new RobotsService({ fetch }, silentLogger);
 			expect(await evaluateUrl(service, "https://shop.example/read")).toEqual({
 				type: "allowed",
-				delayKey: "shop.example",
 				crawlDelayMs: seconds * 1000,
 			});
 			expect(await evaluateUrl(service, "https://shop.example/skip")).toEqual({
 				type: "disallowed",
-				delayKey: "shop.example",
 			});
 			expect(fetch).toHaveBeenCalledTimes(1);
 			expect(fetch.mock.calls[0]?.[0]).toMatchObject({
@@ -57,7 +55,6 @@ describe("RobotsService", () => {
 		for (const path of ["a", "b"])
 			expect(await evaluateUrl(service, `https://shop.example/${path}`)).toEqual({
 				type: "blocked",
-				delayKey: "shop.example",
 				reason: "destination denied",
 			});
 		expect(fetch).toHaveBeenCalledTimes(2);
@@ -118,7 +115,7 @@ describe("RobotsService", () => {
 		controller.abort("stopped");
 		await expect(joiner).rejects.toThrow("Robots evaluation aborted");
 		gate.resolve(new Response("User-agent: *\nDisallow: /second"));
-		expect(await first).toEqual({ type: "allowed", delayKey: "example.com" });
+		expect(await first).toEqual({ type: "allowed" });
 		expect((await evaluateUrl(service, "https://example.com/second")).type).toBe("disallowed");
 		expect(fetch).toHaveBeenCalledTimes(1);
 	});
@@ -147,7 +144,6 @@ describe("RobotsService", () => {
 
 		await expect(evaluateUrl(service, "https://example.com/another")).resolves.toEqual({
 			type: "unavailable",
-			delayKey: "example.com",
 			reason: "temporary outage",
 			outage: {},
 		});
@@ -155,7 +151,6 @@ describe("RobotsService", () => {
 		await Bun.sleep(30);
 		await expect(evaluateUrl(service, "https://example.com/private")).resolves.toEqual({
 			type: "disallowed",
-			delayKey: "example.com",
 		});
 		expect(fetch).toHaveBeenCalledTimes(2);
 	});
@@ -354,7 +349,6 @@ Disallow: /same
 				for (const [n, fetches] of fetchesByThen.entries()) {
 					expect(await evaluateUrl(service, "https://example.com/page")).toEqual({
 						type: "unavailable",
-						delayKey: "example.com",
 						reason: "robots.txt returned HTTP 503",
 						outage: { retryAt: answeredAt + Number(retryAfter) * 1000 },
 					});
@@ -404,7 +398,6 @@ Disallow: /same
 				expect((await evaluateUrl(service, "https://example.com/private")).type).toBe(privatePage);
 				expect(await evaluateUrl(service, "https://example.com/public")).toEqual({
 					type: "allowed",
-					delayKey: "example.com",
 					...(crawlDelayMs === undefined ? {} : { crawlDelayMs }),
 					// Old rules still decide, but the crawl should know that they are old.
 					...(privatePage === "disallowed" ? { outage: {} } : {}),
@@ -446,7 +439,6 @@ Disallow: /same
 		expect(policy).toMatchObject({
 			type: "allowed",
 			crawlDelayMs: 2000,
-			delayKey: "example.com",
 		});
 	});
 
@@ -566,7 +558,6 @@ Disallow: /same
 			);
 			expect(await evaluateUrl(service, "https://example.com/page")).toEqual({
 				type: "allowed",
-				delayKey: "example.com",
 				crawlDelayMs: DOMAIN_DELAY_CONSTANTS.MAX_MS,
 			});
 		}

@@ -1,15 +1,11 @@
 import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import type { CrawlOptions } from "../../../shared/contracts/index.js";
-import type { ExtractedLink } from "../../types.js";
+import type { DocumentLink } from "../../../shared/links.js";
 import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
 import type { CrawlState } from "./CrawlState.js";
 import type { HostSchedule } from "./HostSchedule.js";
 import type { RobotsPolicy, RobotsService } from "./RobotsService.js";
-import {
-	type CrawlUrlIdentity,
-	getCrawlUrlIdentity,
-	normalizeDiscoveredLink,
-} from "./UrlPolicy.js";
+import { admissibleLink, type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 export type CrawlAdmissionState = Pick<CrawlState, "remainingAdmissionCapacity" | "canAdmit">;
 export type CrawlAdmissionQueue = Pick<CrawlQueue, "enqueueNormalized">;
@@ -58,15 +54,15 @@ export class RobotsGate {
 	 * A crawl waits for robots.txt once. If the file still cannot be read afterwards, pages go on
 	 * without it, because a server that always asks for more time would stall the crawl for good.
 	 */
-	applyTiming({ originKey }: CrawlUrlIdentity, policy: RobotsPolicy): void {
+	applyTiming({ originKey, domainBudgetKey: host }: CrawlUrlIdentity, policy: RobotsPolicy): void {
 		const { hosts } = this.deps;
-		const { delayKey, outage } = policy;
+		const { outage } = policy;
 		if (policy.type === "allowed" && policy.crawlDelayMs !== undefined)
-			hosts.setDelay(delayKey, policy.crawlDelayMs);
+			hosts.setDelay(host, policy.crawlDelayMs);
 		if (!outage) this.waitedFor.delete(originKey);
 		else if (outage.retryAt !== undefined && !this.waitedFor.has(originKey)) {
 			this.waitedFor.add(originKey);
-			hosts.close(delayKey, outage.retryAt);
+			hosts.close(host, outage.retryAt);
 		}
 	}
 }
@@ -80,7 +76,7 @@ export async function admitDiscoveredLinks(
 	},
 	parent: QueueItem,
 	documentUrl: string,
-	links: readonly ExtractedLink[],
+	links: readonly DocumentLink[],
 	signal?: AbortSignal,
 ): Promise<void> {
 	const { options, state, queue, robots } = context;
@@ -118,10 +114,9 @@ export async function admitDiscoveredLinks(
 		signal?.throwIfAborted();
 		const capacity = state.remainingAdmissionCapacity();
 		if (!capacity) break;
-		const normalized = normalizeDiscoveredLink(link, options, document);
-		if ("error" in normalized || normalized.nofollow) continue;
-		const { identity } = normalized;
+		const identity = admissibleLink(link, options, document);
 		if (
+			!identity ||
 			seen.has(identity.canonicalUrl) ||
 			!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)
 		)

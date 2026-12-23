@@ -1,6 +1,6 @@
 import type { CrawlOptions } from "../../../shared/contracts/index.js";
+import type { DocumentLink } from "../../../shared/links.js";
 import { normalizeCanonicalHttpUrl, publicHostnameError } from "../../../shared/url.js";
-import type { ExtractedLink } from "../../types.js";
 
 const SKIPPED_EXTENSIONS =
 	/\.(7z|apk|appimage|bz2|csv|css|deb|dmg|exe|git|gitignore|gz|ico|iso|js|md|msi|msix|pkg|rar|rpm|svg|tar|tgz|txt|xml|xz|zip|zst)$/i;
@@ -14,14 +14,6 @@ export interface CrawlUrlIdentity {
 }
 
 export type CrawlUrlIdentityResult = CrawlUrlIdentity | { error: string };
-
-export type UrlRejectionReason =
-	"missing-url" | "invalid-url" | "resource-extension" | "external-link" | "ssrf-blocked";
-
-type NormalizedDiscoveredLink = {
-	nofollow: boolean;
-	identity: CrawlUrlIdentity;
-};
 
 export function getCrawlUrlIdentity(url: string): CrawlUrlIdentityResult {
 	const normalized = normalizeCanonicalHttpUrl(url);
@@ -46,39 +38,16 @@ export function isCanonicalDomainBudgetKey(domain: string): boolean {
 	return !("error" in identity) && identity.domainBudgetKey === domain;
 }
 
-export function normalizeDiscoveredLink(
-	link: ExtractedLink,
-	options: CrawlOptions,
+/** The page a link leads to when the crawl may follow it from this document, else null. */
+export function admissibleLink(
+	link: DocumentLink,
+	options: Pick<CrawlOptions, "followExternalLinks">,
 	document: CrawlUrlIdentity,
-): NormalizedDiscoveredLink | { error: string; reason: UrlRejectionReason } {
-	if (!link.url) {
-		return { error: "Missing URL", reason: "missing-url" };
-	}
-
+): CrawlUrlIdentity | null {
+	if (link.nofollow) return null;
 	const identity = getCrawlUrlIdentity(link.url);
-	if ("error" in identity) {
-		return { ...identity, reason: "invalid-url" };
-	}
-
-	const hostError = publicHostnameError(identity.hostname);
-	if (hostError !== null) {
-		return { error: hostError, reason: "ssrf-blocked" };
-	}
-
-	if (identity.skippedByExtension) {
-		return {
-			error: "URL has a skipped resource extension",
-			reason: "resource-extension",
-		};
-	}
-
-	const isInternal = identity.originKey === document.originKey;
-	if (!options.followExternalLinks && !isInternal) {
-		return {
-			error: "External links are disabled",
-			reason: "external-link",
-		};
-	}
-
-	return { identity, nofollow: Boolean(link.nofollow) };
+	if ("error" in identity || identity.skippedByExtension) return null;
+	if (publicHostnameError(identity.hostname) !== null) return null;
+	const internal = identity.originKey === document.originKey;
+	return internal || options.followExternalLinks ? identity : null;
 }

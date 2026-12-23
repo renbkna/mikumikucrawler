@@ -11,6 +11,13 @@ export function resolveDocumentBase(pageUrl: string, href: string | null | undef
 	}
 }
 
+/** A link of a page, by its canonical URL. */
+export interface DocumentLink {
+	url: string;
+	/** Every anchor to this URL carries rel="nofollow" or rel="ugc". */
+	nofollow: boolean;
+}
+
 /** Apply the same candidate limit, resolution, deduplication and rel policy to
  * anchors from the crawler's parser and from saved HTML in the inspector. */
 export function documentLinks<T>(
@@ -18,7 +25,7 @@ export function documentLinks<T>(
 	base: string,
 	attribute: (anchor: T, name: "href" | "rel") => string | null | undefined,
 	onMalformed?: (error: unknown) => void,
-) {
+): { links: DocumentLink[]; truncated: boolean } {
 	const links = new Map<string, boolean>();
 	const limit = Math.min(anchors.length, MAX_EXTRACTED_LINKS_PER_PAGE);
 	for (let i = 0; i < limit; i++) {

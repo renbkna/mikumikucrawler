@@ -1,6 +1,7 @@
 import type { CheerioAPI } from "cheerio";
 import { PAGE_TEXT_LIMITS, type PageMetadata } from "../../shared/contracts/pageData.js";
 import {
+	type DocumentLink,
 	documentLinks,
 	MAX_EXTRACTED_LINKS_PER_PAGE,
 	resolveDocumentBase,
@@ -11,7 +12,6 @@ import { normalizeCanonicalHttpUrl } from "../../shared/url.js";
 import { config } from "../config/env.js";
 import type { Logger } from "../config/logging.js";
 import { parseRobotsDirectives } from "../domain/crawl/PageDecisionPolicy.js";
-import type { ExtractedLink } from "../types.js";
 import { getErrorMessage } from "../utils/helpers.js";
 import { documentElements, type PageElement, readText, titleText } from "./documentTree.js";
 
@@ -180,7 +180,7 @@ export function processLinks(
 	cheerioInstance: CheerioAPI,
 	baseUrl: string,
 	logger?: Pick<Logger, "debug">,
-): ExtractedLink[] {
+): DocumentLink[] {
 	const base = documentBase(cheerioInstance, baseUrl);
 	const { links, truncated } = documentLinks(
 		documentElements(cheerioInstance, "a[href]"),

@@ -1,10 +1,5 @@
 import type { PageMetadata } from "../shared/contracts/pageData.js";
-
-export interface ExtractedLink {
-	url: string;
-	/** True when the anchor element carries rel="nofollow" or rel="ugc". */
-	nofollow?: boolean;
-}
+import type { DocumentLink } from "../shared/links.js";
 
 export interface ContentAnalysis {
 	wordCount: number;
@@ -18,7 +13,7 @@ export interface ProcessedContent {
 	metadata: PageMetadata;
 	analysis: ContentAnalysis;
 	mediaCount: number;
-	links: ExtractedLink[];
+	links: DocumentLink[];
 }
 
 export type ContentProcessingResult =

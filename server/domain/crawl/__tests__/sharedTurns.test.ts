@@ -53,7 +53,7 @@ function crawlPage(services: {
 		hosts: new HostSchedule(0),
 		queue: { enqueueNormalized: () => true, tryScheduleRetry, postpone },
 		robotsService: {
-			evaluateIdentity: async () => ({ type: "allowed", delayKey: item.domain }),
+			evaluateIdentity: async () => ({ type: "allowed" }),
 		},
 		eventSink: { log: () => {} },
 		logger: silentLogger,

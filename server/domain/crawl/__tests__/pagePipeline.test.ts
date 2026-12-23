@@ -31,10 +31,7 @@ const defaultQueue: PagePipelineQueue = {
 };
 
 const defaultRobots: RobotsPolicyEvaluator = {
-	evaluateIdentity: async (identity) => ({
-		type: "allowed",
-		delayKey: identity.domainBudgetKey,
-	}),
+	evaluateIdentity: async () => ({ type: "allowed" }),
 };
 
 function htmlFetcher(effectiveUrl: string, content: string): PageFetcher {
@@ -99,7 +96,7 @@ describe("page pipeline contract", () => {
 			const pipeline = createPipeline({
 				options: { respectRobots: true },
 				robotsService: {
-					evaluateIdentity: async () => ({ type, delayKey: "example.com", reason: "denied" }),
+					evaluateIdentity: async () => ({ type, reason: "denied" }),
 				},
 				fetchService: { fetch },
 				eventSink: { log },
@@ -124,11 +121,10 @@ describe("page pipeline contract", () => {
 			localSeedUrl,
 			options: { respectRobots: true },
 			robotsService: {
-				evaluateIdentity: async (identity, _signal, options) => {
+				evaluateIdentity: async (_identity, _signal, options) => {
 					checks.push(options?.allowLocalhostOnInitialRequest === true);
 					return {
 						type: "unavailable",
-						delayKey: identity.domainBudgetKey,
 						reason: "temporary outage",
 					};
 				},
@@ -192,7 +188,6 @@ describe("page pipeline contract", () => {
 				robotsService: {
 					evaluateIdentity: async (identity) => ({
 						type: identity.canonicalUrl === item.url ? "allowed" : robots,
-						delayKey: identity.domainBudgetKey,
 						reason: "denied",
 					}),
 				},
@@ -222,10 +217,10 @@ describe("page pipeline contract", () => {
 		const pipeline = createPipeline({
 			options: { respectRobots: true },
 			robotsService: {
-				evaluateIdentity: async ({ canonicalUrl, domainBudgetKey: delayKey }) => {
-					if (canonicalUrl === item.url) return { type: "allowed", delayKey };
+				evaluateIdentity: async ({ canonicalUrl }) => {
+					if (canonicalUrl === item.url) return { type: "allowed" };
 					await robots.promise;
-					return { type: "disallowed", delayKey };
+					return { type: "disallowed" };
 				},
 			},
 			fetchService: {
@@ -606,7 +601,7 @@ describe("page pipeline contract", () => {
 				evaluateIdentity: async (identity) => {
 					evaluated.push(identity.canonicalUrl);
 					if (identity.canonicalUrl.endsWith("/next")) controller.abort(new Error("force stop"));
-					return { type: "allowed", delayKey: identity.domainBudgetKey };
+					return { type: "allowed" };
 				},
 			},
 		});

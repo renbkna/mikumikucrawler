@@ -27,7 +27,6 @@ interface RobotsOutage {
 }
 
 export type RobotsPolicy = RobotsDecision & {
-	delayKey: string;
 	/** robots.txt could not be read just now, so the decision rests on older rules or on none. */
 	outage?: RobotsOutage;
 };
@@ -202,18 +201,12 @@ export class RobotsService {
 		signal?: AbortSignal,
 		options?: RobotsEvaluationOptions,
 	): Promise<RobotsPolicy> {
-		const { originKey, canonicalUrl, domainBudgetKey } = identity;
+		const { originKey, canonicalUrl } = identity;
 		const lookup = await this.fetchRulesForOrigin(originKey, signal, options);
-		if (lookup.type !== "unavailable") {
-			return { ...applyRules(lookup, canonicalUrl), delayKey: domainBudgetKey };
-		}
+		if (lookup.type !== "unavailable") return applyRules(lookup, canonicalUrl);
 		// RFC 9309, 2.4: rules may be used beyond their lifetime while robots.txt cannot be read.
 		const known = this.cachedRules(originKey, { allowStale: true });
-		return {
-			...applyRules(known ?? lookup, canonicalUrl),
-			delayKey: domainBudgetKey,
-			outage: lookup.outage,
-		};
+		return { ...applyRules(known ?? lookup, canonicalUrl), outage: lookup.outage };
 	}
 }
 

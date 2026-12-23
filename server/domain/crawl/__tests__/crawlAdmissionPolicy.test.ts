@@ -13,6 +13,7 @@ import type { RobotsPolicy } from "../RobotsService.js";
 import { getCrawlUrlIdentity } from "../UrlPolicy.js";
 
 const parent = queueItem("https://example.com/start");
+const links = (...urls: string[]) => urls.map((url) => ({ url, nofollow: false }));
 
 function fixture(overrides: Partial<CrawlOptions> = {}) {
 	const options = createCrawlOptionsFixture({
@@ -30,9 +31,8 @@ function fixture(overrides: Partial<CrawlOptions> = {}) {
 	});
 	queue.restore([parent]);
 	const evaluateIdentity = mock<RobotsPolicyEvaluator["evaluateIdentity"]>(async (identity) => {
-		const delayKey = identity.domainBudgetKey;
-		if (identity.canonicalUrl.endsWith("/blocked")) return { type: "disallowed", delayKey };
-		return { type: "allowed", delayKey, crawlDelayMs: 1200 };
+		if (identity.canonicalUrl.endsWith("/blocked")) return { type: "disallowed" };
+		return { type: "allowed", crawlDelayMs: 1200 };
 	});
 	const robotsService = { evaluateIdentity };
 	const robots = new RobotsGate({ options, hosts, robotsService });
@@ -47,10 +47,7 @@ describe("crawl link admission", () => {
 		await context.robots.evaluate(identity);
 		expect(context.robotsService.evaluateIdentity).not.toHaveBeenCalled();
 		context.options.respectRobots = true;
-		context.robotsService.evaluateIdentity.mockResolvedValueOnce({
-			type: "allowed",
-			delayKey: parent.domain,
-		});
+		context.robotsService.evaluateIdentity.mockResolvedValueOnce({ type: "allowed" });
 		await context.robots.evaluate(identity);
 		expect(context.hosts.getDelay(parent.domain)).toBe(context.options.crawlDelay);
 		await context.robots.evaluate(identity);
@@ -60,7 +57,7 @@ describe("crawl link admission", () => {
 	test("invalid effective URLs fail before an admission can be mistaken for an internal link", async () => {
 		const context = fixture();
 		await expect(
-			admitDiscoveredLinks(context, parent, "http://[", [{ url: "https://example.com/a" }]),
+			admitDiscoveredLinks(context, parent, "http://[", links("https://example.com/a")),
 		).rejects.toThrow("Invalid effective document URL");
 		expect(context.saved).toEqual([]);
 	});
@@ -73,12 +70,10 @@ describe("crawl link admission", () => {
 			maxPagesPerDomain: 1,
 		});
 		context.robotsService.evaluateIdentity.mockImplementation(async (identity) => {
-			const delayKey = identity.domainBudgetKey;
-			if (delayKey === "blocked.example")
-				return { type: "blocked", reason: "unavailable destination", delayKey };
+			if (identity.hostname === "blocked.example")
+				return { type: "blocked", reason: "unavailable destination" };
 			return {
 				type: "allowed",
-				delayKey,
 				crawlDelayMs: identity.canonicalUrl.endsWith("/first") ? 500 : 1000,
 			};
 		});
@@ -86,11 +81,11 @@ describe("crawl link admission", () => {
 			context,
 			parent,
 			parent.url,
-			[
+			links(
 				"https://blocked.example/",
 				"https://other.example/first",
 				"https://other.example/second",
-			].map((url) => ({ url })),
+			),
 		);
 		expect(context.saved.map((item) => item.url)).toEqual(["https://other.example/first"]);
 		expect(context.hosts.getDelay("other.example")).toBe(500);
@@ -98,9 +93,8 @@ describe("crawl link admission", () => {
 
 	test("filters depth-limited work before robots evaluation", async () => {
 		const context = fixture();
-		await admitDiscoveredLinks(context, { ...parent, depth: 1 }, parent.url, [
-			{ url: "https://example.com/a" },
-		]);
+		const deepest = { ...parent, depth: 1 };
+		await admitDiscoveredLinks(context, deepest, parent.url, links("https://example.com/a"));
 		expect(context.robotsService.evaluateIdentity).not.toHaveBeenCalled();
 		expect(context.saved).toEqual([]);
 	});
@@ -108,13 +102,15 @@ describe("crawl link admission", () => {
 	test("admits only canonical, eligible links from the effective document origin", async () => {
 		const context = fixture();
 		await admitDiscoveredLinks(context, parent, parent.url, [
-			{ url: "HTTPS://Example.com:443/page?b=2&a=1#section" },
-			{ url: "https://example.com/page?b=2&a=1#duplicate" },
-			{ url: parent.url },
-			{ url: "https://other.example/external" },
-			{ url: "https://example.com/app.css" },
+			...links(
+				"HTTPS://Example.com:443/page?b=2&a=1#section",
+				"https://example.com/page?b=2&a=1#duplicate",
+				parent.url,
+				"https://other.example/external",
+				"https://example.com/app.css",
+				"https://example.com/blocked",
+			),
 			{ url: "https://example.com/nofollow", nofollow: true },
-			{ url: "https://example.com/blocked" },
 		]);
 		expect(context.saved).toEqual([
 			expect.objectContaining({
@@ -133,10 +129,12 @@ describe("crawl link admission", () => {
 
 	test("applies crawl-delay across ports and stops evaluating when the page budget is full", async () => {
 		const context = fixture({ followExternalLinks: true, maxPages: 2 });
-		await admitDiscoveredLinks(context, parent, parent.url, [
-			{ url: "http://example.com:8080/slow" },
-			{ url: "https://other.example/" },
-		]);
+		await admitDiscoveredLinks(
+			context,
+			parent,
+			parent.url,
+			links("http://example.com:8080/slow", "https://other.example/"),
+		);
 		expect(context.robotsService.evaluateIdentity).toHaveBeenCalledTimes(1);
 		expect(context.hosts.getDelay("example.com")).toBe(1200);
 		expect(context.saved.map((item) => item.url)).toEqual(["http://example.com:8080/slow"]);
@@ -156,13 +154,13 @@ describe("crawl link admission", () => {
 			started.push(identity.hostname);
 			if (identity.hostname === "one.example") await first.promise;
 			if (identity.hostname === "two.example") second.resolve();
-			return { type: "allowed", delayKey: identity.domainBudgetKey, crawlDelayMs: 750 };
+			return { type: "allowed", crawlDelayMs: 750 };
 		});
 		const running = admitDiscoveredLinks(
 			context,
 			parent,
 			parent.url,
-			["one", "one", "two", "three", "four"].map((host) => ({ url: `https://${host}.example/` })),
+			links(...["one", "one", "two", "three", "four"].map((host) => `https://${host}.example/`)),
 		);
 		await second.promise;
 		expect(started).toEqual(["one.example", "two.example"]);
@@ -179,10 +177,12 @@ describe("crawl link admission", () => {
 	test("links to a host closed by Retry-After are queued without asking it for robots.txt", async () => {
 		const context = fixture({ followExternalLinks: true, maxConcurrentRequests: 2 });
 		context.hosts.backOff("closed.example", { statusCode: 429, retryAfterMs: 60_000 });
-		await admitDiscoveredLinks(context, parent, parent.url, [
-			{ url: "https://closed.example/a" },
-			{ url: "https://open.example/b" },
-		]);
+		await admitDiscoveredLinks(
+			context,
+			parent,
+			parent.url,
+			links("https://closed.example/a", "https://open.example/b"),
+		);
 		expect(
 			context.robotsService.evaluateIdentity.mock.calls.map(([identity, , evaluation]) => [
 				identity.hostname,
@@ -201,7 +201,6 @@ describe("crawl link admission", () => {
 		const retryAt = Date.now() + 30_000;
 		context.robotsService.evaluateIdentity.mockResolvedValue({
 			type: "unavailable",
-			delayKey: parent.domain,
 			reason: "robots.txt returned HTTP 503",
 			outage: { retryAt },
 		});
@@ -213,7 +212,7 @@ describe("crawl link admission", () => {
 	test("a crawl waits once for a robots.txt that keeps failing, and again after it was read", async () => {
 		const context = fixture();
 		const now = Date.now();
-		const read = { type: "allowed", delayKey: parent.domain } as const;
+		const read = { type: "allowed" } as const;
 		const failing = (minutes: number) => ({
 			...read,
 			outage: { retryAt: now + minutes * 60_000 },
@@ -241,16 +240,16 @@ describe("crawl link admission", () => {
 	test("checking many links against known rules lets timers run in between", async () => {
 		const context = fixture({ maxConcurrentRequests: 5 });
 		const controller = new AbortController();
-		context.robotsService.evaluateIdentity.mockImplementation(async (identity) => {
+		context.robotsService.evaluateIdentity.mockImplementation(async () => {
 			// Rules are already cached, so nothing here waits for the network.
-			return { type: "disallowed", delayKey: identity.domainBudgetKey };
+			return { type: "disallowed" };
 		});
 		setTimeout(() => controller.abort(new Error("force stop")), 0);
-		const links = Array.from({ length: 100_000 }, (_, n) => ({ url: `${parent.url}/${n}` }));
+		const urls = Array.from({ length: 100_000 }, (_, n) => `${parent.url}/${n}`);
 		await expect(
-			admitDiscoveredLinks(context, parent, parent.url, links, controller.signal),
+			admitDiscoveredLinks(context, parent, parent.url, links(...urls), controller.signal),
 		).rejects.toThrow("force stop");
-		expect(context.robotsService.evaluateIdentity.mock.calls.length).toBeLessThan(links.length);
+		expect(context.robotsService.evaluateIdentity.mock.calls.length).toBeLessThan(urls.length);
 	});
 
 	test("cancellation during robots lookup leaves no late admission or hostname write", async () => {
@@ -258,14 +257,14 @@ describe("crawl link admission", () => {
 		const controller = new AbortController();
 		context.robotsService.evaluateIdentity.mockImplementation(async () => {
 			controller.abort(new Error("interrupted"));
-			return { type: "allowed", delayKey: "example.com", crawlDelayMs: 5000 };
+			return { type: "allowed", crawlDelayMs: 5000 };
 		});
 		await expect(
 			admitDiscoveredLinks(
 				context,
 				parent,
 				parent.url,
-				[{ url: "https://example.com/new" }],
+				links("https://example.com/new"),
 				controller.signal,
 			),
 		).rejects.toThrow("interrupted");
