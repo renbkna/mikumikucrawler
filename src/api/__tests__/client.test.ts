@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, test, vi } from "bun:test";
 import { buildCrawlEventsPath, type CrawlOptions } from "../../../shared/contracts/index.js";
 import { resolveBackendTransportPolicy, resolveBackendUrl } from "../backendUrl";
 import { backendUrl, getCrawlExportUrl } from "../client";
@@ -165,6 +165,8 @@ describe("API client", () => {
 		const close = mock(() => {});
 		const urls: string[] = [];
 		globalThis.EventSource = class {
+			static readonly CLOSED = 2;
+			readyState = 0;
 			constructor(url: string) {
 				urls.push(url);
 			}
@@ -210,6 +212,56 @@ describe("API client", () => {
 		expect(onEvent).toHaveBeenCalledTimes(1);
 		sub.close();
 		expect(close).toHaveBeenCalledTimes(1);
+	});
+
+	test("a refused stream opens again, a dropped one is left to the browser and closing ends both", () => {
+		vi.useFakeTimers();
+		try {
+			const sources: (EventTarget & { readyState: number; fail(readyState: number): void })[] = [];
+			globalThis.EventSource = class extends EventTarget {
+				static readonly CLOSED = 2;
+				readyState = 0;
+				constructor() {
+					super();
+					sources.push(this);
+				}
+				fail(readyState: number) {
+					this.readyState = readyState;
+					this.dispatchEvent(new Event("error"));
+				}
+				close() {
+					this.readyState = 2;
+				}
+			} as unknown as typeof EventSource;
+			const onOpen = mock(() => {});
+			const onError = mock(() => {});
+			const ignore = () => {};
+			const handlers = { onOpen, onError, onInvalidEvent: ignore, onEvent: ignore };
+			const stream = subscribeToCrawlEvents("crawl-2", handlers);
+
+			// The browser is still connecting: it retries by itself.
+			sources[0]?.fail(0);
+			vi.advanceTimersByTime(60_000);
+			expect(sources).toHaveLength(1);
+
+			// Any answer that is not a stream is final for its EventSource.
+			sources[0]?.fail(2);
+			vi.advanceTimersByTime(14_999);
+			expect(sources).toHaveLength(1);
+			vi.advanceTimersByTime(1);
+			expect(sources).toHaveLength(2);
+			sources[1]?.dispatchEvent(new Event("open"));
+			expect(onOpen).toHaveBeenCalledTimes(1);
+
+			sources[1]?.fail(2);
+			expect(onError).toHaveBeenCalledTimes(3);
+			stream.close();
+			vi.advanceTimersByTime(60_000);
+			expect(sources).toHaveLength(2);
+			expect(sources[1]?.readyState).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	test("Eden routes commands with the requested payload and forwards cancellation to every fetch", async () => {

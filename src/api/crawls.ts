@@ -185,6 +185,13 @@ function createEnvelopeListener(
 	};
 }
 
+/** The delay the server gives browsers for a dropped stream. */
+const STREAM_REOPEN_MS = 15_000;
+
+/**
+ * Keeps a crawl's event stream open until it is closed. The browser retries a dropped connection
+ * itself but gives up after any answer that is not a stream, such as a refusal at capacity.
+ */
 export function subscribeToCrawlEvents(
 	crawlId: string,
 	handlers: {
@@ -194,15 +201,29 @@ export function subscribeToCrawlEvents(
 		onEvent: (event: CrawlEventEnvelope) => void;
 	},
 ) {
-	const source = createCrawlEventSource(crawlId);
 	const handleEnvelope = createEnvelopeListener(handlers.onEvent, handlers.onInvalidEvent);
+	let reopening: ReturnType<typeof setTimeout> | undefined;
+	let source = open();
 
-	source.addEventListener("open", handlers.onOpen);
-	source.addEventListener("error", handlers.onError);
-
-	for (const type of CrawlEventTypeValues) {
-		source.addEventListener(type, handleEnvelope);
+	function open(): EventSource {
+		const opened = createCrawlEventSource(crawlId);
+		opened.addEventListener("open", handlers.onOpen);
+		opened.addEventListener("error", () => {
+			if (opened.readyState === EventSource.CLOSED) {
+				reopening = setTimeout(() => {
+					source = open();
+				}, STREAM_REOPEN_MS);
+			}
+			handlers.onError();
+		});
+		for (const type of CrawlEventTypeValues) opened.addEventListener(type, handleEnvelope);
+		return opened;
 	}
 
-	return { close: () => source.close() };
+	return {
+		close() {
+			clearTimeout(reopening);
+			source.close();
+		},
+	};
 }
