@@ -173,6 +173,40 @@ describe("crawl link admission", () => {
 		]);
 		expect(started).toEqual(["one.example", "two.example", "three.example"]);
 	});
+	test("links to a host closed by Retry-After are queued without asking it for robots.txt", async () => {
+		const context = fixture({ followExternalLinks: true, maxConcurrentRequests: 2 });
+		context.hosts.backOff("closed.example", 429, 60_000);
+		await admitDiscoveredLinks(context, parent, parent.url, [
+			{ url: "https://closed.example/a" },
+			{ url: "https://open.example/b" },
+		]);
+		expect(
+			context.robotsService.evaluateIdentity.mock.calls.map(([identity, , evaluation]) => [
+				identity.hostname,
+				evaluation?.withoutRequest,
+			]),
+		).toEqual([
+			["closed.example", true],
+			["open.example", false],
+		]);
+	});
+
+	test("a deadline from robots.txt closes the host without slowing it down for good", async () => {
+		const context = fixture();
+		const identity = getCrawlUrlIdentity(parent.url);
+		if ("error" in identity) throw new Error(identity.error);
+		const retryAt = Date.now() + 30_000;
+		context.robotsService.evaluateIdentity.mockResolvedValue({
+			type: "unavailable",
+			delayKey: parent.domain,
+			reason: "robots.txt returned HTTP 503",
+			retryAt,
+		});
+		await evaluateRobotsGate(context, identity);
+		expect(context.hosts.closedUntil(parent.domain)).toBe(retryAt);
+		expect(context.hosts.getDelay(parent.domain)).toBe(context.options.crawlDelay);
+	});
+
 	test("cancellation during robots lookup leaves no late admission or hostname write", async () => {
 		const context = fixture();
 		const controller = new AbortController();

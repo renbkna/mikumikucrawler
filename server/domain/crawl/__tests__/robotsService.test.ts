@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, test, vi } from "bun:test";
 import { silentLogger } from "../../../__tests__/runtimeFixture.js";
 import { config } from "../../../config/env.js";
 import { DOMAIN_DELAY_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
@@ -320,6 +320,63 @@ Disallow: /same
 		await expect(
 			evaluateUrl(service, "https://example.com/same").then((policy) => policy.type),
 		).resolves.toBe("disallowed");
+	});
+
+	test.serial("a deadline stays the same moment for everyone who asks before it", async () => {
+		vi.useFakeTimers({ now: 1_000_000 });
+		try {
+			vi.advanceTimersByTime(1);
+			const now = Date.now();
+			const fetch = mock(
+				async () => new Response("", { status: 503, headers: { "retry-after": "30" } }),
+			);
+			const service = new RobotsService({ fetch }, silentLogger);
+			const unavailable = {
+				type: "unavailable",
+				delayKey: "example.com",
+				reason: "robots.txt returned HTTP 503",
+			} as const;
+			for (const nextAskMs of [10_000, 19_000, 1000]) {
+				expect(await evaluateUrl(service, "https://example.com/page")).toEqual({
+					...unavailable,
+					retryAt: now + 30_000,
+				});
+				vi.advanceTimersByTime(nextAskMs);
+			}
+			expect(fetch).toHaveBeenCalledTimes(1);
+			// The crawl waited, and robots.txt still fails: another deadline would stall it for good.
+			expect(await evaluateUrl(service, "https://example.com/page")).toEqual(unavailable);
+			expect(fetch).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test.each([
+		["a missing field", 503, null],
+		["an invalid field", 429, "soon"],
+		["a date beyond the supported range", 503, "9".repeat(30)],
+		["a status that has no such field", 500, "30"],
+	])("%s sets no deadline", async (_, status, retryAfter) => {
+		const headers = retryAfter === null ? {} : { "retry-after": retryAfter };
+		const service = new RobotsService(
+			{ fetch: async () => new Response("", { status, headers }) },
+			silentLogger,
+		);
+		expect(await evaluateUrl(service, "https://example.com/page")).not.toHaveProperty("retryAt");
+	});
+
+	test("without a request only known rules answer", async () => {
+		const fetch = mock(async () => new Response("User-agent: *\nDisallow: /private"));
+		const service = new RobotsService({ fetch }, silentLogger);
+		const identity = getCrawlUrlIdentity("https://example.com/private");
+		if ("error" in identity) throw new Error(identity.error);
+		const ask = () => service.evaluateIdentity(identity, undefined, { withoutRequest: true });
+		expect((await ask()).type).toBe("unavailable");
+		expect(fetch).not.toHaveBeenCalled();
+		await service.evaluateIdentity(identity);
+		expect((await ask()).type).toBe("disallowed");
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
 	test("returns a hostname-scoped crawl-delay key", async () => {

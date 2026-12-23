@@ -26,7 +26,7 @@ import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
 import type { CrawlState } from "./CrawlState.js";
 import type { Acquisition, NonPageCompletion, PageSuccess } from "./completion.js";
 import type { FetchService } from "./FetchService.js";
-import type { HostSchedule } from "./HostSchedule.js";
+import type { Departure, HostSchedule } from "./HostSchedule.js";
 import { recordableStatus } from "./httpStatusPolicy.js";
 import { hasUsablePageContent, isClientErrorShell, isSoft404 } from "./PageDecisionPolicy.js";
 import { buildPageResult } from "./PageResultBuilder.js";
@@ -60,6 +60,7 @@ export interface PagePipelineDependencies {
 }
 
 interface Attempt extends Acquisition {
+	readonly item: QueueItem;
 	chargedDomain: string;
 	destination: string;
 	readonly startedAt: number;
@@ -120,11 +121,8 @@ export class PagePipeline {
 		return { outcome, chargedDomain, reason: message, effectiveUrl: null };
 	}
 
-	private createNavigation(
-		item: QueueItem,
-		source: CrawlUrlIdentity,
-		attempt: Attempt,
-	): DocumentNavigation {
+	private createNavigation(source: CrawlUrlIdentity, attempt: Attempt): DocumentNavigation {
+		const { options, hosts } = this.deps;
 		return {
 			onRedirect(url) {
 				attempt.redirectUrl = url;
@@ -134,28 +132,35 @@ export class PagePipeline {
 				if ("error" in destination) {
 					throw new OutboundPolicyError("crawl-policy", destination.error);
 				}
+				const host = destination.domainBudgetKey;
 				// The queued page itself was checked before the attempt began to fetch it.
-				if (attempt.contacted) await this.checkDestination(source, destination, url, signal);
-				await this.takeTurn(item, attempt, destination.domainBudgetKey, signal);
+				if (attempt.contacted) {
+					if (!options.followExternalLinks && destination.originKey !== source.originKey) {
+						throw new OutboundPolicyError(
+							"crawl-policy",
+							`Cross-origin document navigation requires external links enabled: ${url}`,
+						);
+					}
+					// The lookup of robots.txt is a request to the same host.
+					while (hosts.closedUntil(host) > Date.now()) {
+						const until = hosts.closedUntil(host);
+						await this.hold(attempt, host, { type: "closed", until }, signal);
+					}
+					await this.checkRobots(destination, url, signal);
+				}
+				await this.takeTurn(attempt, host, signal);
 				attempt.contacted = true;
-				attempt.chargedDomain = destination.domainBudgetKey;
+				attempt.chargedDomain = host;
 				attempt.destination = destination.canonicalUrl;
 			},
 		};
 	}
 
-	private async checkDestination(
-		source: CrawlUrlIdentity,
+	private async checkRobots(
 		destination: CrawlUrlIdentity,
 		url: string,
 		signal: AbortSignal,
 	): Promise<void> {
-		if (!this.deps.options.followExternalLinks && destination.originKey !== source.originKey) {
-			throw new OutboundPolicyError(
-				"crawl-policy",
-				`Cross-origin document navigation requires external links enabled: ${url}`,
-			);
-		}
 		const robots = await evaluateRobotsGate(this.deps, destination, signal);
 		if (robots.type === "blocked") {
 			throw new OutboundPolicyError("crawl-policy", robots.reason);
@@ -174,18 +179,13 @@ export class PagePipeline {
 	}
 
 	/** Resolves in the moment the request may leave, however long others are in front of it. */
-	private async takeTurn(
-		item: QueueItem,
-		attempt: Attempt,
-		host: string,
-		signal: AbortSignal,
-	): Promise<void> {
+	private async takeTurn(attempt: Attempt, host: string, signal: AbortSignal): Promise<void> {
 		const { state, hosts } = this.deps;
 		// Only the first request of a page was paced by the queue when the page started.
 		using request = hosts.enter(host, attempt.contacted ? 0 : Date.now() - attempt.startedAt);
 		for (;;) {
 			signal.throwIfAborted();
-			const dispatch = state.tryDispatch(item.url, request);
+			const dispatch = state.tryDispatch(attempt.item.url, request);
 			if (dispatch.type === "left") return;
 			if (dispatch.type === "full") {
 				throw new OutboundPolicyError(
@@ -193,21 +193,33 @@ export class PagePipeline {
 					`Document destination domain budget exhausted: ${host}`,
 				);
 			}
-			if (state.stopSignal.aborted) throw this.postpone(attempt);
-			const closed = dispatch.type === "closed";
-			const waitMs = closed ? dispatch.until - Date.now() : dispatch.waitMs;
-			if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host))) {
-				if (!closed) throw this.postpone(attempt);
-				this.deps.eventSink.log(
-					`[Crawler] Postponed: ${item.url} — ${host} asked to wait ${Math.ceil(waitMs / 1000)}s`,
-				);
-				throw this.postpone(attempt, dispatch.until);
-			}
-			const wake = AbortSignal.any([signal, state.stopSignal]);
-			await attempt.deadline.suspend(() =>
-				sleep(waitMs, undefined, { signal: wake }).catch(() => undefined),
-			);
+			await this.hold(attempt, host, dispatch, signal);
 		}
+	}
+
+	/** Lets time pass outside every limit of the page, or gives the page back when that is better. */
+	private async hold(
+		attempt: Attempt,
+		host: string,
+		departure: Exclude<Departure, { type: "left" }>,
+		signal: AbortSignal,
+	): Promise<void> {
+		const { state, hosts, eventSink } = this.deps;
+		if (state.stopSignal.aborted) throw this.postpone(attempt);
+		const closed = departure.type === "closed";
+		const waitMs = closed ? departure.until - Date.now() : departure.waitMs;
+		if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host))) {
+			if (!closed) throw this.postpone(attempt);
+			eventSink.log(
+				`[Crawler] Postponed: ${attempt.item.url} — ${host} asked to wait ${Math.ceil(waitMs / 1000)}s`,
+			);
+			throw this.postpone(attempt, departure.until);
+		}
+		const wake = AbortSignal.any([signal, state.stopSignal]);
+		await attempt.deadline.suspend(() =>
+			sleep(waitMs, undefined, { signal: wake }).catch(() => undefined),
+		);
+		signal.throwIfAborted();
 	}
 
 	/** Cancels the whole attempt, because its transport may be waiting on more than this request. */
@@ -224,6 +236,7 @@ export class PagePipeline {
 		}
 		using deadline = new AcquisitionDeadline(this.itemTimeoutMs, signal);
 		const attempt: Attempt = {
+			item,
 			chargedDomain: item.domain,
 			destination: item.url,
 			redirectUrl: item.redirectUrl ?? null,
@@ -233,7 +246,7 @@ export class PagePipeline {
 			contacted: false,
 			deadline,
 		};
-		const result = await this.runAttempt(item, attempt, signal).finally(() =>
+		const result = await this.runAttempt(attempt, signal).finally(() =>
 			// A page script can still be asking for its turn when its page is done.
 			deadline.cancel(new Error(`Finished ${item.url}`)),
 		);
@@ -242,14 +255,10 @@ export class PagePipeline {
 		return { ...result, statusCode, responseMs, redirectUrl };
 	}
 
-	private async runAttempt(
-		item: QueueItem,
-		attempt: Attempt,
-		signal?: AbortSignal,
-	): Promise<AttemptResult | Retry> {
-		const { deadline } = attempt;
+	private async runAttempt(attempt: Attempt, signal?: AbortSignal): Promise<AttemptResult | Retry> {
+		const { item, deadline } = attempt;
 		try {
-			return await this.processAttempt(item, attempt);
+			return await this.processAttempt(attempt);
 		} catch (error) {
 			signal?.throwIfAborted();
 			const { reason } = deadline.signal;
@@ -274,7 +283,8 @@ export class PagePipeline {
 		}
 	}
 
-	private async processAttempt(item: QueueItem, attempt: Attempt): Promise<AttemptResult | Retry> {
+	private async processAttempt(attempt: Attempt): Promise<AttemptResult | Retry> {
+		const { item } = attempt;
 		const { options, state, hosts, queue, eventSink } = this.deps;
 		const { signal } = attempt.deadline;
 		signal.throwIfAborted();
@@ -309,7 +319,7 @@ export class PagePipeline {
 
 		const started = performance.now();
 		const fetchResult = await this.deps.fetchService
-			.fetch(item.url, signal, this.createNavigation(item, identity, attempt))
+			.fetch(item.url, signal, this.createNavigation(identity, attempt))
 			.finally(() => {
 				attempt.responseMs = Math.round(performance.now() - started);
 			});

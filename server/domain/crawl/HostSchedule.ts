@@ -101,6 +101,12 @@ export class HostSchedule {
 		this.update(host, { delayMs, startAt: closedUntil, closedUntil });
 	}
 
+	/** Keeps every request back until a deadline the server gave, without a lasting slowdown. */
+	close(host: string, until: number): void {
+		if (until <= this.closedUntil(host)) return;
+		this.update(host, { startAt: until, closedUntil: until });
+	}
+
 	/**
 	 * Starts a page of this host and returns zero, or returns how long the queue should wait.
 	 * Requests that are already in line go first.

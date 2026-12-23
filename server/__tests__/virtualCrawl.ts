@@ -22,6 +22,8 @@ export function startQueuedCrawl(
 	overrides: Partial<CrawlOptions> = {},
 ) {
 	vi.useFakeTimers({ now: Date.UTC(2030, 0, 1) });
+	// The monotonic clock restarts at zero, which the caches take for "never expires".
+	vi.advanceTimersByTime(1);
 	const startedAt = Date.now();
 	const requests: Array<[at: number, key: string]> = [];
 	const timed = Object.fromEntries(
@@ -67,6 +69,7 @@ export function startQueuedCrawl(
 	return {
 		...scenario,
 		id,
+		startedAt,
 		/** Every request a route answered, with the milliseconds since the crawl was resumed. */
 		requests,
 		elapsed: () => Date.now() - startedAt,

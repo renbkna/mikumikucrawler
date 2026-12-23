@@ -9,7 +9,8 @@ import { abortError, raceAbort } from "../../utils/abort.js";
 import { getErrorMessage } from "../../utils/helpers.js";
 import { disposeResponseBody, readLimitedResponseBody } from "../../utils/responseBody.js";
 import { WorkPermitPool } from "../../utils/WorkPermitPool.js";
-import { shouldTreatRobotsResponseAsNoRules } from "./httpStatusPolicy.js";
+import { isRateLimitedStatus, shouldTreatRobotsResponseAsNoRules } from "./httpStatusPolicy.js";
+import { LATEST_RETRY_AT, parseRetryAfter } from "./retryAfter.js";
 import type { CrawlUrlIdentity } from "./UrlPolicy.js";
 
 type RobotsResult = ReturnType<typeof robotsParserModule>;
@@ -29,6 +30,8 @@ export type RobotsPolicy =
 			type: "unavailable";
 			delayKey: string;
 			reason: string;
+			/** Epoch milliseconds before which the server asked for no further requests. */
+			retryAt?: number;
 	  }
 	| {
 			type: "blocked";
@@ -36,11 +39,19 @@ export type RobotsPolicy =
 			reason: string;
 	  };
 
+type UnavailableRules = { type: "unavailable"; reason: string; retryAt?: number };
+
 type RobotsRulesResult =
 	| { type: "rules"; rules: RobotsResult }
 	| { type: "no-rules" }
 	| { type: "blocked"; reason: string }
-	| { type: "unavailable"; reason: string };
+	| UnavailableRules;
+
+interface RobotsEvaluationOptions {
+	allowLocalhostOnInitialRequest?: boolean;
+	/** The host takes no requests now, so answer from what is already known. */
+	withoutRequest?: boolean;
+}
 
 const robotsAbortError = (signal: AbortSignal) => abortError(signal, "Robots evaluation aborted");
 
@@ -50,7 +61,8 @@ export class RobotsService {
 		ttl: MEMORY_CONSTANTS.ROBOTS_CACHE_TTL_MS,
 	});
 	private readonly inFlightRules = new Map<string, Promise<RobotsRulesResult>>();
-	private readonly unavailableCache: LRUCache<string, string>;
+	// A failure stays readable after its lifetime, to tell whether its deadline was already kept.
+	private readonly unavailableCache: LRUCache<string, UnavailableRules>;
 	// Only distinct cache misses occupy network slots, across all crawls.
 	private readonly loads = new WorkPermitPool(CRAWL_OPTION_BOUNDS.maxConcurrentRequests.max);
 	private readonly lifecycleController = new AbortController();
@@ -58,11 +70,12 @@ export class RobotsService {
 	constructor(
 		private readonly httpClient: HttpClient,
 		private readonly logger: Logger,
-		unavailableTtlMs = ROBOTS_UNAVAILABLE_CACHE_TTL_MS,
+		private readonly unavailableTtlMs = ROBOTS_UNAVAILABLE_CACHE_TTL_MS,
 	) {
 		this.unavailableCache = new LRUCache({
 			max: MEMORY_CONSTANTS.ROBOTS_CACHE_MAX_SIZE,
 			ttl: unavailableTtlMs,
+			noDeleteOnStaleGet: true,
 		});
 	}
 
@@ -107,9 +120,14 @@ export class RobotsService {
 			}
 
 			await disposeResponseBody(response);
+			const retryAfterMs = isRateLimitedStatus(response.status)
+				? parseRetryAfter(response.headers.get("retry-after"))
+				: undefined;
+			const retryAt = retryAfterMs === undefined ? Infinity : Date.now() + retryAfterMs;
 			return {
 				type: "unavailable",
 				reason: `robots.txt returned HTTP ${response.status}`,
+				...(retryAt > LATEST_RETRY_AT ? {} : { retryAt }),
 			};
 		} catch (error) {
 			if (this.lifecycleController.signal.aborted) {
@@ -130,10 +148,35 @@ export class RobotsService {
 		return cached === false ? { type: "no-rules" } : { type: "rules", rules: cached };
 	}
 
+	/**
+	 * Remembers a failed lookup. A server's deadline counts once in a row: if robots.txt still
+	 * fails after the crawl waited for it, pages go on without rules instead of never.
+	 */
+	private rememberUnavailable(requestKey: string, failure: UnavailableRules): UnavailableRules {
+		const previous = this.unavailableCache.peek(requestKey, { allowStale: true })?.retryAt;
+		const waited =
+			previous !== undefined && Date.now() - previous < MEMORY_CONSTANTS.ROBOTS_CACHE_TTL_MS;
+		const { type, reason, retryAt } = failure;
+		if (retryAt === undefined || waited) {
+			const result = { type, reason };
+			this.unavailableCache.set(requestKey, result);
+			return result;
+		}
+		// Pages start again exactly at the deadline and should find the entry expired by then.
+		const untilDeadlineMs = retryAt - Date.now() - 1;
+		this.unavailableCache.set(requestKey, failure, {
+			ttl: Math.max(untilDeadlineMs, this.unavailableTtlMs),
+		});
+		return failure;
+	}
+
 	private async fetchRulesForOrigin(
 		originKey: string,
 		signal?: AbortSignal,
-		allowLocalhostOnInitialRequest = false,
+		{
+			allowLocalhostOnInitialRequest = false,
+			withoutRequest = false,
+		}: RobotsEvaluationOptions = {},
 	): Promise<RobotsRulesResult> {
 		const lifetime = this.lifecycleController.signal;
 		lifetime.throwIfAborted();
@@ -142,13 +185,13 @@ export class RobotsService {
 		const existing = () => {
 			const cached = this.cachedRules(originKey);
 			if (cached) return Promise.resolve(cached);
-			const reason = this.unavailableCache.get(requestKey);
-			if (reason !== undefined)
-				return Promise.resolve<RobotsRulesResult>({ type: "unavailable", reason });
+			const unavailable = this.unavailableCache.get(requestKey);
+			if (unavailable) return Promise.resolve(unavailable);
 			return this.inFlightRules.get(requestKey);
 		};
 		const current = existing();
 		if (current !== undefined) return raceAbort(current, signal, robotsAbortError);
+		if (withoutRequest) return { type: "unavailable", reason: "the host takes no requests now" };
 		// Waiting belongs to this caller. Only an actual network load is
 		// shared across callers and outlives cancellation of one of them.
 		const admission = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
@@ -160,10 +203,9 @@ export class RobotsService {
 			if (other !== undefined) return raceAbort(other, signal, robotsAbortError);
 		}
 		const pending = this.loadRulesForOrigin(originKey, allowLocalhostOnInitialRequest)
-			.then((result) => {
-				if (result.type === "unavailable") this.unavailableCache.set(requestKey, result.reason);
-				return result;
-			})
+			.then((result) =>
+				result.type === "unavailable" ? this.rememberUnavailable(requestKey, result) : result,
+			)
 			.finally(() => {
 				this.inFlightRules.delete(requestKey);
 				release();
@@ -180,13 +222,9 @@ export class RobotsService {
 	async evaluateIdentity(
 		identity: CrawlUrlIdentity,
 		signal?: AbortSignal,
-		options: { allowLocalhostOnInitialRequest?: boolean } = {},
+		options?: RobotsEvaluationOptions,
 	): Promise<RobotsPolicy> {
-		const rulesResult = await this.fetchRulesForOrigin(
-			identity.originKey,
-			signal,
-			options.allowLocalhostOnInitialRequest ?? false,
-		);
+		const rulesResult = await this.fetchRulesForOrigin(identity.originKey, signal, options);
 		const delayKey = identity.domainBudgetKey;
 		if (rulesResult.type === "blocked" || rulesResult.type === "unavailable") {
 			return { ...rulesResult, delayKey };

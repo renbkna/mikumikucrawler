@@ -14,19 +14,21 @@ export type CrawlAdmissionState = Pick<CrawlState, "remainingAdmissionCapacity" 
 export type CrawlAdmissionQueue = Pick<CrawlQueue, "enqueueNormalized">;
 export type RobotsPolicyEvaluator = Pick<RobotsService, "evaluateIdentity">;
 
-function applyDelay(hosts: Pick<HostSchedule, "setDelay">, policy: RobotsPolicy) {
+function applyDelay(hosts: Pick<HostSchedule, "setDelay" | "close">, policy: RobotsPolicy) {
 	if (policy.type === "allowed" && policy.crawlDelayMs !== undefined)
 		hosts.setDelay(policy.delayKey, policy.crawlDelayMs);
+	if (policy.type === "unavailable" && policy.retryAt !== undefined)
+		hosts.close(policy.delayKey, policy.retryAt);
 }
 
 /**
- * The crawl's robots.txt policy: skipped unless the crawl respects robots, and an
- * allowed destination's crawl-delay becomes that domain's scheduling delay.
+ * The crawl's robots.txt policy: skipped unless the crawl respects robots. What the file or its
+ * server says about timing, a crawl-delay or a Retry-After, applies to the whole hostname.
  */
 export async function evaluateRobotsGate(
 	context: {
 		options: Pick<CrawlOptions, "respectRobots">;
-		hosts: Pick<HostSchedule, "setDelay">;
+		hosts: Pick<HostSchedule, "setDelay" | "close">;
 		robotsService: RobotsPolicyEvaluator;
 	},
 	identity: CrawlUrlIdentity,
@@ -44,7 +46,7 @@ export async function admitDiscoveredLinks(
 	context: {
 		options: CrawlOptions;
 		state: CrawlAdmissionState;
-		hosts: Pick<HostSchedule, "setDelay">;
+		hosts: Pick<HostSchedule, "setDelay" | "close" | "closedUntil">;
 		queue: CrawlAdmissionQueue;
 		robotsService: RobotsPolicyEvaluator;
 	},
@@ -53,7 +55,7 @@ export async function admitDiscoveredLinks(
 	links: readonly ExtractedLink[],
 	signal?: AbortSignal,
 ): Promise<void> {
-	const { options, state, queue } = context;
+	const { options, state, hosts, queue } = context;
 	if (!links.length || parent.depth >= options.crawlDepth) return;
 	const document = getCrawlUrlIdentity(documentUrl);
 	if ("error" in document) throw new Error(`Invalid effective document URL: ${document.error}`);
@@ -67,7 +69,10 @@ export async function admitDiscoveredLinks(
 			batch.map(async (identity) => ({
 				identity,
 				policy: options.respectRobots
-					? await context.robotsService.evaluateIdentity(identity, signal)
+					? await context.robotsService.evaluateIdentity(identity, signal, {
+							// The page asks again before its own request, when the host is open.
+							withoutRequest: hosts.closedUntil(identity.domainBudgetKey) > Date.now(),
+						})
 					: undefined,
 			})),
 		);
@@ -75,7 +80,7 @@ export async function admitDiscoveredLinks(
 		for (const { identity, policy } of policies) {
 			if (policy?.type === "blocked" || policy?.type === "disallowed") continue;
 			if (!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)) continue;
-			if (policy) applyDelay(context.hosts, policy);
+			if (policy) applyDelay(hosts, policy);
 			queue.enqueueNormalized({
 				url: identity.canonicalUrl,
 				domain: identity.domainBudgetKey,

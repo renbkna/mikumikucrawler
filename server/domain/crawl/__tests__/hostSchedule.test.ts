@@ -139,6 +139,15 @@ describe("delays a site asks for", () => {
 		expect(hosts.tryStart(HOST, 121_000)).toBe(60_000);
 	});
 
+	test("closing a host keeps its delay, and a repeated or earlier deadline saves nothing", () => {
+		const changes: DomainStateRecord[] = [];
+		const hosts = new HostSchedule(200, { onChanged: (record) => changes.push(record) });
+		for (const until of [5000, 5000, 4000]) hosts.close(HOST, until);
+		expect(changes).toEqual([{ delayKey: HOST, delayMs: 200, nextAllowedAt: 5000 }]);
+		expect(hosts.tryStart(HOST, 1000)).toBe(4000);
+		expect(hosts.enter(HOST).tryLeave(4999)).toEqual({ type: "closed", until: 5000 });
+	});
+
 	test("a later refusal cannot shorten a deadline", () => {
 		const hosts = new HostSchedule(200);
 		hosts.backOff(HOST, 503, 30_000, 0);
