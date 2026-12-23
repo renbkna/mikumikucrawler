@@ -167,6 +167,32 @@ test.each([
 	expect(mainContent).toBe(text);
 });
 
+// The Hebrew letters are drawn from "a" onwards, so (dcba) shows them in their order from the right.
+test.each([
+	[
+		"an English page with labels in front of longer Hebrew",
+		[
+			"/F2 12 Tf 72 700 Td (The label comes first in every entry) Tj",
+			"0 -20 Td (Name: ) Tj /F1 12 Tf (hgfe dcba) Tj",
+			"/F2 12 Tf 0 -20 Td (1. ) Tj /F1 12 Tf (dcba) Tj",
+		],
+		"The label comes first in every entry Name: אבגד הוזח 1. אבגד",
+	],
+	[
+		"a Hebrew page with a line that is mostly English",
+		[
+			"/F1 12 Tf 72 700 Td (dcba hgfe dcba hgfe dcba) Tj",
+			"0 -20 Td (hgfe ) Tj /F2 12 Tf (Hatsune Miku) Tj /F1 12 Tf ( dcba) Tj",
+		],
+		"אבגד הוזח אבגד הוזח אבגד אבגד Hatsune Miku הוזח",
+	],
+])("the lines of %s all begin on the same side", async (_, drawings, text) => {
+	const { mainContent } = await readFile([`BT ${drawings.join(" ")} ET`], {
+		fonts: { F1: standardFont("Helvetica", "אבגדהוזח"), F2: standardFont("Helvetica-Bold") },
+	});
+	expect(mainContent).toBe(text);
+});
+
 test("text of a separate drawing object does not run into the text of its page", async () => {
 	const { mainContent } = await readFile(
 		["BT /F1 12 Tf 72 700 Td (Figure) Tj ET /X1 Do BT /F1 12 Tf 72 600 Td (caption) Tj ET /X2 Do"],

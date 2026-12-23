@@ -41,14 +41,11 @@ function continuesRun(item: TextItem, last: TextItem): boolean {
 /**
  * Puts items that are drawn from left to right in the order in which they are read. Browsers draw
  * every line that way, so its last Hebrew or Arabic word comes first. pdf.js turns the letters
- * inside an item around, but not the items.
+ * inside an item around, but not the items. `rightToLeft` tells where the line begins. Text of the
+ * other direction is quoted in it.
  */
-function readingOrder(run: TextItem[]): TextItem[] {
+function readingOrder(run: TextItem[], rightToLeft: boolean): TextItem[] {
 	if (run.every(({ dir }) => dir !== "rtl")) return run;
-	const lettersOf = (dir: string) =>
-		run.reduce((sum, item) => sum + (item.dir === dir ? countLetters(item.str) : 0), 0);
-	// The writing with more letters decides where the line begins. The other one is quoted in it.
-	const rightToLeft = lettersOf("rtl") >= lettersOf("ltr");
 	const isQuoted = ({ dir, str }: TextItem) =>
 		rightToLeft ? dir !== "rtl" && LETTER_OR_DIGIT.test(str) : dir === "rtl";
 	const endsQuote = ({ dir, str }: TextItem) =>
@@ -104,9 +101,14 @@ interface Run {
  * item at every font change, also inside a word. It reports the gaps and line ends it sees, but not
  * text that jumps back on its line or that comes from another drawing object.
  */
-async function* pageRuns(page: PDFPageProxy, limits: TextLimits): AsyncGenerator<Run> {
+async function pageRuns(page: PDFPageProxy, limits: TextLimits): Promise<Run[]> {
 	const chunks: ReadableStream<TextContent> = page.streamTextContent();
 	let run: Run = { items: [], startsLine: false };
+	const runs = [run];
+	const startRun = (startsLine: boolean) => {
+		run = { items: [], startsLine };
+		runs.push(run);
+	};
 	for await (const { items } of chunks) {
 		for (const drawn of items) {
 			if (!("str" in drawn)) continue;
@@ -116,10 +118,8 @@ async function* pageRuns(page: PDFPageProxy, limits: TextLimits): AsyncGenerator
 				limits.countText(str);
 				const item = { ...drawn, str };
 				const last = run.items.at(-1);
-				if (last && !continuesRun(item, last)) {
-					yield run;
-					run = { items: [], startsLine: false };
-				} else if (last && !touches(last, item)) {
+				if (last && !continuesRun(item, last)) startRun(false);
+				else if (last && !touches(last, item)) {
 					// pdf.js puts the letters of an item in reading order, so a right-to-left one starts right.
 					const left = last.dir === "rtl" ? last.str.at(0) : last.str.at(-1);
 					const right = item.dir === "rtl" ? item.str.at(-1) : item.str.at(0);
@@ -131,13 +131,22 @@ async function* pageRuns(page: PDFPageProxy, limits: TextLimits): AsyncGenerator
 				run.items.push(item);
 			}
 			// An item without text can still end a line.
-			if (drawn.hasEOL) {
-				yield run;
-				run = { items: [], startsLine: true };
-			}
+			if (drawn.hasEOL) startRun(true);
 		}
 	}
-	yield run;
+	return runs;
+}
+
+/**
+ * Whether the lines of a page begin at the right, by the writing that has more letters on it. A
+ * single line cannot tell: a label is often shorter than what follows it.
+ */
+function beginsAtRight(runs: Run[]): boolean {
+	let balance = 0;
+	for (const { items } of runs)
+		for (const { dir, str } of items)
+			balance += dir === "rtl" ? countLetters(str) : -countLetters(str);
+	return balance >= 0;
 }
 
 /** The words of a page, with a space where the page separates them. */
@@ -145,9 +154,11 @@ async function pageText(page: PDFPageProxy, limits: TextLimits): Promise<string>
 	let text = "";
 	let last: TextItem | undefined;
 	let lineEnded = false;
-	for await (const { items, startsLine } of pageRuns(page, limits)) {
+	const runs = await pageRuns(page, limits);
+	const rightToLeft = beginsAtRight(runs);
+	for (const { items, startsLine } of runs) {
 		lineEnded ||= startsLine;
-		const run = readingOrder(items);
+		const run = readingOrder(items, rightToLeft);
 		const [first] = run;
 		if (!first) continue;
 		// Office programs draw right-to-left text from the right, where one word can be several runs.
