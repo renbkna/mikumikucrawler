@@ -1088,6 +1088,36 @@ describe("api contract", () => {
 		]);
 	});
 
+	test("a stop request holds its connection open while the active page finishes", async () => {
+		const opened: string[] = [];
+		const requested = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<Response>();
+		const { app } = buildApp(
+			{
+				fetch: () => {
+					requested.resolve();
+					return answer.promise;
+				},
+			},
+			undefined,
+			{},
+			{ ...DETACHED_TRANSPORT, keepOpen: (request) => opened.push(request.url) },
+		);
+		const { id } = await (await app.handle(postCrawl(createCrawlRequestBody()))).json();
+		await requested.promise;
+
+		// The body is optional. Bun drops an idle request without one after ten seconds.
+		const url = `http://localhost/api/crawls/${id}/stop`;
+		const stopped = Promise.resolve(app.handle(new Request(url, { method: "POST" })));
+		await waitFor(
+			() => opened,
+			(urls) => urls.includes(url),
+			500,
+		);
+		answer.resolve(htmlResponse("finished"));
+		expect(await (await stopped).json()).toMatchObject({ crawl: { status: "paused" } });
+	});
+
 	test("sse delivers ordered events and disconnect does not stop the crawl", async () => {
 		const opened: string[] = [];
 		let releaseFetch!: () => void;

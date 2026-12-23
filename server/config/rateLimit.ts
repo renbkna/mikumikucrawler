@@ -29,7 +29,7 @@ export function resolveRateLimitKey({
 export interface RequestTransport {
 	/** The socket peer address of a request the listener received. */
 	peerAddress(request: Request): string | undefined;
-	/** Lifts the idle timeout for a long-lived response such as an event stream. */
+	/** Lifts the idle timeout for a response that takes long or never ends, such as an event stream. */
 	keepOpen(request: Request): void;
 }
 
