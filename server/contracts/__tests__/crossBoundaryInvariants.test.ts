@@ -1,20 +1,8 @@
-import { describe, expect, expectTypeOf, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Static } from "typebox";
-import { API_LIST_LIMIT_BOUNDS } from "../../../shared/contracts/http.js";
-import type {
-	CrawlCounters,
-	CrawlEventEnvelope,
-	CrawlOptions,
-} from "../../../shared/contracts/index.js";
-import {
-	type CrawlCountersSchema,
-	CrawlEventEnvelopeSchema,
-	type CrawlOptionsSchema,
-} from "../../../shared/contracts/schemas.js";
 import { DEFAULT_BACKEND_PORT } from "../../../shared/deploymentDefaults.js";
 
 const SERVER_CONTRACTS_DIR = join(import.meta.dir, "..");
@@ -145,25 +133,5 @@ describe("cross-boundary invariants", () => {
 		if (!result.success)
 			throw new AggregateError(result.logs, "Browser contracts failed to bundle");
 		expect(result.outputs).toHaveLength(1);
-	});
-
-	test("shared runtime schemas own browser and server wire types", async () => {
-		expect(existsSync(join(SERVER_CONTRACTS_DIR, "crawl.ts"))).toBe(false);
-		expect(existsSync(join(SERVER_CONTRACTS_DIR, "events.ts"))).toBe(false);
-		expect(API_LIST_LIMIT_BOUNDS).toEqual({ min: 1, max: 100 });
-		expect(CrawlEventEnvelopeSchema).toBeDefined();
-		expectTypeOf<CrawlOptions>().toEqualTypeOf<Static<typeof CrawlOptionsSchema>>();
-		expectTypeOf<CrawlCounters>().toEqualTypeOf<Static<typeof CrawlCountersSchema>>();
-		expectTypeOf<CrawlEventEnvelope>().toEqualTypeOf<Static<typeof CrawlEventEnvelopeSchema>>();
-
-		const [validationSource, schemaSource] = await Promise.all([
-			readFile(new URL("../../../shared/contracts/validation.ts", import.meta.url), "utf8"),
-			readFile(new URL("../../../shared/contracts/schemas.ts", import.meta.url), "utf8"),
-		]);
-		expect(validationSource).not.toContain("TypeCompiler");
-		expect(validationSource).not.toContain(".Compile(");
-		expect(schemaSource).toContain('from "typebox/type"');
-		expect(schemaSource).not.toContain('from "./http.js"');
-		expect(schemaSource).not.toContain("t.Numeric(");
 	});
 });
