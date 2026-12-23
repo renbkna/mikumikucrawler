@@ -58,6 +58,28 @@ test.each(["by hand", "to make room"])(
 	},
 );
 
+test("a saved run is not removed while the space of runs deleted earlier is enough", () => {
+	saveRun("keep", "completed");
+	for (const id of ["first", "second", "third"]) saveRun(id, "completed");
+	const { reserve } = filledBudget();
+	for (const id of ["first", "second", "third"]) storage.repos.crawlRuns.deleteRun(id);
+
+	reserve(0.7);
+	expect(storage.repos.crawlRuns.list({ limit: 10 }).map(({ id }) => id)).toEqual(["keep"]);
+	expect(finds("keep")).toBe(true);
+});
+
+test("a refused crawl leaves the space it reclaimed to the next one", () => {
+	saveRun("paused", "paused");
+	for (const id of ["first", "second", "third"]) saveRun(id, "completed");
+	const { budget, reserve } = filledBudget();
+	for (const id of ["first", "second", "third"]) storage.repos.crawlRuns.deleteRun(id);
+	const { usedBytes } = budget.usage();
+
+	expect(() => reserve(0.9)).toThrow(DurableStorageCapacityError);
+	expect(budget.usage().usedBytes).toBeLessThan(usedBytes / 2);
+});
+
 test("making room keeps protected runs searchable", () => {
 	saveRun("paused", "paused");
 	for (const id of ["first", "second"]) saveRun(id, "completed");

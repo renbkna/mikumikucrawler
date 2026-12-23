@@ -114,12 +114,13 @@ export class DurableStorageBudget {
 			new DurableStorageCapacityError(requestedBytes, requestedBytes - shortfall());
 		if (requestedBytes + otherReservations > this.maxBytes) throw capacityError();
 
+		// Earlier removals can have left enough space in the search index. Look there before a saved
+		// crawl is removed for good. The rewrite changes no content, so it outlives a refusal.
+		if (shortfall() > 0) this.compactSearchIndex();
 		this.db.transaction(() => {
-			while (shortfall() > 0) {
-				if (this.deleteOldestFinishedRun(crawlId)) continue;
-				this.compactSearchIndex();
-				if (shortfall() > 0) throw capacityError();
-			}
+			while (shortfall() > 0 && this.deleteOldestFinishedRun(crawlId));
+			if (shortfall() > 0) this.compactSearchIndex();
+			if (shortfall() > 0) throw capacityError();
 			establish();
 		})();
 
@@ -147,7 +148,7 @@ export class DurableStorageBudget {
 	/**
 	 * Deleting a page only marks its words in the search index as deleted. Their space comes back
 	 * when the index is rewritten, which takes about 5 ms per MiB of index. That is why it waits
-	 * until a crawl would be refused.
+	 * until a crawl lacks room. An index that is already compact is left as it is.
 	 */
 	private compactSearchIndex(): void {
 		try {
