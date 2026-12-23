@@ -72,9 +72,9 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Running, second agents: review of the rendering, text, memory-limit, robots.txt and core changes, which are already in.
-3. Running, writers: web components in rendered pages; more user journeys through the real app, and large API test files split.
-4. Then: one contract for fetched documents, measurements on a quiet machine, remaining large test files split, docs.
+2. Running, second agents: review of the first rendering lane and of the memory limits, which are already in.
+3. Running, writers: web components in rendered pages; one contract for fetched documents; more user journeys through the real app; large API and storage test files split.
+4. Then: measurements on a quiet machine, remaining large test files split, a last review of the whole difference to 2.0.0, docs.
 
 ## For the visuals session
 
