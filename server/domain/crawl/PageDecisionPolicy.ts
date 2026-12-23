@@ -88,13 +88,10 @@ export function isSoft404(
 }
 
 /** Client-side frameworks' crash screens render as HTTP 200 pages with no real content. */
-const CLIENT_ERROR_SHELL_MARKERS = [
-	"application error: a client-side exception has occurred",
-] as const;
+const CLIENT_ERROR_SHELL = /application\s+error:\s+a\s+client-side\s+exception\s+has\s+occurred/i;
 
 export function isClientErrorShell(title: string, mainContent: string): boolean {
-	const combined = `${title} ${mainContent}`.toLowerCase().replace(/\s+/g, " ");
-	return CLIENT_ERROR_SHELL_MARKERS.some((marker) => combined.includes(marker));
+	return CLIENT_ERROR_SHELL.test(`${title} ${mainContent}`);
 }
 
 /** Readiness and indexing must agree, including when a spinner splits dots across DOM nodes. */
