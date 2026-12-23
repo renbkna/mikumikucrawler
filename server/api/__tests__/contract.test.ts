@@ -1005,7 +1005,10 @@ describe("api contract", () => {
 			...crawlBody,
 			target: "https://running.example",
 		});
-		storage.repos.crawlRuns.transition(active.id, "running", { eventSequence: 0 });
+		storage.repos.crawlRuns.transition(active.id, "running", {
+			stopReason: null,
+			eventSequence: 0,
+		});
 
 		const deleteResponse = await app.handle(
 			new Request(`http://localhost/api/crawls/${active.id}`, {
@@ -1234,7 +1237,7 @@ test("missing crawl endpoints return consistent errors and stop rejects paused w
 			expect(await response.json()).toEqual({ error: "Crawl not found" });
 		}
 		storage.repos.crawlRuns.createRun("held", crawlBody);
-		storage.repos.crawlRuns.transition("held", "paused");
+		storage.repos.crawlRuns.transition("held", "paused", { stopReason: null, eventSequence: 0 });
 		const stopped = await app.handle(
 			new Request("http://localhost/api/crawls/held/stop", { method: "POST" }),
 		);
@@ -1286,7 +1289,7 @@ test.each(["create", "resume"] as const)(
 			const id = crypto.randomUUID();
 			if (command === "resume") {
 				storage.repos.crawlRuns.createRun(id, crawlBody);
-				storage.repos.crawlRuns.transition(id, "paused");
+				storage.repos.crawlRuns.transition(id, "paused", { stopReason: null, eventSequence: 0 });
 			}
 			storage.budget.reserve = () => {
 				throw new Error("reservation writer failed");

@@ -117,9 +117,9 @@ describe("storage contract", () => {
 				content: "<main>sakurarchive</main>",
 				mainContent: "sakurarchive",
 			});
-			crawlRuns.transition("saved", "completed");
+			crawlRuns.transition("saved", "completed", { stopReason: null, eventSequence: 1 });
 			crawlRuns.createRun("pending", options);
-			crawlRuns.transition("pending", "paused");
+			crawlRuns.transition("pending", "paused", { stopReason: null, eventSequence: 0 });
 		} finally {
 			storage.close();
 		}
@@ -236,7 +236,10 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 				content: `<main>${"x".repeat(128 * 1024)}</main>`,
 				mainContent: "x".repeat(128 * 1024),
 			});
-			storage.repos.crawlRuns.transition(crawlId, "completed", { stopReason: null });
+			storage.repos.crawlRuns.transition(crawlId, "completed", {
+				stopReason: null,
+				eventSequence: 1,
+			});
 		}
 		getTestDatabase(storage)
 			.query("UPDATE crawl_runs SET completed_at = '2026-01-01 00:00:00' WHERE id = ?")
@@ -250,6 +253,7 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 		});
 		storage.repos.crawlRuns.transition("paused-checkpoint", "paused", {
 			stopReason: "Pause requested",
+			eventSequence: 0,
 		});
 
 		const pageSize = (
@@ -283,7 +287,10 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 				content: `<main>${"x".repeat(128 * 1024)}</main>`,
 				mainContent: "x".repeat(128 * 1024),
 			});
-			storage.repos.crawlRuns.transition(crawlId, "completed", { stopReason: null });
+			storage.repos.crawlRuns.transition(crawlId, "completed", {
+				stopReason: null,
+				eventSequence: 1,
+			});
 		}
 		getTestDatabase(storage)
 			.query("UPDATE crawl_runs SET completed_at = '2026-01-01 00:00:00' WHERE id = ?")
@@ -1298,7 +1305,7 @@ test("run lists isolate statuses, use UTC bounds and reject sequence gaps withou
 			});
 			expect(changed.startedAt).not.toBeNull();
 			expect(changed.completedAt !== null).toBe(status === "completed");
-			expect(changed.stopReason).toBe("checkpoint");
+			expect(changed).toMatchObject({ stopReason: "checkpoint", eventSequence: 7 });
 			stamp.run(`2025-02-0${index + 1} 00:00:00`, status);
 		}
 		expect(runs.listActive().map((run) => run.id)).toEqual(["running"]);
@@ -1370,7 +1377,7 @@ test("a restored retry keeps discovery and redirect history until the owner clea
 		const retry = { ...item, retries: 2, availableAt: 15, redirectUrl: `${target}last` };
 		queue.reschedule(id, retry);
 		expect(queue.listPending(id)[1]).toEqual(retry);
-		runs.transition(id, "paused");
+		runs.transition(id, "paused", { stopReason: null, eventSequence: 0 });
 		expect(() => persistPageFixture(storage, { crawlId: id, url: item.url })).toThrow(
 			"inactive crawl",
 		);
@@ -1491,11 +1498,13 @@ test("startup and settlement timestamps reflect when the runtime actually starte
 		const runs = storage.repos.crawlRuns;
 		for (const phase of ["starting", "pausing", "stopping", "stopped", "failed"] as const) {
 			runs.createRun(phase, createCrawlOptionsFixture());
-			const saved = runs.transition(phase, phase);
+			const saved = runs.transition(phase, phase, { stopReason: null, eventSequence: 0 });
 			expect(saved.startedAt === null, phase).toBe(phase === "pausing" || phase === "stopping");
 			expect(saved.completedAt !== null, phase).toBe(phase === "stopped" || phase === "failed");
 		}
-		expect(() => runs.transition("missing", "running")).toThrow("does not exist");
+		expect(() =>
+			runs.transition("missing", "running", { stopReason: null, eventSequence: 0 }),
+		).toThrow("does not exist");
 		expect(() => runs.list({ from: "yesterday", limit: 1 })).toThrow("not a date-time");
 	} finally {
 		storage.close();

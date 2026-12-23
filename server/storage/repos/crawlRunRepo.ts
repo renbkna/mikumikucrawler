@@ -21,6 +21,12 @@ import type { createCrawlQueueRepo } from "./crawlQueueRepo.js";
 type ResumableCrawlSummary = ResumableCrawlListResponse["crawls"][number];
 type TransitionStatus = Exclude<CrawlStatus, "pending">;
 
+/** Both replace what the run holds. Subscribers ignore events numbered below a sequence they saw. */
+interface RunTransition {
+	stopReason: string | null;
+	eventSequence: number;
+}
+
 /** Durable timestamps each lifecycle transition establishes. */
 const TRANSITION_TIMESTAMPS: Record<TransitionStatus, { started: boolean; completed: boolean }> = {
 	starting: { started: true, completed: false },
@@ -169,7 +175,7 @@ export function createCrawlRunRepo(
 	`);
 	const updateStatus = db.prepare<
 		never,
-		[TransitionStatus, string | null, number, number, number | null, string]
+		[TransitionStatus, string | null, number, number, number, string]
 	>(`
 		UPDATE crawl_runs
 		SET
@@ -178,7 +184,7 @@ export function createCrawlRunRepo(
 			updated_at = CURRENT_TIMESTAMP,
 			started_at = CASE WHEN ? THEN COALESCE(started_at, CURRENT_TIMESTAMP) ELSE started_at END,
 			completed_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE completed_at END,
-			event_sequence = COALESCE(?, event_sequence)
+			event_sequence = ?
 		WHERE id = ?
 	`);
 	const advanceSequence = db.prepare<never, [number, string, number]>(`
@@ -212,12 +218,7 @@ export function createCrawlRunRepo(
 	});
 
 	const transitionTransaction = db.transaction(
-		(
-			id: string,
-			status: TransitionStatus,
-			stopReason: string | null,
-			eventSequence: number | null,
-		) => {
+		(id: string, status: TransitionStatus, { stopReason, eventSequence }: RunTransition) => {
 			const timestamps = TRANSITION_TIMESTAMPS[status];
 			const result = updateStatus.run(
 				status,
@@ -289,12 +290,8 @@ export function createCrawlRunRepo(
 		 * Moves an existing run to `status`. Terminal statuses also discard the run's
 		 * queue and scheduler state, retaining URL outcomes in the same transaction.
 		 */
-		transition(
-			id: string,
-			status: TransitionStatus,
-			change: { stopReason?: string | null; eventSequence?: number } = {},
-		): CrawlSummary {
-			transitionTransaction(id, status, change.stopReason ?? null, change.eventSequence ?? null);
+		transition(id: string, status: TransitionStatus, change: RunTransition): CrawlSummary {
+			transitionTransaction(id, status, change);
 			return requireById(id);
 		},
 		advanceEventSequence(id: string, eventSequence: number): void {

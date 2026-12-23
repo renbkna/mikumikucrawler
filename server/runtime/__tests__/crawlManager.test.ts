@@ -114,7 +114,7 @@ describe("crawl manager contract", () => {
 			const id = "invalid-start";
 			crawlRuns.createRun(id, createOptions());
 			for (const status of ["running", "completed"] as const) {
-				crawlRuns.transition(id, status);
+				crawlRuns.transition(id, status, { stopReason: null, eventSequence: 0 });
 				expect(() => runtimeFor(storage, id, new EventStream(), successfulHtmlHttpClient)).toThrow(
 					`Cannot start runtime from ${status}`,
 				);
@@ -357,7 +357,7 @@ describe("crawl manager contract", () => {
 			(_, index) => createCrawl(manager, createOptions(`https://capacity-${index}.example`)).id,
 		);
 		const saved = storage.repos.crawlRuns.createRun("at-capacity", createOptions());
-		storage.repos.crawlRuns.transition(saved.id, "paused");
+		storage.repos.crawlRuns.transition(saved.id, "paused", { stopReason: null, eventSequence: 0 });
 		expect(() => manager.resume(saved.id)).toThrow(CrawlRuntimeCapacityError);
 		expect(manager.get(saved.id)?.status).toBe("paused");
 		manager.recoverOrphanedActiveCrawls();
@@ -1409,7 +1409,10 @@ describe("crawl manager contract", () => {
 		};
 		const { manager, storage } = createManager(httpClient);
 		const created = storage.repos.crawlRuns.createRun("orphan-running-crawl", createOptions());
-		storage.repos.crawlRuns.transition(created.id, "running", { eventSequence: 0 });
+		storage.repos.crawlRuns.transition(created.id, "running", {
+			stopReason: null,
+			eventSequence: 0,
+		});
 
 		const deleted = manager.delete(created.id);
 
@@ -1431,9 +1434,15 @@ describe("crawl manager contract", () => {
 			if (status === "pending") {
 				// createRun owns the pending checkpoint and its initial queue seed.
 			} else if (status === "starting") {
-				storage.repos.crawlRuns.transition(active.id, "starting", { eventSequence: 12 });
+				storage.repos.crawlRuns.transition(active.id, "starting", {
+					stopReason: null,
+					eventSequence: 12,
+				});
 			} else if (status === "running") {
-				storage.repos.crawlRuns.transition(active.id, "running", { eventSequence: 12 });
+				storage.repos.crawlRuns.transition(active.id, "running", {
+					stopReason: null,
+					eventSequence: 12,
+				});
 			} else if (status === "pausing") {
 				storage.repos.crawlRuns.transition(active.id, "pausing", {
 					stopReason: "Pause requested",
@@ -2133,7 +2142,10 @@ describe("crawl manager contract", () => {
 			storage.repos.crawlRuns.createRun(crawlId, options);
 			if (scenario.resume) {
 				storage.repos.crawlQueue.clear(crawlId);
-				storage.repos.crawlRuns.transition(crawlId, "paused");
+				storage.repos.crawlRuns.transition(crawlId, "paused", {
+					stopReason: null,
+					eventSequence: 0,
+				});
 			}
 			let enabled = true;
 			let initializations = 0;
@@ -2339,7 +2351,10 @@ test("manager distinguishes missing, orphaned and paused commands and deletion r
 	expect(manager.delete(id)).toEqual({ type: "not-found" });
 	const pending = storage.repos.crawlRuns.createRun(id, createOptions());
 	expect(await manager.stop(id)).toEqual({ type: "not-active", crawl: pending });
-	const paused = storage.repos.crawlRuns.transition(id, "paused");
+	const paused = storage.repos.crawlRuns.transition(id, "paused", {
+		stopReason: null,
+		eventSequence: 0,
+	});
 	expect(await manager.stop(id, "force")).toEqual({ type: "not-active", crawl: paused });
 	expect(storage.repos.crawlQueue.listPending(id)).toHaveLength(1);
 	expect(manager.delete(id)).toEqual({ type: "deleted" });
