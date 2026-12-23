@@ -151,13 +151,10 @@ export function crawlsApi(services: RouteServicesPlugin) {
 						response: { 404: ApiErrorSchema, 422: ApiErrorSchema },
 						detail: crawlsTag("Export crawl pages"),
 					},
-					({ crawl, query, repos }) => {
-						const format = query.format ?? DEFAULT_EXPORT_FORMAT;
-						const pages = repos.pages.iterateForExport(crawl.id, {
-							includeContent: format === "json",
-						});
-						return createCrawlExportResponse(crawl.id, pages, format);
-					},
+					({ crawl, query, repos }) =>
+						createCrawlExportResponse(crawl.id, query.format ?? DEFAULT_EXPORT_FORMAT, (options) =>
+							repos.pages.iterateForExport(crawl.id, options),
+						),
 				),
 		);
 

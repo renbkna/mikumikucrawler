@@ -5,15 +5,22 @@ import type { AnyElysia } from "elysia/base";
 import packageJson from "../../package.json" with { type: "json" };
 import {
 	API_PATHS,
+	CRAWL_EXPORT_FORMAT_VALUES,
 	CRAWL_ROUTE_SEGMENTS,
+	type CrawlExportFormat,
 	CrawlExportSchema,
 } from "../../shared/contracts/index.js";
+import { CRAWL_EXPORT_FORMATS } from "../domain/export/CrawlExportService.js";
 
 const info = {
 	title: "MikuMikuCrawler API",
 	version: packageJson.version,
 	description: "HTTP + SSE backend for crawl execution, persistence, and search.",
 };
+const exportSchemas = {
+	json: { $ref: "#/components/schemas/CrawlExport" },
+	csv: { type: "string" },
+} as const satisfies Record<CrawlExportFormat, object>;
 const specPath = `${API_PATHS.openapi}/json`;
 const openapi = "3.1.0";
 
@@ -38,10 +45,12 @@ function specification(app: AnyElysia): string {
 	};
 	streamResponses(CRAWL_ROUTE_SEGMENTS.export)[200] = {
 		description: "Exported crawl pages",
-		content: {
-			"application/json": { schema: { $ref: "#/components/schemas/CrawlExport" } },
-			"text/csv": { schema: { type: "string" } },
-		},
+		content: Object.fromEntries(
+			CRAWL_EXPORT_FORMAT_VALUES.map((format) => [
+				CRAWL_EXPORT_FORMATS[format].mediaType,
+				{ schema: exportSchemas[format] },
+			]),
+		),
 	};
 
 	const tags = [

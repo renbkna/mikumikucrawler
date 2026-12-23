@@ -47,17 +47,28 @@ function* csvChunks(pages: Iterable<ExportPageRow>): Generator<Uint8Array> {
 	}
 }
 
+interface ExportFormat {
+	mediaType: string;
+	/** Whether the pages are read with their text, which can be most of the database. */
+	includeContent: boolean;
+	chunks(pages: Iterable<ExportPageRow>): Iterable<Uint8Array>;
+}
+
+export const CRAWL_EXPORT_FORMATS = {
+	json: { mediaType: "application/json", includeContent: true, chunks: jsonChunks },
+	csv: { mediaType: "text/csv", includeContent: false, chunks: csvChunks },
+} satisfies Record<CrawlExportFormat, ExportFormat>;
+
 export function createCrawlExportResponse(
 	crawlId: string,
-	pages: Iterable<ExportPageRow>,
 	format: CrawlExportFormat,
+	readPages: (options: { includeContent: boolean }) => Iterable<ExportPageRow>,
 ): Response {
-	const filename = safeExportFilename(crawlId, format);
-	return new Response(Stream.from(format === "csv" ? csvChunks(pages) : jsonChunks(pages)), {
+	const { mediaType, includeContent, chunks } = CRAWL_EXPORT_FORMATS[format];
+	return new Response(Stream.from(chunks(readPages({ includeContent }))), {
 		headers: {
-			"content-type":
-				format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
-			"content-disposition": `attachment; filename="${filename}"`,
+			"content-type": `${mediaType}; charset=utf-8`,
+			"content-disposition": `attachment; filename="${safeExportFilename(crawlId, format)}"`,
 			"cache-control": "no-transform",
 		},
 	});

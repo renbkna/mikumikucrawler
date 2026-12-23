@@ -16,7 +16,7 @@ const pages = [page];
 
 describe("crawl export service contract", () => {
 	test("JSON export preserves stored page rows", async () => {
-		const result = createCrawlExportResponse("crawl:unsafe/id", pages, "json");
+		const result = createCrawlExportResponse("crawl:unsafe/id", "json", () => pages);
 
 		expect(await result.json()).toEqual(pages);
 		expect(result.headers.get("content-type")).toBe("application/json; charset=utf-8");
@@ -34,13 +34,13 @@ describe("crawl export service contract", () => {
 			contentType: null,
 		};
 
-		expect(await createCrawlExportResponse("crawl-1", [nullablePage], "json").json()).toEqual([
-			nullablePage,
-		]);
+		expect(await createCrawlExportResponse("crawl-1", "json", () => [nullablePage]).json()).toEqual(
+			[nullablePage],
+		);
 	});
 
 	test("CSV export preserves header order and row mapping", async () => {
-		const result = createCrawlExportResponse("crawl-1", pages, "csv");
+		const result = createCrawlExportResponse("crawl-1", "csv", () => pages);
 		const body = await result.text();
 
 		expect(body.split("\n")[0]).toBe(
@@ -53,7 +53,7 @@ describe("crawl export service contract", () => {
 	});
 
 	test("CSV escapes quotes and commas", async () => {
-		const result = createCrawlExportResponse("crawl-1", pages, "csv");
+		const result = createCrawlExportResponse("crawl-1", "csv", () => pages);
 		const body = await result.text();
 
 		expect(body).toContain('"A ""quoted"" title"');
@@ -69,24 +69,34 @@ describe("crawl export service contract", () => {
 			}),
 		);
 
-		const result = createCrawlExportResponse("crawl-1", dangerousRows, "csv");
+		const result = createCrawlExportResponse("crawl-1", "csv", () => dangerousRows);
 		const body = await result.text();
 
 		for (const value of ["'=x", "'+x", "'-x", "'@x", "'|x", "'\tx", "'\r=x", "'\n+x", "' \t@x"]) {
 			expect(body).toContain(`"${value}"`);
 		}
 
-		const safeBody = await createCrawlExportResponse(
-			"crawl-1",
+		const safeBody = await createCrawlExportResponse("crawl-1", "csv", () =>
 			["", " "].map((description, index) => ({ ...page, id: index + 1, description })),
-			"csv",
 		).text();
 		expect(safeBody).toContain(',"",');
 		expect(safeBody).toContain('," ",');
 	});
 
+	test.each([
+		["json", true],
+		["csv", false],
+	] as const)("%s export reads page text: %p", async (format, expected) => {
+		let includeContent: boolean | undefined;
+		await createCrawlExportResponse("crawl-1", format, (options) => {
+			({ includeContent } = options);
+			return pages;
+		}).text();
+		expect(includeContent).toBe(expected);
+	});
+
 	test("filename sanitization replaces unsafe characters", () => {
-		const result = createCrawlExportResponse("crawl:/unsafe id", [], "csv");
+		const result = createCrawlExportResponse("crawl:/unsafe id", "csv", () => []);
 
 		expect(result.headers.get("content-disposition")).toBe(
 			'attachment; filename="crawl__unsafe_id.csv"',
@@ -109,7 +119,7 @@ describe("crawl export service contract", () => {
 				}
 			}
 
-			const response = createCrawlExportResponse("crawl-stream", rows(), format);
+			const response = createCrawlExportResponse("crawl-stream", format, rows);
 			expect(yielded).toBe(0);
 			const reader = response.body?.getReader();
 			if (!reader) throw new Error("Expected streaming response body");
@@ -139,7 +149,7 @@ describe("crawl export service contract", () => {
 					closed = true;
 				}
 			}
-			await expect(createCrawlExportResponse("broken", rows(), format).text()).rejects.toThrow(
+			await expect(createCrawlExportResponse("broken", format, rows).text()).rejects.toThrow(
 				"cannot serialize row",
 			);
 			expect(closed).toBe(true);
@@ -149,8 +159,8 @@ describe("crawl export service contract", () => {
 
 test("multi-page JSON is one ordered array and CSV leaves absent metadata empty", async () => {
 	const rows = [page, { ...page, id: 8, title: null, description: null, contentType: null }];
-	expect(await createCrawlExportResponse("run", rows, "json").json()).toEqual(rows);
-	const csv = await createCrawlExportResponse("run", rows, "csv").text();
+	expect(await createCrawlExportResponse("run", "json", () => rows).json()).toEqual(rows);
+	const csv = await createCrawlExportResponse("run", "csv", () => rows).text();
 	expect(csv.split("\n")[2]).toBe(
 		'"8","https://example.com/a?x=1,2","","","","example.com","2026-04-30T10:00:00Z"',
 	);

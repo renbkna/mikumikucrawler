@@ -45,10 +45,8 @@ test("a crawl saved by 2.0.0 can be recovered, read, searched and exported", asy
 		urls("/melody"),
 	);
 
-	const exported = await createCrawlExportResponse(
-		COMPLETED,
-		pages.iterateForExport(COMPLETED),
-		"json",
+	const exported = await createCrawlExportResponse(COMPLETED, "json", (options) =>
+		pages.iterateForExport(COMPLETED, options),
 	).json();
 	expect(exported).toHaveLength(4);
 	expect(exported).toContainEqual(
