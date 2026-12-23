@@ -50,6 +50,43 @@ test("a resumed crawl is shown running when only the answer was lost", async () 
 	});
 });
 
+test.each([
+	["pressing Resume again", "c.resumeCrawl(id)"],
+	["opening the saved crawls", "c.refreshResumableSessions()"],
+])("%s shows a crawl that was resumed right before the connection went away", async (_, action) => {
+	const finish = Promise.withResolvers<void>();
+	const routes = {
+		"/": async () => {
+			await finish.promise;
+			return sitePage("Home", "Saved page");
+		},
+	};
+	await withServedController(routes, async (page, { manager, storage }) => {
+		const id = crypto.randomUUID();
+		storage.repos.crawlRuns.createRun(id, crawlOptions());
+		storage.repos.crawlRuns.transition(id, "paused", { stopReason: "Pause requested" });
+		await page.evaluate(`window.id = ${JSON.stringify(id)}; c.refreshResumableSessions()`);
+		await page.waitForFunction("c.resumableSessions.length === 1");
+		await loseNextResponse(page, "**/resume");
+		await page.route("**/snapshot", (route) => route.abort("connectionreset"), { times: 1 });
+		try {
+			expect(await page.evaluate("c.resumeCrawl(id)")).toBe(false);
+			expect(manager.hasLiveRuntime(id)).toBe(true);
+			expect(await page.evaluate("[c.activeCrawlId, c.resumableSessions.length]")).toEqual([
+				null,
+				1,
+			]);
+
+			await page.evaluate(action);
+			await page.waitForFunction("c.activeCrawlId === id && c.runPhase === 'running'");
+			expect(await page.evaluate("[c.canPause, c.resumableSessionsError]")).toEqual([true, null]);
+			await page.waitForFunction("c.connectionState === 'connected'");
+		} finally {
+			finish.resolve();
+		}
+	});
+});
+
 test("retrying a launch that never got an answer cannot start a second crawl", async () => {
 	const routes = { "/": () => sitePage("Home", "Saved page") };
 	await withServedController(routes, async (page, { storage }) => {
