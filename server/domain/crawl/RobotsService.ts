@@ -253,11 +253,8 @@ export class RobotsService {
 	}
 }
 
+/** A site that asks for more than the slowest pace gets the slowest pace; null means nonsense. */
 function toBoundedRobotsDelayMs(seconds: number | undefined): number | undefined | null {
 	if (seconds === undefined) return undefined;
-	const delayMs = seconds * 1000;
-	if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > DOMAIN_DELAY_CONSTANTS.MAX_MS) {
-		return null;
-	}
-	return delayMs;
+	return seconds < 0 ? null : Math.min(seconds * 1000, DOMAIN_DELAY_CONSTANTS.MAX_MS);
 }

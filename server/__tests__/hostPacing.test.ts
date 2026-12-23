@@ -65,6 +65,20 @@ test.serial(
 	},
 );
 
+test.serial("a crawl delay above a minute counts as a minute, not as none", async () => {
+	await using crawl = startQueuedCrawl(
+		{ ...pages("/a", "/b", "/c"), ...robots("Crawl-delay: 120") },
+		[`${SITE}/a`, `${SITE}/b`, `${SITE}/c`],
+	);
+	expect(await crawl.finish()).toMatchObject({ status: "completed" });
+	expect(crawl.requests).toEqual([
+		[0, "/robots.txt"],
+		[0, "/a"],
+		[60_000, "/b"],
+		[120_000, "/c"],
+	]);
+});
+
 test.serial("waiting for the site's crawl delay does not use up the time of a page", async () => {
 	// Four turns of 60 s are longer than the 180 s a page may work.
 	await using crawl = startQueuedCrawl(

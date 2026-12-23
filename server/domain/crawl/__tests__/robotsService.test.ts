@@ -430,8 +430,22 @@ Disallow: /same
 		expect(streamedCanceled).toBe(true);
 	});
 
-	test("does not emit negative, non-finite, or above-ceiling robots delays", async () => {
-		for (const value of ["-1", "1e306", String(DOMAIN_DELAY_CONSTANTS.MAX_MS / 1000 + 1)]) {
+	test("a site that asks for more than the slowest pace gets the slowest pace", async () => {
+		for (const value of ["61", "120", "1e306", "1e999"]) {
+			const service = new RobotsService(
+				{ fetch: async () => new Response(`User-agent: *\nCrawl-delay: ${value}`) },
+				silentLogger,
+			);
+			expect(await evaluateUrl(service, "https://example.com/page")).toEqual({
+				type: "allowed",
+				delayKey: "example.com",
+				crawlDelayMs: DOMAIN_DELAY_CONSTANTS.MAX_MS,
+			});
+		}
+	});
+
+	test("does not emit negative robots delays", async () => {
+		for (const value of ["-1", "-1e999"]) {
 			const service = new RobotsService(
 				{
 					fetch: mock(async () => new Response(`User-agent: *\nCrawl-delay: ${value}`)),

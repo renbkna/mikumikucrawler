@@ -69,9 +69,10 @@ most ten simultaneous robots.txt downloads across runs. within a batch, link
 order decides which URLs get the remaining slots. ready pages can start while
 the next batch is still checking rules.
 
-backoff and robots rules can increase the page delay. it is measured between
-requests as they leave, not as pages start. requests to one hostname leave in the
-order they became ready, so a redirect goes before pages that haven't started.
+backoff and robots rules can increase the page delay, to 60 seconds at most. a
+site that asks for a longer crawl delay gets 60 seconds. the delay is measured
+between requests as they leave, not as pages start. requests to one hostname leave
+in the order they became ready, so a redirect goes before pages that haven't started.
 waiting for that turn, for a browser page or for other PDFs uses up neither the
 network timeout nor the page processing limit. a page that would have to wait for
 a closed hostname goes back to the queue without using a retry.
