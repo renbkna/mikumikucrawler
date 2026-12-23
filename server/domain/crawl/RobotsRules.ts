@@ -1,0 +1,169 @@
+/**
+ * What one robots.txt says to this crawler: the access rules of RFC 9309, and the Crawl-delay that
+ * many sites add to them. Reading and matching cost no more than the length of the file, whatever a
+ * hostile site puts into it.
+ */
+export class RobotsRules {
+	/** Any number that the file states, so it can be negative or infinite. */
+	readonly crawlDelaySeconds: number | undefined;
+	private readonly allowed: PatternSet;
+	private readonly disallowed: PatternSet;
+
+	constructor(text: string, productToken: string) {
+		const group = decidingGroup(text, productToken);
+		this.crawlDelaySeconds = group.crawlDelaySeconds;
+		this.allowed = new PatternSet(group.allow, RESERVED_ESCAPES);
+		this.disallowed = new PatternSet(group.disallow, RESERVED_ESCAPES_AND_SLASH);
+	}
+
+	/** Takes an absolute URL without a fragment. */
+	excludes(url: string): boolean {
+		// Read from the text, because URL.search does not tell "/list?" from "/list".
+		const path = spell(url.slice(url.indexOf("/", url.indexOf("//") + 2)));
+		// RFC 9309, 2.2.2: robots.txt itself is always allowed.
+		if (path === "/robots.txt") return false;
+		return this.disallowed.longestMatch(path) > this.allowed.longestMatch(path);
+	}
+}
+
+interface Group {
+	allow: Set<string>;
+	disallow: Set<string>;
+	crawlDelaySeconds?: number;
+}
+
+/**
+ * Reads the file once and keeps only what is written for this crawler, or for "*" when no group
+ * names it. Groups for the same crawler count as one.
+ */
+function decidingGroup(text: string, productToken: string): Group {
+	const own = productToken.toLowerCase();
+	const groups = new Map<string, Group>();
+	// Names above a rule stay in force until the first name after a rule. Crawl-delay is no rule of
+	// RFC 9309: it belongs to the names right above it, so there any other line ends them.
+	const forRules = new Set<Group>();
+	const forDelay = new Set<Group>();
+	let afterRule = false;
+	let afterName = false;
+	for (const line of text.split(/\r\n?|\n/)) {
+		const record = line.split("#", 1)[0] ?? "";
+		const colon = record.indexOf(":");
+		const field = record.slice(0, Math.max(colon, 0)).trim().toLowerCase();
+		const value = record.slice(colon + 1).trim();
+		if (!field) continue;
+		if (field === "user-agent") {
+			if (afterRule) forRules.clear();
+			if (!afterName) forDelay.clear();
+			afterRule = false;
+			afterName = true;
+			// A product token ends where a version or anything else begins.
+			const name = /^(?:\*|[a-z_-]+)/.exec(value.toLowerCase())?.[0];
+			if (name !== own && name !== "*") continue;
+			const group = groups.get(name) ?? { allow: new Set(), disallow: new Set() };
+			groups.set(name, group);
+			forRules.add(group);
+			forDelay.add(group);
+			continue;
+		}
+		afterName = false;
+		if (field === "allow" || field === "disallow") {
+			afterRule = true;
+			if (value) for (const group of forRules) group[field].add(value);
+		} else if (field === "crawl-delay" && value && !Number.isNaN(Number(value))) {
+			for (const group of forDelay) group.crawlDelaySeconds = Number(value);
+		}
+	}
+	return groups.get(own) ?? groups.get("*") ?? { allow: new Set(), disallow: new Set() };
+}
+
+interface Pattern {
+	/** What has to follow the head in this order, with anything in between. */
+	parts: readonly string[];
+	/** Its length. In RFC 9309 the longest pattern that matches decides. */
+	octets: number;
+}
+
+/** Patterns by the text before their first "*", which a path has to begin with. */
+class PatternSet {
+	private readonly byHead = new Map<string, Pattern[]>();
+	private readonly headLengths: readonly number[];
+
+	/** Each of `escapes` means the same as the character it stands for, on either side. */
+	constructor(
+		patterns: Iterable<string>,
+		private readonly escapes: RegExp,
+	) {
+		const add = ([head = "", ...parts]: string[], octets: number) => {
+			const patternsAtHead = this.byHead.get(head) ?? [];
+			patternsAtHead.push({ parts: parts.filter(Boolean), octets });
+			this.byHead.set(head, patternsAtHead);
+		};
+		for (const pattern of patterns) {
+			// A copy, because a slice would keep the whole file in memory.
+			const spelled = Buffer.from(spell(pattern), "latin1").toString("latin1");
+			const pieces = spelled.replace(/\$$/, END).split("*");
+			add(pieces, spelled.length);
+			if (spelled.search(escapes) !== -1) {
+				add(
+					pieces.map((piece) => piece.replace(escapes, decode)),
+					spelled.length,
+				);
+			}
+		}
+		this.headLengths = Array.from(
+			new Set(Array.from(this.byHead.keys(), (head) => head.length)),
+		).sort((a, b) => a - b);
+	}
+
+	/** The octets of the longest pattern that matches, or zero. */
+	longestMatch(spelledPath: string): number {
+		const decoded = spelledPath.replace(this.escapes, decode);
+		const longest = this.longestIn(spelledPath + END);
+		return decoded === spelledPath ? longest : Math.max(longest, this.longestIn(decoded + END));
+	}
+
+	private longestIn(path: string): number {
+		let longest = 0;
+		for (const length of this.headLengths) {
+			if (length > path.length) break;
+			for (const { parts, octets } of this.byHead.get(path.slice(0, length)) ?? []) {
+				if (octets > longest && containsInOrder(path, length, parts)) longest = octets;
+			}
+		}
+		return longest;
+	}
+}
+
+/** Taking each part where it first occurs leaves the most room for the rest, so nothing is retried. */
+function containsInOrder(text: string, from: number, parts: readonly string[]): boolean {
+	let end = from;
+	for (const part of parts) {
+		const start = text.indexOf(part, end);
+		if (start === -1) return false;
+		end = start + part.length;
+	}
+	return true;
+}
+
+/** Closes a path, so that a pattern's final "$" becomes ordinary text. No URL can hold it. */
+const END = "\n";
+
+/**
+ * RFC 9309 escapes reserved characters before it compares, so "," and "%2C" are the same to a rule.
+ * Its examples leave out the characters that divide a URL: "Disallow: /*?" means queries and not a
+ * page such as /who%3F. They are clear about "/" and "%2F" only inside a query, where both are the
+ * same. Elsewhere the crawler stays out: "/" excludes both spellings and allows only its own.
+ */
+const RESERVED_ESCAPES = /%(?:2[14789ABC]|3[AB]|40|5[BD])/g;
+const RESERVED_ESCAPES_AND_SLASH = /%(?:2[14789ABCF]|3[AB]|40|5[BD])/g;
+
+const decode = (encoded: string) => String.fromCharCode(Number.parseInt(encoded.slice(1), 16));
+
+/** One spelling for what RFC 3986 calls equivalent. Reserved characters stay as they are written. */
+function spell(text: string): string {
+	return text.replace(/%[0-9A-Fa-f]{2}|[^\w!$%&'()*+,./:;=?@[\]~-]+/gu, (match) => {
+		if (!match.startsWith("%")) return encodeURIComponent(match);
+		const character = decode(match);
+		return /[\w.~-]/.test(character) ? character : match.toUpperCase();
+	});
+}

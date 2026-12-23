@@ -12,6 +12,11 @@ function evaluateUrl(service: RobotsService, url: string, signal?: AbortSignal) 
 	return service.evaluateIdentity(identity, signal);
 }
 
+function heapInUse(): number {
+	Bun.gc(true);
+	return process.memoryUsage().heapUsed;
+}
+
 describe("RobotsService", () => {
 	test("cached rules retain path-specific exclusions and delay boundaries", async () => {
 		for (const seconds of [0, 60]) {
@@ -436,6 +441,26 @@ Disallow: /same
 			crawlDelayMs: 2000,
 			delayKey: "example.com",
 		});
+	});
+
+	// The accepted size of a robots.txt is only a limit if its rules cost no more than its text.
+	test.each([
+		["one name again and again", "User-agent: *\n"],
+		["names between crawl delays", "User-agent: *\nCrawl-delay: 1\n"],
+		["many different names", "User-agent: #\n"],
+	])("a robots.txt with thousands of names keeps little memory: %s", async (_, lines) => {
+		// A tenth of the accepted size, because the whole would end the process if this broke.
+		const half = REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES / 20;
+		let robots = "User-agent: *\n";
+		for (let n = 0; robots.length < half; n++)
+			robots += lines.replace("#", n.toString(2).replaceAll("0", "a").replaceAll("1", "b"));
+		robots += "Disallow: /q\n".repeat(half / 13);
+		const service = new RobotsService({ fetch: async () => new Response(robots) }, silentLogger);
+		const before = heapInUse();
+		expect((await evaluateUrl(service, "https://example.com/q")).type).toBe("disallowed");
+		expect((await evaluateUrl(service, "https://example.com/a")).type).toBe("allowed");
+		expect(heapInUse() - before).toBeLessThan(16 * 2 ** 20);
+		await service.close();
 	});
 
 	test("rejects declared and streamed oversized robots bodies", async () => {

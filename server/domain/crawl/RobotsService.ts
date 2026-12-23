@@ -1,5 +1,4 @@
 import { LRUCache } from "lru-cache";
-import robotsParserModule from "robots-parser";
 import { CRAWL_OPTION_BOUNDS } from "../../../shared/crawl.js";
 import { config } from "../../config/env.js";
 import type { Logger } from "../../config/logging.js";
@@ -10,10 +9,10 @@ import { getErrorMessage } from "../../utils/helpers.js";
 import { disposeResponseBody, readLimitedResponseBody } from "../../utils/responseBody.js";
 import { WorkPermitPool } from "../../utils/WorkPermitPool.js";
 import { isRateLimitedStatus, shouldTreatRobotsResponseAsNoRules } from "./httpStatusPolicy.js";
+import { RobotsRules } from "./RobotsRules.js";
 import { LATEST_RETRY_AT, parseRetryAfter } from "./retryAfter.js";
 import type { CrawlUrlIdentity } from "./UrlPolicy.js";
 
-type RobotsResult = ReturnType<typeof robotsParserModule>;
 export const ROBOTS_UNAVAILABLE_CACHE_TTL_MS = 5_000;
 
 type RobotsDecision =
@@ -36,10 +35,7 @@ export type RobotsPolicy = RobotsDecision & {
 type UnavailableRules = { type: "unavailable"; reason: string; outage: RobotsOutage };
 
 type RobotsRulesResult =
-	| { type: "rules"; rules: RobotsResult }
-	| { type: "no-rules" }
-	| { type: "blocked"; reason: string }
-	| UnavailableRules;
+	{ type: "rules"; rules: RobotsRules } | { type: "blocked"; reason: string } | UnavailableRules;
 
 interface RobotsEvaluationOptions {
 	allowLocalhostOnInitialRequest?: boolean;
@@ -47,10 +43,13 @@ interface RobotsEvaluationOptions {
 	withoutRequest?: boolean;
 }
 
+const readRules = (text: string) => new RobotsRules(text, config.robotsProductToken);
+const NO_RULES = readRules("");
+
 const robotsAbortError = (signal: AbortSignal) => abortError(signal, "Robots evaluation aborted");
 
 export class RobotsService {
-	private readonly cache = new LRUCache<string, RobotsResult | false>({
+	private readonly cache = new LRUCache<string, RobotsRules>({
 		max: MEMORY_CONSTANTS.ROBOTS_CACHE_MAX_SIZE,
 		ttl: MEMORY_CONSTANTS.ROBOTS_CACHE_TTL_MS,
 		// Rules that are due to be read again stay in force until that succeeds.
@@ -102,16 +101,15 @@ export class RobotsService {
 						outage: {},
 					};
 				}
-				const text = new TextDecoder().decode(body.bytes);
-				const rules = robotsParserModule(`${originKey}/robots.txt`, text);
+				const rules = readRules(new TextDecoder().decode(body.bytes));
 				this.cache.set(originKey, rules);
 				return { type: "rules", rules };
 			}
 
 			if (shouldTreatRobotsResponseAsNoRules(response.status)) {
 				await disposeResponseBody(response);
-				this.cache.set(originKey, false);
-				return { type: "no-rules" };
+				this.cache.set(originKey, NO_RULES);
+				return { type: "rules", rules: NO_RULES };
 			}
 
 			await disposeResponseBody(response);
@@ -141,9 +139,8 @@ export class RobotsService {
 		originKey: string,
 		{ allowStale = false } = {},
 	): RobotsRulesResult | undefined {
-		const cached = this.cache.get(originKey, { allowStale });
-		if (cached === undefined) return undefined;
-		return cached === false ? { type: "no-rules" } : { type: "rules", rules: cached };
+		const rules = this.cache.get(originKey, { allowStale });
+		return rules && { type: "rules", rules };
 	}
 
 	private async fetchRulesForOrigin(
@@ -225,15 +222,10 @@ export class RobotsService {
 }
 
 function applyRules(result: RobotsRulesResult, url: string): RobotsDecision {
-	if (result.type === "no-rules") return { type: "allowed" };
 	if (result.type !== "rules") return { type: result.type, reason: result.reason };
 	// An invalid optional delay never invalidates an explicit access decision.
-	if (result.rules.isAllowed(url, config.robotsProductToken) === false) {
-		return { type: "disallowed" };
-	}
-	const crawlDelayMs = toBoundedRobotsDelayMs(
-		result.rules.getCrawlDelay(config.robotsProductToken),
-	);
+	if (result.rules.excludes(url)) return { type: "disallowed" };
+	const crawlDelayMs = toBoundedRobotsDelayMs(result.rules.crawlDelaySeconds);
 	if (crawlDelayMs === null) {
 		return {
 			type: "unavailable",
