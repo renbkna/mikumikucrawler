@@ -12,6 +12,8 @@ export function createCrawlEventStream(options: {
 	crawlId: string;
 	eventStream: EventStream;
 	clientKey?: string;
+	/** Held open between events and released when the stream ends. */
+	connection: Disposable;
 }) {
 	let close = () => {};
 	let drain = () => {};
@@ -32,6 +34,7 @@ export function createCrawlEventStream(options: {
 				pending.length = 0;
 				pendingBytes = 0;
 				unsubscribe();
+				options.connection[Symbol.dispose]();
 				try {
 					controller.close();
 				} catch {}

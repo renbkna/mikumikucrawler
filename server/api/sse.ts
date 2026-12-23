@@ -25,7 +25,7 @@ export function sseApi(services: RouteServicesPlugin) {
 					"Delivers events published after the subscription opens. On connect or reconnect, recover earlier state from the crawl snapshot endpoint.",
 			},
 		},
-		({ crawlManager, eventStream, keepOpen, params, resolveClientKey, request, set, status }) => {
+		({ crawlManager, eventStream, holdOpen, params, resolveClientKey, request, set, status }) => {
 			const clientKey = resolveClientKey(request);
 			const crawl = crawlManager.get(params.id);
 			if (!crawl) {
@@ -42,7 +42,6 @@ export function sseApi(services: RouteServicesPlugin) {
 				});
 			}
 
-			keepOpen(request);
 			set.headers["cache-control"] = "no-cache, no-transform";
 			set.headers["x-accel-buffering"] = "no";
 
@@ -50,6 +49,7 @@ export function sseApi(services: RouteServicesPlugin) {
 				crawlId: params.id,
 				eventStream,
 				clientKey,
+				connection: holdOpen(request),
 			});
 		},
 	);

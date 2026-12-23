@@ -26,7 +26,7 @@ test("SSE answers 204 for a crawl without a live runtime, so clients read its sn
 			eventStream,
 			repos: storage.repos,
 			resolveClientKey: () => "sse-contract-client",
-			keepOpen: () => {},
+			holdOpen: () => ({ [Symbol.dispose]() {} }),
 		}),
 	);
 	try {

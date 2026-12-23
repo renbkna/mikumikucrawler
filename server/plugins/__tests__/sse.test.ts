@@ -1,23 +1,26 @@
-import { expect, test, vi } from "bun:test";
+import { expect, mock, test, vi } from "bun:test";
 import { createEmptyCrawlCounters } from "../../../shared/contracts/index.js";
 import { EventStream } from "../../runtime/EventStream.js";
 import { createCrawlEventStream } from "../sse.js";
 
 function subscribe() {
 	const events = new EventStream();
+	const releaseConnection = mock(() => {});
 	const reader = createCrawlEventStream({
 		crawlId: "a",
 		eventStream: events,
 		clientKey: "tab",
+		connection: { [Symbol.dispose]: releaseConnection },
 	}).getReader();
 	const log = (n: number, message = String(n)) =>
 		events.publish("a", n, "crawl.log", { level: "info", message });
-	return { events, reader, log };
+	return { events, reader, log, releaseConnection };
 }
 
-test("a terminal event flushes the full FIFO after the retry frame, then releases the subscription", async () => {
-	const { reader, events, log } = subscribe();
+test("a terminal event flushes the full FIFO after the retry frame, then releases the subscription and connection", async () => {
+	const { reader, events, log, releaseConnection } = subscribe();
 	for (let i = 1; i <= 32; i++) log(i);
+	expect(releaseConnection).not.toHaveBeenCalled();
 	events.publish("a", 33, "crawl.completed", { counters: createEmptyCrawlCounters() });
 	expect((await reader.read()).value).toMatchObject({ retry: 15000 });
 	for (let sequence = 1; sequence <= 33; sequence++) {
@@ -28,6 +31,7 @@ test("a terminal event flushes the full FIFO after the retry frame, then release
 		});
 	}
 	expect((await reader.read()).done).toBe(true);
+	expect(releaseConnection).toHaveBeenCalledTimes(1);
 });
 
 test("pulls free capacity for later frames and cancellation releases the client slot", async () => {

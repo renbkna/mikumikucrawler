@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { createServerListenOptions } from "../listen.js";
 
-test("server listen policy owns the API request-body ceiling", () => {
+test("server listen policy owns the API request-body ceiling and the idle timeout", () => {
 	expect(createServerListenOptions(3000)).toEqual({
 		hostname: "0.0.0.0",
+		idleTimeout: 10,
 		port: 3000,
 		maxRequestBodySize: 16384,
 		reusePort: false,

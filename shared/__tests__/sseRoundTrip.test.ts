@@ -12,7 +12,11 @@ import { parseCrawlEventEnvelope } from "../contracts/validation.js";
 describe("SSE boundary", () => {
 	function createResponse(stream: EventStream, crawlId: string) {
 		const app = new Elysia().get("/events", () =>
-			createCrawlEventStream({ crawlId, eventStream: stream }),
+			createCrawlEventStream({
+				crawlId,
+				eventStream: stream,
+				connection: { [Symbol.dispose]() {} },
+			}),
 		);
 		return app.handle(new Request("http://localhost/events"));
 	}

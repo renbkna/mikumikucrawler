@@ -44,19 +44,25 @@ describe("rate-limit client identity", () => {
 	});
 });
 
-test("the listener adapter uses the current server and lifts the idle timeout only on request", () => {
+test("the listener adapter uses the current server and lifts the idle timeout only while held", () => {
 	const request = new Request("http://localhost/events");
 	const timeout = mock((_request: Request, _seconds: number) => {});
 	let server: Bun.Server<unknown> | undefined;
 	const transport = createListenerTransport(() => server);
 	expect(transport.peerAddress(request)).toBeUndefined();
-	transport.keepOpen(request);
+	transport.holdOpen(request);
 	server = {
 		requestIP: (current: Request) => (current === request ? { address: "192.0.2.9" } : null),
 		timeout,
 	} as unknown as Bun.Server<unknown>;
 	expect(createClientKeyResolver(false, transport)(request)).toBe("192.0.2.9");
 	expect(timeout).not.toHaveBeenCalled();
-	transport.keepOpen(request);
-	expect(timeout).toHaveBeenCalledWith(request, 0);
+	{
+		using _hold = transport.holdOpen(request);
+		expect(timeout.mock.calls).toEqual([[request, 0]]);
+	}
+	expect(timeout.mock.calls).toEqual([
+		[request, 0],
+		[request, 10],
+	]);
 });

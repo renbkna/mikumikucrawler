@@ -74,12 +74,14 @@ async function startServer(sitePort: number, databasePath: string) {
 		{ EventStream },
 		{ PinnedHttpClient },
 		{ createStorage },
+		{ createListenerTransport },
 	] = await Promise.all([
 		load<typeof import("../server/app.js")>("server/app.ts"),
 		load<typeof import("../server/runtime/CrawlManager.js")>("server/runtime/CrawlManager.ts"),
 		load<typeof import("../server/runtime/EventStream.js")>("server/runtime/EventStream.ts"),
 		load<typeof import("../server/outbound/HttpClient.js")>("server/outbound/HttpClient.ts"),
 		load<typeof import("../server/storage/db.js")>("server/storage/db.ts"),
+		load<typeof import("../server/config/rateLimit.js")>("server/config/rateLimit.ts"),
 	]);
 	const { default: pino } = await import("pino");
 	const logger = pino({ level: "silent" });
@@ -105,10 +107,7 @@ async function startServer(sitePort: number, databasePath: string) {
 		storage,
 		eventStream,
 		crawlManager,
-		transport: {
-			peerAddress: () => "127.0.0.1",
-			keepOpen: (request) => listener.server?.timeout(request, 0),
-		},
+		transport: createListenerTransport(() => listener.server),
 	});
 	await app.modules;
 	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (r) => app.fetch(r) });

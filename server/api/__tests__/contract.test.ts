@@ -22,8 +22,21 @@ import { EventStream } from "../../runtime/EventStream.js";
 /** The app outside a real listener: no socket peer and no idle timeout to lift. */
 const DETACHED_TRANSPORT: RequestTransport = {
 	peerAddress: () => undefined,
-	keepOpen: () => {},
+	holdOpen: () => ({ [Symbol.dispose]() {} }),
 };
+
+/** Lists the requests whose connections are held open right now. */
+function trackHeldConnections() {
+	const held: string[] = [];
+	const transport: RequestTransport = {
+		...DETACHED_TRANSPORT,
+		holdOpen: ({ url }) => {
+			held.push(url);
+			return { [Symbol.dispose]: () => void held.splice(held.indexOf(url), 1) };
+		},
+	};
+	return { held, transport };
+}
 
 function decodeSseChunk(value: unknown): string {
 	if (typeof value === "string") return value;
@@ -1103,8 +1116,8 @@ describe("api contract", () => {
 		]);
 	});
 
-	test("a stop request holds its connection open while the active page finishes", async () => {
-		const opened: string[] = [];
+	test("a stop request holds its connection open only while the active page finishes", async () => {
+		const { held, transport } = trackHeldConnections();
 		const requested = Promise.withResolvers<void>();
 		const answer = Promise.withResolvers<Response>();
 		const { app } = buildApp(
@@ -1116,7 +1129,7 @@ describe("api contract", () => {
 			},
 			undefined,
 			{},
-			{ ...DETACHED_TRANSPORT, keepOpen: (request) => opened.push(request.url) },
+			transport,
 		);
 		const { id } = await (await app.handle(postCrawl(createCrawlRequestBody()))).json();
 		await requested.promise;
@@ -1125,16 +1138,22 @@ describe("api contract", () => {
 		const url = `http://localhost/api/crawls/${id}/stop`;
 		const stopped = Promise.resolve(app.handle(new Request(url, { method: "POST" })));
 		await waitFor(
-			() => opened,
+			() => held,
 			(urls) => urls.includes(url),
 			500,
 		);
 		answer.resolve(htmlResponse("finished"));
 		expect(await (await stopped).json()).toMatchObject({ crawl: { status: "paused" } });
+		// An answered client can leave its connection open. Only the idle timeout ends it.
+		expect(held).toEqual([]);
+
+		const unknown = `http://localhost/api/crawls/${crypto.randomUUID()}/stop`;
+		expect((await app.handle(new Request(unknown, { method: "POST" }))).status).toBe(404);
+		expect(held).toEqual([]);
 	});
 
 	test("sse delivers ordered events and disconnect does not stop the crawl", async () => {
-		const opened: string[] = [];
+		const { held, transport } = trackHeldConnections();
 		let releaseFetch!: () => void;
 		const { app, storage } = buildApp(
 			{
@@ -1145,7 +1164,7 @@ describe("api contract", () => {
 			},
 			undefined,
 			{},
-			{ ...DETACHED_TRANSPORT, keepOpen: (request) => opened.push(request.url) },
+			transport,
 		);
 
 		const createResponse = await app.handle(
@@ -1156,7 +1175,7 @@ describe("api contract", () => {
 		const sseResponse = await app.handle(
 			new Request(`http://localhost/api/crawls/${created.id}/events`),
 		);
-		expect(opened).toEqual([`http://localhost/api/crawls/${created.id}/events`]);
+		expect(held).toEqual([`http://localhost/api/crawls/${created.id}/events`]);
 		const reader = sseResponse.body?.getReader();
 		expect(reader).toBeTruthy();
 		expect(sseResponse.headers.get("cache-control")).toBe("no-cache, no-transform");
@@ -1175,6 +1194,7 @@ describe("api contract", () => {
 		}
 		expect(wire).toMatch(/event: crawl\.[a-z]+/);
 		await reader.cancel();
+		expect(held).toEqual([]);
 
 		const completed = await waitFor(
 			() => storage.repos.crawlRuns.getById(created.id),

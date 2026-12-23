@@ -1,4 +1,5 @@
 import net from "node:net";
+import { IDLE_TIMEOUT_SECONDS } from "./listen.js";
 
 const UNIDENTIFIED_CLIENT_KEY = "unidentified-client";
 
@@ -29,8 +30,11 @@ export function resolveRateLimitKey({
 export interface RequestTransport {
 	/** The socket peer address of a request the listener received. */
 	peerAddress(request: Request): string | undefined;
-	/** Lifts the idle timeout for a response that takes long or never ends, such as an event stream. */
-	keepOpen(request: Request): void;
+	/**
+	 * Lifts the idle timeout of a request's connection while its response takes long. Dispose the
+	 * hold when the response ends, or a client can keep the connection open forever.
+	 */
+	holdOpen(request: Request): Disposable;
 }
 
 export function createListenerTransport(
@@ -38,7 +42,12 @@ export function createListenerTransport(
 ): RequestTransport {
 	return {
 		peerAddress: (request) => server()?.requestIP(request)?.address,
-		keepOpen: (request) => server()?.timeout(request, 0),
+		holdOpen: (request) => {
+			server()?.timeout(request, 0);
+			return {
+				[Symbol.dispose]: () => server()?.timeout(request, IDLE_TIMEOUT_SECONDS),
+			};
+		},
 	};
 }
 

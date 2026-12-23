@@ -89,7 +89,7 @@ export function createApp(
 		eventStream: deps.eventStream,
 		repos: deps.storage.repos,
 		resolveClientKey,
-		keepOpen: deps.transport.keepOpen,
+		holdOpen: deps.transport.holdOpen,
 	});
 
 	// Validate closed request schemas before unknown fields can be stripped.

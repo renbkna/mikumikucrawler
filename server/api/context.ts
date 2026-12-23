@@ -9,7 +9,7 @@ export interface RouteServices {
 	eventStream: EventStream;
 	repos: StorageRepos;
 	resolveClientKey: ClientKeyResolver;
-	keepOpen: RequestTransport["keepOpen"];
+	holdOpen: RequestTransport["holdOpen"];
 }
 
 export function routeServicesPlugin(services: RouteServices) {
@@ -18,7 +18,7 @@ export function routeServicesPlugin(services: RouteServices) {
 		.decorate("eventStream", services.eventStream)
 		.decorate("repos", services.repos)
 		.decorate("resolveClientKey", services.resolveClientKey)
-		.decorate("keepOpen", services.keepOpen);
+		.decorate("holdOpen", services.holdOpen);
 }
 
 export type RouteServicesPlugin = ReturnType<typeof routeServicesPlugin>;

@@ -174,9 +174,9 @@ export function crawlsApi(services: RouteServicesPlugin) {
 						},
 						detail: crawlsTag("Request crawl pause or force stop"),
 					},
-					async ({ body, crawlManager, keepOpen, params, repos, request, status }) => {
+					async ({ body, crawlManager, holdOpen, params, repos, request, status }) => {
 						// The answer waits for the active pages, which can take minutes.
-						keepOpen(request);
+						using _hold = holdOpen(request);
 						const result = await crawlManager.stop(params.id, body?.mode);
 						if (result.type === "not-found") return status(404, CRAWL_NOT_FOUND);
 						if (result.type === "not-active") {
