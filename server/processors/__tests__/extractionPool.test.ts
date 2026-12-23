@@ -146,6 +146,31 @@ test.serial(
 	},
 );
 
+test("a damaged PDF gives the text it still holds and leaves the next one alone", async () => {
+	const twoPages = pdfDocument([pdfPage("One"), pdfPage("Two")]).toString("latin1");
+	const secondPageLost = twoPages
+		.replace("/Count 2", "/Count 1")
+		.replace(/\d+(?= 00000 n \ntrailer)/, "0000000009");
+	const bothPagesLost = twoPages.replaceAll(/\d+(?= 0 obj\n<< \/Type \/Page )/g, "4");
+	const next = pdfDocument([pdfPage("Next")]).toString("latin1");
+	// pdf.js rejects promises here that nobody awaits. `bun test` ends a thread at such a rejection
+	// even if the thread handles it, so the documents are read in a process like the server's.
+	const script = `
+		import { extractDocument } from ${JSON.stringify(new URL("../extractionPool.ts", import.meta.url).href)};
+		const texts = [];
+		for (const file of ${JSON.stringify([secondPageLost, next, bothPagesLost, next])}) {
+			const bytes = Buffer.from(file, "latin1");
+			texts.push((await extractDocument({ kind: "pdf", bytes })).mainContent);
+		}
+		console.error(JSON.stringify(texts));`;
+	await using child = Bun.spawn([process.execPath, "-e", script], {
+		stdout: "ignore",
+		stderr: "pipe",
+	});
+	expect((await new Response(child.stderr).text()).trim()).toEndWith('["One","Next","","Next"]');
+	expect(await child.exited).toBe(0);
+});
+
 test.serial(
 	"an error from an idle thread stays inside the pool and retires the thread",
 	async () => {

@@ -22,6 +22,10 @@ function extract(task: ExtractionTask): ProcessedContent | Promise<ProcessedCont
 	}
 }
 
+// pdf.js leaves promises behind that a damaged document rejects, sometimes after its answer. The
+// answer stands without them. Unheard, a rejection would fail this document or the next one.
+process.on("unhandledRejection", () => {});
+
 const parent = parentPort;
 if (!parent) throw new Error("Document extraction requires a worker port");
 parent.on("message", (task: ExtractionTask) => {

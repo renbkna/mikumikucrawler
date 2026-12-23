@@ -76,7 +76,7 @@ class ExtractionThreads {
 			return cached;
 		}
 		const worker = new Worker(new URL("./extractionWorker.ts", import.meta.url));
-		// pdf.js can throw once more after its answer. Unheard, that error would reach the server.
+		// A thread can also fail while it is idle. Unheard, that error would reach the server.
 		worker.on("error", () => this.forget(worker));
 		worker.once("exit", () => this.forget(worker));
 		return worker;
