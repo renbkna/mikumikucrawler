@@ -27,6 +27,10 @@ const BLOCK_ELEMENTS = new Set(
 		" ",
 	),
 );
+/** Elements that name an article body, and wrappers that often hold more or less than one. */
+const FOCUSED_CONTENT =
+	"[role=main],.post-content,.entry-content,.article-content,main,#content,#main,.main-content";
+const BROAD_CONTENT = "article,.content";
 const SUBSTANTIAL_MAIN_CONTENT_LENGTH = 100;
 const BODY_FALLBACK_ADVANTAGE_LENGTH = 100;
 const MAX_MAIN_CONTENT_DOM_NODES = 50_000;
@@ -130,34 +134,18 @@ export function extractMainContent(cheerioInstance: CheerioAPI): string {
 	}
 	append(body);
 	let bestCandidate: MainContentCandidate | undefined;
-	const selectors: Array<{ selector: string; kind: MainContentCandidateKind }> = [
-		{ selector: "article", kind: "broad" },
-		{ selector: '[role="main"]', kind: "focused" },
-		{ selector: ".content", kind: "broad" },
-		{ selector: ".post-content", kind: "focused" },
-		{ selector: ".entry-content", kind: "focused" },
-		{ selector: ".article-content", kind: "focused" },
-		{ selector: "main", kind: "focused" },
-		{ selector: "#content", kind: "focused" },
-		{ selector: "#main", kind: "focused" },
-		{ selector: ".main-content", kind: "focused" },
-	];
-	for (const { selector, kind } of selectors) {
-		root.find(selector).each((_, element) => {
-			const span = spans.get(element);
-			if (!span) return;
-			const text = cleanText(projection.slice(span.start, span.end));
-			if (
-				text &&
-				(!bestCandidate ||
-					text.length > bestCandidate.text.length ||
-					(text.length === bestCandidate.text.length &&
-						kind === "focused" &&
-						bestCandidate.kind === "broad"))
-			) {
-				bestCandidate = { text, kind };
-			}
-		});
+	for (const element of root.find(`${BROAD_CONTENT},${FOCUSED_CONTENT}`)) {
+		const span = spans.get(element);
+		if (!span) continue;
+		const text = cleanText(projection.slice(span.start, span.end));
+		if (!text || (bestCandidate && text.length < bestCandidate.text.length)) continue;
+		const kind = cheerioInstance(element).is(FOCUSED_CONTENT) ? "focused" : "broad";
+		if (
+			!bestCandidate ||
+			text.length > bestCandidate.text.length ||
+			(kind === "focused" && bestCandidate.kind === "broad")
+		)
+			bestCandidate = { text, kind };
 	}
 
 	return chooseMainContentCandidate(bestCandidate, cleanText(projection));
@@ -262,31 +250,38 @@ export function processLinks(
 }
 
 /** The only source of an HTML page's title, description and robots rules, however it was fetched. */
-export function extractMetadata(cheerioInstance: CheerioAPI): PageMetadata {
+export function extractMetadata($: CheerioAPI): PageMetadata {
+	const robotsNames = ["robots", config.robotsProductToken.toLowerCase()];
 	let noindex = false;
 	let nofollow = false;
-	documentElements(cheerioInstance, "meta[name]").each((_, element) => {
-		const name = asciiLower(cheerioInstance(element).attr("name") ?? "");
-		if (name !== "robots" && name !== config.robotsProductToken.toLowerCase()) return;
-		const directives = parseRobotsDirectives(cheerioInstance(element).attr("content"));
+	// Of each kind, the first element counts, even when it is empty.
+	const first = new Map<string, string>();
+	const keep = (kind: string, value = "") => {
+		if (!first.has(kind)) first.set(kind, value);
+	};
+	for (const element of documentElements($, "title:not(svg title),h1,meta")) {
+		if (element.name !== "meta") {
+			if (!first.has(element.name)) keep(element.name, $(element).text());
+			continue;
+		}
+		const { name, property, content } = element.attribs;
+		if (property === "og:title" || property === "og:description") keep(property, content);
+		if (name === undefined) continue;
+		const kind = asciiLower(name);
+		if (kind === "description") keep(kind, content);
+		if (!robotsNames.includes(kind)) continue;
+		const directives = parseRobotsDirectives(content);
 		noindex ||= directives.noindex;
 		nofollow ||= directives.nofollow;
-	});
-	const robots = cleanMetadataValue(
-		[noindex && "noindex", nofollow && "nofollow"].filter(Boolean).join(", "),
-	);
+	}
 	return {
 		title:
-			cleanTitle(documentElements(cheerioInstance, "title:not(svg title)").first().text()) ||
-			cleanTitle(documentElements(cheerioInstance, 'meta[property="og:title"]').attr("content")) ||
-			cleanTitle(documentElements(cheerioInstance, "h1").first().text()),
+			cleanTitle(first.get("title")) ||
+			cleanTitle(first.get("og:title")) ||
+			cleanTitle(first.get("h1")),
 		description:
-			cleanMetadataValue(
-				documentElements(cheerioInstance, 'meta[name="description" i]').attr("content"),
-			) ||
-			cleanMetadataValue(
-				documentElements(cheerioInstance, 'meta[property="og:description"]').attr("content"),
-			),
-		robots,
+			cleanMetadataValue(first.get("description")) ||
+			cleanMetadataValue(first.get("og:description")),
+		robots: [noindex && "noindex", nofollow && "nofollow"].filter(Boolean).join(", "),
 	};
 }
