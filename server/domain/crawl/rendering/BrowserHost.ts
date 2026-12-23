@@ -7,6 +7,7 @@ import { raceAbort } from "../../../utils/abort.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import { WorkPermitPool } from "../../../utils/WorkPermitPool.js";
 import { createBrowserMemoryReader } from "../browserMemory.js";
+import type { DocumentNavigation } from "./contracts.js";
 import {
 	createDynamicBrowserContextOptions,
 	createDynamicBrowserLaunchArgs,
@@ -75,25 +76,28 @@ export class BrowserHost {
 
 	// Serialize context creation so simultaneous requests cannot all admit
 	// against a single stale reading. Rendering itself remains parallel.
+	// The caller's time limits may cover its own page, but not the wait for the others.
 	withPage<T>(
 		signal: AbortSignal | undefined,
 		open: () => Promise<Page>,
 		render: (page: Page) => Promise<T>,
+		queued: DocumentNavigation["queued"] = (wait) => wait(),
 	): Promise<T> {
 		signal?.throwIfAborted();
 		// A canceled caller may leave promptly. The underlying context creation
 		// must settle and dispose late pages before either permit is returned.
-		return raceAbort(this.runPage(signal, open, render), signal);
+		return raceAbort(this.runPage(signal, open, render, queued), signal);
 	}
 
 	private async runPage<T>(
 		signal: AbortSignal | undefined,
 		open: () => Promise<Page>,
 		render: (page: Page) => Promise<T>,
+		queued: DocumentNavigation["queued"],
 	): Promise<T> {
-		const release = await this.pages.acquire(signal);
+		const release = await queued(() => this.pages.acquire(signal));
 		try {
-			const unlock = await this.starting.acquire(signal);
+			const unlock = await queued(() => this.starting.acquire(signal));
 			let page: Page;
 			try {
 				signal?.throwIfAborted();

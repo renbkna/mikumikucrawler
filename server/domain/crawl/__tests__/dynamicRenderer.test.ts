@@ -15,6 +15,7 @@ import {
 	waitForReadableBody,
 } from "../rendering/browserPage.js";
 import { handleConsentModals } from "../rendering/consentInteraction.js";
+import { unrestrictedNavigation } from "../rendering/contracts.js";
 import {
 	configurePinnedBrowserPage,
 	createDynamicBrowserContextOptions,
@@ -1445,7 +1446,9 @@ test("navigation carries browser settings, seed identity and document callbacks 
 		if (dialog) dialog[1]({ dismiss });
 	});
 	try {
-		expect(await renderer.render(seed, undefined, { authorize, onRedirect })).toMatchObject({
+		expect(
+			await renderer.render(seed, undefined, { ...unrestrictedNavigation, authorize, onRedirect }),
+		).toMatchObject({
 			type: "success",
 			result: {
 				contentType: "application/xhtml+xml; charset=utf-8",

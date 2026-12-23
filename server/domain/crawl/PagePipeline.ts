@@ -14,6 +14,7 @@ import {
 } from "../../constants.js";
 import { OutboundPolicyError } from "../../outbound/HttpClient.js";
 import { processContent } from "../../processors/ContentProcessor.js";
+import { onAbort } from "../../utils/abort.js";
 import { AcquisitionDeadline } from "./AcquisitionDeadline.js";
 import {
 	admitDiscoveredLinks,
@@ -122,10 +123,17 @@ export class PagePipeline {
 	}
 
 	private createNavigation(source: CrawlUrlIdentity, attempt: Attempt): DocumentNavigation {
-		const { options, hosts } = this.deps;
+		const { options, state, hosts } = this.deps;
 		return {
 			onRedirect(url) {
 				attempt.redirectUrl = url;
+			},
+			queued: async (wait) => {
+				// Others can take minutes. A crawl that has to end early leaves the page for later.
+				using _giveUp = onAbort(state.stopSignal, () => {
+					if (!attempt.contacted) this.postpone(attempt);
+				});
+				return await attempt.deadline.suspend(wait);
 			},
 			authorize: async (url, signal = attempt.deadline.signal) => {
 				const destination = getCrawlUrlIdentity(url);

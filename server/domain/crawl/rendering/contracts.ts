@@ -41,7 +41,16 @@ export type DestinationAuthorizer = (url: string, signal?: AbortSignal) => Promi
 export interface DocumentNavigation {
 	authorize: DestinationAuthorizer;
 	onRedirect(url: string): void;
+	/** Waits for something that pages share, such as a browser page, outside every time limit. */
+	queued<T>(wait: () => Promise<T>): Promise<T>;
 }
+
+/** For a document that belongs to no crawl. */
+export const unrestrictedNavigation: DocumentNavigation = {
+	authorize() {},
+	onRedirect() {},
+	queued: (wait) => wait(),
+};
 
 export interface DocumentRenderer {
 	isEnabled(): boolean;

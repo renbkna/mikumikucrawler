@@ -72,9 +72,9 @@ the next batch is still checking rules.
 backoff and robots rules can increase the page delay. it is measured between
 requests as they leave, not as pages start. requests to one hostname leave in the
 order they became ready, so a redirect goes before pages that haven't started.
-waiting for that turn uses up neither the network timeout nor the page
-processing limit. a page that would have to wait for a closed hostname goes back
-to the queue without using a retry.
+waiting for that turn, for a browser page or for other PDFs uses up neither the
+network timeout nor the page processing limit. a page that would have to wait for
+a closed hostname goes back to the queue without using a retry.
 
 ## stored content
 

@@ -13,11 +13,12 @@ import {
 	isRateLimitedStatus,
 	isTransientFetchFailureStatus,
 } from "./httpStatusPolicy.js";
-import type {
-	DocumentNavigation,
-	DocumentRenderer,
-	DynamicDocumentAttempt,
-	DynamicRenderAttempt,
+import {
+	type DocumentNavigation,
+	type DocumentRenderer,
+	type DynamicDocumentAttempt,
+	type DynamicRenderAttempt,
+	unrestrictedNavigation,
 } from "./rendering/contracts.js";
 import { LATEST_RETRY_AT, parseRetryAfter } from "./retryAfter.js";
 
@@ -160,13 +161,14 @@ export class FetchService {
 	async fetch(
 		requestUrl: string,
 		signal?: AbortSignal,
-		navigation?: DocumentNavigation,
+		navigation: DocumentNavigation = unrestrictedNavigation,
 	): Promise<FetchResult> {
 		let staticUrl = requestUrl;
 		if (this.deps.dynamicRenderer.isEnabled()) {
 			this.deps.onAcquisition?.("Browser", requestUrl);
 			using renderClock = new AcquisitionDeadline(this.deadlines.renderMs, signal);
 			const renderSignal = renderClock.signal;
+			const renderNavigation = renderClock.wrap(navigation);
 			// Headers can arrive before an interrupted body, or before the render deadline.
 			let receivedStatus = 0;
 			let dynamicResult: DynamicRenderAttempt | undefined;
@@ -174,7 +176,7 @@ export class FetchService {
 				dynamicResult = await this.deps.dynamicRenderer.render(
 					requestUrl,
 					renderSignal,
-					renderClock.wrap(navigation),
+					renderNavigation,
 					(status) => {
 						receivedStatus = status;
 					},
@@ -191,6 +193,7 @@ export class FetchService {
 					dynamicResult.response,
 					dynamicResult.url,
 					requestUrl,
+					renderNavigation.queued,
 					renderSignal,
 					signal,
 				);
@@ -212,6 +215,7 @@ export class FetchService {
 		this.deps.logger.info(`[Fetch] Static crawl for ${staticUrl}`);
 		using clock = new AcquisitionDeadline(this.deadlines.documentMs, signal);
 		const documentSignal = clock.signal;
+		const { authorize, onRedirect, queued } = clock.wrap(navigation);
 		let response: Response;
 		try {
 			response = await this.deps.httpClient.fetch({
@@ -219,7 +223,8 @@ export class FetchService {
 				headers: FETCH_HEADERS,
 				signal: documentSignal,
 				allowLocalhostOnInitialRequest: staticUrl === this.deps.localSeedUrl,
-				...clock.wrap(navigation),
+				authorize,
+				onRedirect,
 			});
 		} catch (error) {
 			signal?.throwIfAborted();
@@ -231,13 +236,21 @@ export class FetchService {
 			);
 			return interruptedResponse(0);
 		}
-		return await this.consumeResponse(response, staticUrl, requestUrl, documentSignal, signal);
+		return await this.consumeResponse(
+			response,
+			staticUrl,
+			requestUrl,
+			queued,
+			documentSignal,
+			signal,
+		);
 	}
 
 	private async consumeResponse(
 		response: Response,
 		staticUrl: string,
 		requestUrl: string,
+		queued: DocumentNavigation["queued"],
 		documentSignal: AbortSignal,
 		signal?: AbortSignal,
 	): Promise<FetchResult> {
@@ -261,13 +274,12 @@ export class FetchService {
 
 		let releasePdfWork: WorkLease | undefined;
 		try {
-			if (kind === "pdf" && this.deps.acquirePdfWork) {
-				releasePdfWork = await this.deps.acquirePdfWork(documentSignal);
+			const { acquirePdfWork } = this.deps;
+			if (kind === "pdf" && acquirePdfWork) {
+				releasePdfWork = await queued(() => acquirePdfWork(documentSignal));
 			}
 		} catch (error) {
 			await disposeResponseBody(response);
-			signal?.throwIfAborted();
-			if (documentSignal.aborted) return interruptedResponse(response.status);
 			throw error;
 		}
 		let readContent: Awaited<ReturnType<typeof readResponseContent>>;

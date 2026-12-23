@@ -4,6 +4,7 @@ import { config } from "../../../config/env.js";
 import { PDF_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
 import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
 import { FetchService, type FetchServiceDependencies } from "../FetchService.js";
+import { unrestrictedNavigation } from "../rendering/contracts.js";
 
 type DocumentRenderer = FetchServiceDependencies["dynamicRenderer"];
 
@@ -66,7 +67,7 @@ describe("fetch service contract", () => {
 		});
 		expect(
 			await service.fetch(url, undefined, {
-				onRedirect() {},
+				...unrestrictedNavigation,
 				authorize: (destination) => {
 					events.push(`permission ${destination}`);
 					if (destination === url) return;
@@ -104,7 +105,7 @@ describe("fetch service contract", () => {
 			});
 			expect(
 				await service.fetch(url, undefined, {
-					onRedirect() {},
+					...unrestrictedNavigation,
 					authorize: () => {
 						events.push("wait");
 					},
@@ -156,37 +157,28 @@ describe("fetch service contract", () => {
 		},
 	);
 
-	test.serial(
-		"PDF permit errors dispose unread bodies and distinguish a timeout from a broken pool",
-		async () => {
-			vi.useFakeTimers();
-			try {
-				for (const expired of [false, true]) {
-					const cancel = mock(() => {});
-					const service = createFetchService({
-						acquirePdfWork: async (signal) => {
-							if (expired) vi.advanceTimersByTime(10000);
-							signal?.throwIfAborted();
-							throw new Error("pool unavailable");
-						},
-						httpClient: {
-							fetch: async () =>
-								new Response(new ReadableStream({ cancel }), {
-									headers: { "content-type": "application/pdf" },
-								}),
-						},
-					});
-					const result = service.fetch("https://example.com/report.pdf");
-					if (expired)
-						await expect(result).resolves.toEqual({ type: "transientFailure", statusCode: 200 });
-					else await expect(result).rejects.toThrow("pool unavailable");
-					expect(cancel).toHaveBeenCalledTimes(1);
-				}
-			} finally {
-				vi.useRealTimers();
-			}
-		},
-	);
+	test("a PDF that never gets its turn is cancelled unread, for the reason that ended the wait", async () => {
+		const caller = new AbortController();
+		for (const ending of ["the caller gave up", "pool unavailable"]) {
+			const cancel = mock(() => {});
+			const service = createFetchService({
+				acquirePdfWork: async (signal) => {
+					if (ending !== "pool unavailable") caller.abort(new Error(ending));
+					signal?.throwIfAborted();
+					throw new Error(ending);
+				},
+				httpClient: {
+					fetch: async () =>
+						new Response(new ReadableStream({ cancel }), {
+							headers: { "content-type": "application/pdf" },
+						}),
+				},
+			});
+			const signal = ending === "pool unavailable" ? undefined : caller.signal;
+			await expect(service.fetch("https://example.com/report.pdf", signal)).rejects.toThrow(ending);
+			expect(cancel).toHaveBeenCalledTimes(1);
+		}
+	});
 
 	test("HTML bypasses PDF work, and rendered analysis and robots metadata stay separate from saved source", async () => {
 		const acquirePdfWork = mock(async () => () => {});
@@ -218,7 +210,7 @@ describe("fetch service contract", () => {
 		});
 		expect(
 			await service.fetch("https://example.com/", undefined, {
-				onRedirect() {},
+				...unrestrictedNavigation,
 				authorize: async () => {
 					await Bun.sleep(70);
 				},
@@ -400,7 +392,7 @@ describe("fetch service contract", () => {
 			},
 		});
 		const result = await service.fetch("https://example.com/", undefined, {
-			onRedirect() {},
+			...unrestrictedNavigation,
 			authorize: async (target) => {
 				await Promise.resolve();
 				events.push(`allow ${target}`);

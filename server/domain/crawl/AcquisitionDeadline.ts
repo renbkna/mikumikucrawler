@@ -58,10 +58,10 @@ export class AcquisitionDeadline {
 	}
 
 	/** The same navigation, with its waits taken out of this limit too. */
-	wrap(navigation?: DocumentNavigation): DocumentNavigation | undefined {
-		if (!navigation) return;
+	wrap(navigation: DocumentNavigation): DocumentNavigation {
 		return {
 			onRedirect: navigation.onRedirect,
+			queued: (wait) => this.suspend(() => navigation.queued(wait)),
 			authorize: (url, signal) =>
 				this.suspend(() =>
 					navigation.authorize(url, signal ?? (this.disposed ? undefined : this.signal)),

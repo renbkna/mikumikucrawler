@@ -233,6 +233,7 @@ export class DynamicRenderer implements CrawlRenderer {
 			signal,
 			() => this.openPage(signal),
 			(page) => this.renderPage(page, url, signal, navigation, onDocumentStatus),
+			navigation?.queued,
 		);
 	}
 
@@ -289,7 +290,7 @@ export class DynamicRenderer implements CrawlRenderer {
 						documentState.url = documentState.response?.url ?? routedUrl;
 						documentRouteFailure = classifyDocumentRouteFailure(result, routedUrl);
 					},
-					clock.wrap(navigation),
+					navigation && clock.wrap(navigation),
 					(status) => {
 						if (acceptingRoutes && !documentRouteFailure) onDocumentStatus?.(status);
 					},

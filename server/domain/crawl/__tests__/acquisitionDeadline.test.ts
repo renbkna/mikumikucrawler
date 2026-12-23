@@ -1,11 +1,9 @@
 import { expect, mock, test, vi } from "bun:test";
 import { AcquisitionDeadline } from "../AcquisitionDeadline.js";
-import type { DestinationAuthorizer } from "../rendering/contracts.js";
+import { type DestinationAuthorizer, unrestrictedNavigation } from "../rendering/contracts.js";
 
 function wrap(clock: AcquisitionDeadline, authorize: DestinationAuthorizer) {
-	const wrapped = clock.wrap({ authorize, onRedirect() {} });
-	if (!wrapped) throw new Error("Missing destination gate");
-	return wrapped.authorize;
+	return clock.wrap({ ...unrestrictedNavigation, authorize }).authorize;
 }
 
 test.serial("overlapping destination waits suspend one shared acquisition budget", async () => {
