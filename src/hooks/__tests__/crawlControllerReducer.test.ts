@@ -94,6 +94,7 @@ function active(overrides: Partial<CrawlControllerState> = {}): CrawlControllerS
 		activeCrawlOptions: options,
 		activeCrawlId: "crawl-1",
 		runPhase: "running",
+		phaseSequence: overrides.lastSequence ?? 0,
 		...overrides,
 	};
 }
@@ -459,10 +460,8 @@ describe("crawl controller reducer", () => {
 	] as const)(
 		"an accepted %s stays %s when live events overtake the snapshot that proves it",
 		(kind, status) => {
-			const pending = reduce(active({ lastSequence: 5, stats: counters(4) }), {
-				type: "commandStarted",
-				kind,
-			}).state;
+			const live = reduce(active({ stats: counters(4) }), progressed(5)).state;
+			const pending = reduce(live, { type: "commandStarted", kind }).state;
 			const { state, effects } = reduce(pending, {
 				type: "commandFailed",
 				kind,
@@ -483,7 +482,10 @@ describe("crawl controller reducer", () => {
 	);
 
 	test("a late snapshot from before the pause cannot bring back an active phase", () => {
-		const paused = active({ runPhase: "paused", lastSequence: 6 });
+		const paused = reduce(active(), {
+			type: "sseEventReceived",
+			envelope: event("crawl.paused", { stopReason: null, counters: counters() }, 6),
+		}).state;
 		const late = reduce(paused, recovered({ status: "pausing", eventSequence: 5 })).state;
 		expect(late.runPhase).toBe("paused");
 	});
@@ -506,6 +508,35 @@ describe("crawl controller reducer", () => {
 		const resumed = reduce(pausing, evidence).state;
 		expect(displayedRunPhase(resumed)).toBe("running");
 		expect(getCrawlCommandAvailability(resumed).canPause).toBe(true);
+	});
+
+	test.each([
+		["running", 20],
+		["running", 18],
+		["starting", 18],
+		["paused", 17],
+	] as const)(
+		"a %s snapshot at event %i shows the resumed crawl although event 20 arrived first",
+		(status, eventSequence) => {
+			const pausing = reduce(active(), recovered({ status: "pausing", eventSequence: 5 })).state;
+			const live = reduce(pausing, progressed(20)).state;
+			const resumed = reduce(live, recovered({ status, eventSequence })).state;
+			expect(displayedRunPhase(resumed)).toBe("running");
+			expect(getCrawlCommandAvailability(resumed).canPause).toBe(true);
+			expect(resumed.lastSequence).toBe(20);
+		},
+	);
+
+	test("a snapshot from before a resume cannot bring the pause back", () => {
+		const started = event(
+			"crawl.started",
+			{ target: options.target, resume: true, dynamicRendering: false },
+			12,
+		);
+		const resumed = reduce(active(), { type: "sseEventReceived", envelope: started }).state;
+		const late = reduce(resumed, recovered({ status: "pausing", eventSequence: 8 })).state;
+		expect(displayedRunPhase(late)).toBe("running");
+		expect(getCrawlCommandAvailability(late).canPause).toBe(true);
 	});
 
 	test("a stale stop recovery cannot settle a newer run", () => {

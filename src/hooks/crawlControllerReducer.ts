@@ -110,34 +110,44 @@ function retainedQueueStats(
 	return queue;
 }
 
+/** Applies a reported phase unless the state already knows a later one. */
+function reportPhase(
+	state: CrawlControllerState,
+	reported: RunPhase,
+	sequence: number,
+): CrawlControllerState {
+	if (sequence < state.phaseSequence) return state;
+	// Active phases change without an event, so two of them can share a sequence. An earlier
+	// phase past that sequence belongs to a later run of this crawl.
+	const isSameRun = sequence === state.phaseSequence && isActiveRunPhase(reported);
+	return {
+		...state,
+		runPhase: isSameRun ? advancePhase(state.runPhase, reported) : reported,
+		phaseSequence: sequence,
+	};
+}
+
 function synchronizeCrawlSummary(
 	state: CrawlControllerState,
 	crawl: CrawlRecoverySnapshot["crawl"],
 ): CrawlControllerState {
 	if (isTerminalRunPhase(state.runPhase)) return state;
-	const runPhase = runPhaseFromCrawlStatus(crawl.status);
+	const reported = runPhaseFromCrawlStatus(crawl.status);
 	if (crawl.eventSequence < state.lastSequence) {
-		// Later events outdate the counters, but not a stop: only a settlement ends one.
-		return isActiveRunPhase(state.runPhase) && isActiveRunPhase(runPhase)
-			? { ...state, runPhase: advancePhase(state.runPhase, runPhase) }
-			: state;
+		// A later event outdates the counters. It also proves that the crawl has started, or runs
+		// again after a pause, but says nothing about a stop that is under way.
+		return reportPhase(state, advancePhase(reported, "running"), crawl.eventSequence);
 	}
-	const snapshotSettled = !isActiveRunPhase(runPhase);
-	// Status changes share the sequence of the last event. A snapshot past it is newer than
-	// everything here, so an earlier phase in it belongs to a later run of this crawl.
-	const isNewer = crawl.eventSequence > state.lastSequence;
-
-	const stats = snapshotSettled
-		? crawl.counters
-		: reconcileMonotonicStats(state.stats, crawl.counters);
+	const next = reportPhase(state, reported, crawl.eventSequence);
+	const isSettled = !isActiveRunPhase(reported);
+	const stats = isSettled ? crawl.counters : reconcileMonotonicStats(state.stats, crawl.counters);
 	return {
-		...state,
+		...next,
 		activeCrawlOptions: crawl.options,
 		stopReason: crawl.stopReason,
-		queueStats: retainedQueueStats(state, stats, runPhase),
+		queueStats: retainedQueueStats(state, stats, next.runPhase),
 		stats,
-		runPhase: snapshotSettled || isNewer ? runPhase : advancePhase(state.runPhase, runPhase),
-		pendingCommand: snapshotSettled ? afterSettlement(state.pendingCommand) : state.pendingCommand,
+		pendingCommand: isSettled ? afterSettlement(state.pendingCommand) : state.pendingCommand,
 		lastSequence: crawl.eventSequence,
 	};
 }
@@ -162,6 +172,7 @@ function applySettledEvent(
 				stats,
 				queueStats: retainedQueueStats(state, stats, runPhase),
 				runPhase,
+				phaseSequence: event.sequence,
 				stopReason,
 				pendingCommand: afterSettlement(state.pendingCommand),
 			},
@@ -242,6 +253,7 @@ function applySseEvent(
 						...nextStateBase,
 						// No snapshot shows a run stopping before this event, so a later phase here is left from an earlier run.
 						runPhase: "running",
+						phaseSequence: envelope.sequence,
 						stopReason: null,
 					},
 					resume

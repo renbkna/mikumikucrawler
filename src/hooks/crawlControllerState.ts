@@ -40,6 +40,8 @@ export interface CrawlControllerState {
 	activeCrawlId: string | null;
 	/** The last phase a snapshot or event proved. `displayedRunPhase` adds a stop that is still pending. */
 	runPhase: RunPhase;
+	/** The event sequence at which `runPhase` was reported. Finished pages leave it alone, because they also arrive while a crawl is pausing. */
+	phaseSequence: number;
 	stats: CrawlCounters;
 	results: CrawlResult[];
 	stopReason: string | null;
@@ -81,6 +83,7 @@ export function createInitialCrawlControllerState(): CrawlControllerState {
 		activeCrawlOptions: null,
 		activeCrawlId: null,
 		runPhase: "idle",
+		phaseSequence: 0,
 		stats: createEmptyCrawlCounters(),
 		results: [],
 		stopReason: null,
