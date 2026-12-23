@@ -6,7 +6,12 @@ import {
 	settled,
 	page as sitePage,
 } from "../../../server/__tests__/crawlFixture.js";
-import { withServedController } from "./controllerFixture.js";
+import {
+	pauseExample,
+	startExample,
+	withController,
+	withServedController,
+} from "./controllerFixture.js";
 
 async function startCrawl(page: Page): Promise<string> {
 	await page.evaluate(`c.setCrawlOptions(${JSON.stringify(crawlOptions())})`);
@@ -90,3 +95,124 @@ test("a crawl that disappears from the server ends in its tab", async () => {
 		}
 	});
 });
+
+test("live recovery coalesces requests and retires callbacks across same-crawl resume and unmount", async () => {
+	await withController(async (page) => {
+		await startExample(page);
+		// Repeated delivery gaps must not starve a snapshot already being fetched.
+		await page.evaluate("holdSnapshot = true; handlers.onInvalidEvent()");
+		await page.waitForFunction("!!snapshotCalls.at(-1).release");
+		await page.evaluate(
+			"window.recovery = snapshotCalls.at(-1); window.beforeRecoveryBurst = snapshotCalls.length; handlers.onInvalidEvent(); handlers.onError()",
+		);
+		expect(await page.evaluate<boolean>("recovery.signal.aborted")).toBe(false);
+		expect(await page.evaluate<boolean>("snapshotCalls.length === beforeRecoveryBurst")).toBe(true);
+		await page.evaluate("holdSnapshot = false; recovery.release()");
+		await page.waitForFunction("snapshotCalls.length === beforeRecoveryBurst + 1");
+
+		await page.evaluate(
+			"window.retired = handlers; run.status = 'paused'; emit('crawl.paused', {counters: run.counters, stopReason: 'Paused'})",
+		);
+		await page.waitForFunction("c.runPhase === 'paused'");
+		await page.evaluate("c.resumeCrawl(c.activeCrawlId)");
+		await page.waitForFunction("handlers !== retired && c.runPhase === 'running'");
+		// Events published before the stream opened are recovered from a snapshot read after it.
+		await page.evaluate("window.beforeOpen = snapshotCalls.length; handlers.onOpen()");
+		await page.waitForFunction(
+			"c.connectionState === 'connected' && snapshotCalls.length > beforeOpen",
+		);
+		await page.evaluate(`
+   window.beforeRetired = snapshotCalls.length;
+   retired.onError(); retired.onOpen(); retired.onInvalidEvent();
+   retired.onEvent({type: 'crawl.log', crawlId: c.activeCrawlId,
+    sequence: run.eventSequence + 100, timestamp: new Date().toISOString(),
+    payload: {message: 'obsolete stream', level: 'error'}});
+  `);
+		await page.evaluate(
+			"new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+		);
+		expect(
+			await page.evaluate<boolean>(
+				"c.connectionState === 'connected' && snapshotCalls.length === beforeRetired && !c.logs.some(log => log.message === 'obsolete stream')",
+			),
+		).toBe(true);
+
+		await page.evaluate("holdSnapshot = true; handlers.onInvalidEvent()");
+		await page.waitForFunction("!!snapshotCalls.at(-1).release");
+		await page.evaluate("window.unmounted = snapshotCalls.at(-1); root.unmount()");
+		expect(await page.evaluate<boolean>("unmounted.signal.aborted")).toBe(true);
+		await page.evaluate("unmounted.release(); handlers.onError()");
+	});
+}, 20_000);
+
+test("stale pause frames cannot close a resumed stream or roll back its phase", async () => {
+	await withController(async (page) => {
+		await pauseExample(page);
+		await page.evaluate("c.resumeCrawl(c.activeCrawlId)");
+		await page.waitForFunction("c.runPhase==='running'");
+		await page.evaluate(`
+		handlers.onEvent({type:'crawl.paused',payload:{counters:run.counters,stopReason:null},crawlId:run.id,sequence:run.eventSequence});
+		emit('crawl.log',{message:'still live',level:'info'});
+		`);
+		await page.waitForFunction("c.logs.some(log=>log.message==='still live')");
+		expect(await page.evaluate("c.runPhase")).toBe("running");
+	});
+}, 20_000);
+
+test("a delayed pause snapshot fills a gap without releasing a newer resume", async () => {
+	await withController(async (page) => {
+		await startExample(page);
+		await page.evaluate(
+			"holdSnapshot=true; savedPages=1; run.status='paused'; run.eventSequence++; emit('crawl.paused',{counters:run.counters,stopReason:null})",
+		);
+		await page.waitForFunction("c.runPhase==='paused' && !!snapshotCalls[1]?.release");
+		await page.evaluate("window.resumed=c.resumeCrawl(run.id); void 0");
+		await page.waitForFunction("!!snapshotCalls[2]?.release && !c.canStart");
+		await page.evaluate("snapshotCalls[1].release()");
+		await page.waitForFunction("c.storedPageCount===1");
+		expect(await page.evaluate("c.canStart")).toBe(false);
+		expect(await page.evaluate("c.startCrawl()")).toBe("failed");
+		expect(await page.evaluate("posts.length")).toBe(1);
+		expect(await page.evaluate("holdSnapshot=false; snapshotCalls[2].release(); resumed")).toBe(
+			true,
+		);
+		await page.waitForFunction("c.runPhase==='running'");
+	});
+}, 20_000);
+
+test.each([true, false])(
+	"pause restores all saved results before delayed SSE (lost response %p)",
+	async (lost) => {
+		await withController(async (page) => {
+			await startExample(page);
+			await page.evaluate(`window.failStop=${lost};const url='https://example.com/';savedPages=1;
+window.finalPages=[{id:1,url,title:"Saved",domain:"example.com",details:{}}];
+window.finalResults=[{url,outcome:"success",redirectUrl:null,parentUrl:null,effectiveUrl:url,statusCode:200,responseMs:1,retries:0,depth:0,linksFound:0,reason:null}];
+run.counters.successCount=1;run.counters.pagesScanned=1;run.eventSequence=2;c.pauseCrawl()`);
+			await page.waitForFunction("c.runPhase==='paused'");
+			await page.waitForFunction("handlers.closed && c.resumableSessions.length===1");
+			expect(await page.evaluate("c.resumableSessions[0].id===run.id")).toBe(true);
+			await page.evaluate(`handlers.onEvent({type:'crawl.page',crawlId:run.id,payload:{...finalPages[0],pageCount:1},sequence:1});
+handlers.onEvent({type:'crawl.progress',crawlId:run.id,payload:{result:finalResults[0],counters:run.counters,queue:{},stopReason:null},sequence:2})`);
+			expect(
+				await page.evaluate(
+					"[c.stats.successCount,c.storedPageCount,c.crawledPages.length,c.results.length]",
+				),
+			).toEqual([1, 1, 1, 1]);
+		});
+	},
+);
+
+test("failed terminal gap recovery retries after the stream closes", async () => {
+	await withController(async (page) => {
+		await startExample(page);
+		await page.clock.install();
+		await page.evaluate(
+			"window.failSnapshot=true;run.status='completed';run.eventSequence++;savedPages=1;emit('crawl.completed',{counters:run.counters})",
+		);
+		await page.waitForFunction("c.runPhase==='completed' && snapshotCalls.length===2");
+		await page.evaluate("window.failSnapshot=false");
+		await page.clock.runFor(5_000);
+		await page.waitForFunction("c.storedPageCount===1");
+	});
+}, 15000);

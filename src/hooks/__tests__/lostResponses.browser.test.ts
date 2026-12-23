@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import type { Page } from "playwright";
 import { crawlOptions, page as sitePage } from "../../../server/__tests__/crawlFixture.js";
-import { withServedController } from "./controllerFixture.js";
+import {
+	pauseExample,
+	startExample,
+	withController,
+	withServedController,
+} from "./controllerFixture.js";
 
 /** Delivers the next matching request to the server and drops the connection before the answer. */
 async function loseNextResponse(page: Page, path: string) {
@@ -68,3 +73,118 @@ test("retrying a launch that never got an answer cannot start a second crawl", a
 		]);
 	});
 });
+
+test.each(["completed", "running", "paused"] as const)(
+	"a lost resume response reconciles with a %s crawl",
+	async (status) => {
+		await withController(async (page) => {
+			await pauseExample(page);
+			expect(
+				await page.evaluate(`window.loseResume=true;run.status='${status}';c.resumeCrawl(run.id)`),
+			).toBe(status !== "paused");
+			await page.waitForFunction(`!c.isSavedMutationPending && c.runPhase==='${status}'`);
+			if (status === "paused")
+				expect(await page.evaluate("c.resumableSessionsError")).toBe("resume response lost");
+		});
+	},
+);
+
+test("lost stop responses reconcile the durable outcome before reporting failure", async () => {
+	for (const [command, expected] of [
+		["pauseCrawl", "paused"],
+		["forceStopCrawl", "stopped"],
+	] as const) {
+		await withController(async (page) => {
+			await startExample(page);
+			await page.evaluate("window.failStop = true; toasts.length = 0");
+			await page.evaluate(`c.${command}()`);
+			await page.evaluate(
+				"new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+			);
+			expect(await page.evaluate<string>("c.runPhase")).toBe(expected);
+			expect(await page.evaluate<number>("snapshotCalls.length")).toBe(2);
+			expect(await page.evaluate<boolean>("toasts.some(toast => toast.type === 'error')")).toBe(
+				false,
+			);
+		});
+	}
+}, 20_000);
+
+test("force stop retires a pause whose response was lost during recovery", async () => {
+	await withController(async (page) => {
+		await startExample(page);
+		await page.evaluate(
+			"failStop=true; holdSnapshot=true; window.pauseDone=c.pauseCrawl(); void 0",
+		);
+		await page.waitForFunction("snapshotCalls.length===2 && c.canForceStop");
+		await page.evaluate(
+			"window.pauseRecovery=snapshotCalls.at(-1); holdSnapshot=false; c.forceStopCrawl()",
+		);
+		await page.waitForFunction("c.runPhase==='stopped'");
+		await page.evaluate("pauseRecovery.release(); pauseDone");
+		expect(await page.evaluate("pauseRecovery.signal.aborted")).toBe(true);
+		expect(await page.evaluate("c.runPhase")).toBe("stopped");
+	});
+}, 20_000);
+
+test("retrying a lost create hydrates an already completed run", async () => {
+	await withController(async (page) => {
+		await page.evaluate(
+			"window.loseCreate=true;window.failSnapshot=true;c.handleTargetChange('https://example.com/')",
+		);
+		await page.waitForFunction("c.target==='https://example.com/'");
+		expect(await page.evaluate("c.startCrawl()")).toBe("failed");
+		await page.evaluate(
+			"window.loseCreate=false; window.failSnapshot=false; run.status='completed';window.savedPages=1;window.finalPages=[{id:1,url:run.target,domain:'example.com',details:{}}]; window.finalResults=[{url:run.target,outcome:'success'}]",
+		);
+		expect(await page.evaluate("c.startCrawl()")).toBe("started");
+		await page.waitForFunction(
+			"c.runPhase==='completed' && c.crawledPages.length===1 && c.results.length===1",
+		);
+	});
+}, 15000);
+
+test.each([true, false])(
+	"edits never replay the previous POST after a lost launch (accepted %s)",
+	async (accepted) => {
+		await withController(async (page) => {
+			await page.evaluate((accepted) => {
+				Object.assign(window, { offline: !accepted, loseCreate: accepted, failSnapshot: true });
+			}, accepted);
+			await page.evaluate("c.handleTargetChange('https://first.example/')");
+			await page.waitForFunction("c.target==='https://first.example/'");
+			expect(await page.evaluate("c.startCrawl()")).toBe("failed");
+			await page.evaluate(
+				"window.offline=false;window.loseCreate=false;window.failSnapshot=false;c.setCrawlOptions({...c.crawlOptions,target:'https://second.example/',followExternalLinks:false})",
+			);
+			await page.waitForFunction("c.target==='https://second.example/'");
+			expect(await page.evaluate("c.startCrawl()")).toBe(accepted ? "recovered" : "started");
+			await page.waitForFunction("!!c.activeCrawlId");
+			expect(
+				await page.evaluate("posts.map(p=>[p.options.target,p.options.followExternalLinks])"),
+			).toEqual(
+				accepted
+					? [["https://first.example/", true]]
+					: [
+							["https://first.example/", true],
+							["https://second.example/", false],
+						],
+			);
+			expect(await page.evaluate("new Set(posts.map(p=>p.id)).size===posts.length")).toBe(true);
+			expect(await page.evaluate("run.id===c.activeCrawlId")).toBe(true);
+			if (accepted) {
+				await page.evaluate(
+					"run.status='paused';emit('crawl.paused',{counters:run.counters,stopReason:null})",
+				);
+				await page.waitForFunction("c.runPhase==='paused'");
+				expect(await page.evaluate("c.resumeCrawl(run.id)")).toBe(true);
+				await page.waitForFunction("c.runPhase==='running'");
+				expect(
+					await page.evaluate(
+						"[c.activeCrawlOptions.target,c.target,c.crawlOptions.followExternalLinks]",
+					),
+				).toEqual(["https://first.example/", "https://second.example/", false]);
+			}
+		});
+	},
+);
