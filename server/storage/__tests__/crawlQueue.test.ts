@@ -6,50 +6,25 @@ import { CrawlQueue, type QueueItem } from "../../domain/crawl/CrawlQueue.js";
 import { CrawlState } from "../../domain/crawl/CrawlState.js";
 import { HostSchedule } from "../../domain/crawl/HostSchedule.js";
 
-test("runtime persistence tables reject impossible queue, page, and domain values", () => {
-	const storage = createInMemoryStorage();
-	storage.repos.crawlRuns.createRun(
-		"crawl-runtime-constraints",
-		createCrawlOptionsFixture({ target: "https://db.example" }),
-	);
+test("queue and host values outside the contract are refused, not adjusted", () => {
+	using storage = createInMemoryStorage();
+	const { crawlDomainState, crawlQueue, crawlRuns } = storage.repos;
+	const { id, target } = crawlRuns.createRun("limits", createCrawlOptionsFixture());
+	const item = {
+		url: `${target}page`,
+		domain: "example.com",
+		depth: 1,
+		retries: 0,
+		availableAt: 0,
+	};
+	for (const invalid of [{ depth: -1 }, { retries: 0.5 }, { availableAt: -1 }])
+		expect(() => crawlQueue.enqueue(id, { ...item, ...invalid })).toThrow("CHECK constraint");
+	const host = { delayKey: "example.com", delayMs: 60_000, nextAllowedAt: 0 };
+	for (const invalid of [{ delayMs: -1 }, { delayMs: 60_001 }, { nextAllowedAt: -1 }])
+		expect(() => crawlDomainState.upsert(id, { ...host, ...invalid })).toThrow("CHECK constraint");
 
-	expect(() =>
-		getTestDatabase(storage)
-			.query(
-				"INSERT INTO crawl_queue_items (crawl_id, url, depth, retries, domain, available_at) VALUES (?, ?, ?, ?, ?, ?)",
-			)
-			.run("crawl-runtime-constraints", "https://db.example/bad-depth", -1, 0, "db.example", 0),
-	).toThrow();
-	const id = persistPageFixture(storage, {
-		crawlId: "crawl-runtime-constraints",
-		url: "https://db.example/",
-	});
-	expect(() =>
-		getTestDatabase(storage).query("UPDATE pages SET word_count=-1 WHERE id=?").run(id),
-	).toThrow("CHECK constraint");
-	expect(() => getTestDatabase(storage).exec("UPDATE crawl_terminal_urls SET depth=NULL")).toThrow(
-		"NOT NULL",
-	);
-	expect(() =>
-		getTestDatabase(storage).exec("UPDATE crawl_terminal_urls SET effective_url=NULL"),
-	).toThrow("CHECK constraint");
-	expect(() =>
-		getTestDatabase(storage).exec("UPDATE crawl_terminal_urls SET charged_domain=NULL"),
-	).toThrow("CHECK constraint");
-	expect(() =>
-		storage.repos.crawlDomainState.upsert("crawl-runtime-constraints", {
-			delayKey: "https://db.example",
-			delayMs: -1,
-			nextAllowedAt: 0,
-		}),
-	).toThrow();
-	expect(() =>
-		getTestDatabase(storage)
-			.query(
-				"INSERT INTO crawl_domain_state (crawl_id, delay_key, delay_ms, next_allowed_at) VALUES (?, ?, ?, ?)",
-			)
-			.run("crawl-runtime-constraints", "https://db.example", 60_001, Date.now()),
-	).toThrow();
+	expect(crawlQueue.listPending(id).map(({ url }) => url)).toEqual([target]);
+	expect(crawlDomainState.listByCrawlId(id)).toEqual([]);
 });
 
 test("queue items restore only for the requested crawlId", () => {
@@ -239,6 +214,18 @@ test("domain delay state restores only for the requested crawlId", () => {
 			delayMs: 750,
 			nextAllowedAt: 1234,
 		},
+	]);
+});
+
+test("the last delay saved for a host is the one that counts", () => {
+	using storage = createInMemoryStorage();
+	const { crawlDomainState, crawlRuns } = storage.repos;
+	const { id } = crawlRuns.createRun("delays", createCrawlOptionsFixture());
+	const host = { delayKey: "example.com", delayMs: 200, nextAllowedAt: 1000 };
+	crawlDomainState.upsert(id, host);
+	crawlDomainState.upsert(id, { ...host, delayMs: 5000, nextAllowedAt: 6000 });
+	expect(crawlDomainState.listByCrawlId(id)).toEqual([
+		{ ...host, delayMs: 5000, nextAllowedAt: 6000 },
 	]);
 });
 

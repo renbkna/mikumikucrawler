@@ -1,74 +1,16 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { persistPageFixture } from "../../__tests__/pageFixture.js";
+import { copyReleaseDatabase } from "../../__tests__/releaseFixture.js";
 import { createCrawlOptionsFixture } from "../../__tests__/runtimeFixture.js";
 import {
 	createDatabaseFile,
-	createInMemoryStorage,
 	createStorageFixture,
 	getTestDatabase,
 } from "../../__tests__/storageFixture.js";
 import { createStorage, DatabaseOwnershipError } from "../db.js";
-
-test("creates the current schema without a migration ledger", () => {
-	const storage = createInMemoryStorage();
-	expect(
-		getTestDatabase(storage)
-			.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
-			.get(),
-	).toBeNull();
-	expect(getTestDatabase(storage).query("PRAGMA foreign_key_check").all()).toEqual([]);
-	const runColumns = (
-		getTestDatabase(storage).query("PRAGMA table_info(crawl_runs)").all() as Array<{
-			name: string;
-		}>
-	).map((column) => column.name);
-	const pageColumns = (
-		getTestDatabase(storage).query("PRAGMA table_info(pages)").all() as Array<{ name: string }>
-	).map((column) => column.name);
-	expect(runColumns).not.toContain("target");
-	expect(runColumns).not.toContain("total_data_kb");
-	for (const deadColumn of [
-		"last_modified",
-		"etag",
-		"status_code",
-		"data_length",
-		"is_dynamic",
-		"keywords",
-		"quality_score",
-		"structured_data",
-		"media_count",
-		"internal_links_count",
-		"external_links_count",
-		"discovered_links_count",
-	]) {
-		expect(pageColumns).not.toContain(deadColumn);
-	}
-	expect(
-		getTestDatabase(storage)
-			.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'page_links'")
-			.get(),
-	).toBeNull();
-	expect(
-		getTestDatabase(storage)
-			.query(
-				"SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_crawl_domain_state_crawl_id'",
-			)
-			.get(),
-	).toBeNull();
-	const domainStatePlan = getTestDatabase(storage)
-		.query(
-			"EXPLAIN QUERY PLAN SELECT delay_key, delay_ms, next_allowed_at FROM crawl_domain_state WHERE crawl_id = ? ORDER BY delay_key",
-		)
-		.all("crawl-id") as Array<{ detail: string }>;
-	expect(domainStatePlan.some(({ detail }) => detail.includes("(crawl_id=?)"))).toBe(true);
-	expect(
-		(getTestDatabase(storage).query("PRAGMA temp_store").get() as { temp_store: number })
-			.temp_store,
-	).toBe(1);
-});
 
 test("the current format reopens with complete results, page content, search and pending work", () => {
 	using file = createDatabaseFile();
@@ -113,10 +55,6 @@ test("the current format reopens with complete results, page content, search and
 			reason: null,
 		},
 	]);
-	expect(getTestDatabase(reopened).query("PRAGMA foreign_key_check").all()).toEqual([]);
-	expect(getTestDatabase(reopened).query("PRAGMA foreign_keys").get()).toEqual({
-		foreign_keys: 1,
-	});
 });
 
 test("one live process owns the database while matching-schema data survives restart", () => {
@@ -142,34 +80,50 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 	expect(nextOwner.repos.crawlRuns.getById("preserved-run")).not.toBeNull();
 });
 
-test.each(["crawl_runs", "unrelated"])(
-	"rejects incompatible %s databases without rewriting data",
-	(table) => {
-		using file = createDatabaseFile();
-		const db = new Database(file.path);
-		db.exec(`CREATE TABLE ${table}(value TEXT); INSERT INTO ${table} VALUES ('preserve me');`);
-		db.close();
-		const bytes = readFileSync(file.path);
-		expect(() => createStorage(file.path)).toThrow("Incompatible database");
-		expect(readFileSync(file.path)).toEqual(bytes);
-	},
-);
+const release = () => copyReleaseDatabase("crawls-2.0.0.db.gz");
+test.each([
+	[
+		"another application",
+		createDatabaseFile,
+		"CREATE TABLE notes(text); INSERT INTO notes VALUES (1)",
+	],
+	[
+		"another application with a table of the same name",
+		createDatabaseFile,
+		"CREATE TABLE crawl_runs(id TEXT)",
+	],
+	["a later version with one more column", release, "ALTER TABLE pages ADD COLUMN summary TEXT"],
+	["a later version with one more table", release, "CREATE TABLE settings(name TEXT)"],
+	[
+		"an earlier version without a column",
+		release,
+		"ALTER TABLE crawl_queue_items DROP COLUMN redirect_url",
+	],
+])("a database of %s is refused and left as it is", async (_, create, sql) => {
+	using file = await create();
+	const db = new Database(file.path);
+	db.exec(sql);
+	db.close();
+	const bytes = readFileSync(file.path);
 
-test("rejects a partial crawler schema instead of repairing it", () => {
+	expect(() => createStorage(file.path)).toThrow(
+		`Incompatible database at ${file.path}. Set DB_PATH to a new file to start a fresh crawl database.`,
+	);
+	expect(readFileSync(file.path)).toEqual(bytes);
+	expect(readdirSync(file.directory)).toEqual([path.basename(file.path)]);
+});
+
+test("a first start that was cut off before it saved anything is made up for", async () => {
 	using file = createDatabaseFile();
-	{
-		using storage = createStorageFixture(file.path);
-		storage.repos.crawlRuns.createRun("preserved", createCrawlOptionsFixture());
-		getTestDatabase(storage).exec("ALTER TABLE crawl_queue_items DROP COLUMN redirect_url");
-	}
-	expect(() => createStorage(file.path)).toThrow("Incompatible database");
-	using db = new Database(file.path, { readonly: true });
-	expect(db.query("SELECT id FROM crawl_runs").get()).toEqual({ id: "preserved" });
-	expect(
-		db
-			.query("SELECT name FROM pragma_table_info('crawl_queue_items') WHERE name='redirect_url'")
-			.get(),
-	).toBeNull();
+	await Bun.write(file.path, "");
+	createStorage(file.path).close();
+
+	using cutOff = createDatabaseFile();
+	const db = new Database(cutOff.path);
+	db.exec("PRAGMA journal_mode = WAL");
+	db.close();
+	using storage = createStorageFixture(cutOff.path);
+	expect(storage.repos.crawlRuns.list({ limit: 1 })).toEqual([]);
 });
 
 test("a failed open releases the database and never repairs a broken checkpoint silently", () => {

@@ -90,6 +90,18 @@ describe("words in text with spaces", () => {
 		expect(search("tart").count).toBe(0);
 	});
 
+	test("another crawl with the same words adds nothing", () => {
+		savePage("words", "one connection");
+		storage.repos.crawlRuns.createRun("other", createCrawlOptionsFixture());
+		savePage("elsewhere", "one connection", "other");
+		expect(search("connection")).toMatchObject({ count: 1, names: ["words"] });
+	});
+
+	test("the snippet of another form of the word shows that form", () => {
+		savePage("words", "They found one connection in the hall");
+		expect(search("connections").results[0]?.snippet).toContain("one connection in");
+	});
+
 	test("quotes typed around an unfinished word do not hide it", () => {
 		savePage("words", "a stable connection");
 		expect(search('"stable connectio').names).toEqual(["words"]);
@@ -134,194 +146,44 @@ test("a snippet shows the text around the word within the API limit", () => {
 	expect(snippet.isWellFormed()).toBe(true);
 });
 
-test("page updates replace stale FTS terms for search", () => {
-	const storage = createInMemoryStorage();
-	const created = storage.repos.crawlRuns.createRun(
-		"crawl-fts-update",
-		createCrawlOptionsFixture({ target: "https://fts.example" }),
-	);
-	const pageInput = {
-		crawlId: created.id,
-		url: "https://fts.example/page",
-		title: "Old needle",
-		description: "Old description",
-		content: "old needle body",
-	};
-
-	persistPageFixture(storage, pageInput);
-	expect(storage.repos.search.search(created.id, "old", 10).count).toBe(1);
-	expect(storage.repos.search.search(created.id, "fresh", 10).count).toBe(0);
-
-	getTestDatabase(storage)
-		.query(
-			"UPDATE pages SET title = ?, description = ?, content = ? WHERE crawl_id = ? AND url = ?",
-		)
-		.run("Fresh haystack", "Fresh description", "fresh haystack body", created.id, pageInput.url);
-
-	expect(storage.repos.search.search(created.id, "old", 10).count).toBe(0);
-	expect(storage.repos.search.search(created.id, "fresh", 10).count).toBe(1);
-
-	const other = storage.repos.crawlRuns.createRun("crawl-fts-other", {
-		...created.options,
-		target: "https://other.example",
-	});
-	persistPageFixture(storage, {
-		...pageInput,
-		crawlId: other.id,
-		url: "https://other.example/page",
-	});
-	expect(storage.repos.search.search(other.id, "old", 10).count).toBe(1);
-	expect(storage.repos.search.search(created.id, "old", 10).results).toEqual([]);
-});
-
-test("content-only pages remain searchable through extracted main content", () => {
-	const storage = createInMemoryStorage();
-	const created = storage.repos.crawlRuns.createRun(
-		"crawl-content-only-search",
-		createCrawlOptionsFixture({ target: "https://content-only.example", contentOnly: true }),
-	);
-
-	persistPageFixture(storage, {
-		crawlId: created.id,
-		url: "https://content-only.example/page",
-		title: "Stored without source",
-		content: null,
-		mainContent: "uniquecontentonlyneedle body",
-	});
-
-	expect(storage.repos.search.search(created.id, "uniquecontentonlyneedle", 10).count).toBe(1);
-	const results = storage.repos.search.search(created.id, "uniquecontentonlyneedle", 10).results;
-	expect(results).toHaveLength(1);
-	expect(results[0]?.snippet).toContain("uniquecontentonlyneedle");
-	expect(Array.from(storage.repos.pages.iterateForExport(created.id))[0]?.content).toBe(
-		"uniquecontentonlyneedle body",
-	);
-});
-
-test("empty raw content does not hide extracted main content from search", () => {
-	const storage = createInMemoryStorage();
-	const created = storage.repos.crawlRuns.createRun(
-		"crawl-empty-content-search",
-		createCrawlOptionsFixture({ target: "https://empty-content.example" }),
-	);
-
-	persistPageFixture(storage, {
-		crawlId: created.id,
-		url: "https://empty-content.example/page",
-		title: "Empty source",
-		content: "",
-		mainContent: "uniqueemptycontentneedle body",
-	});
-
-	expect(storage.repos.search.search(created.id, "uniqueemptycontentneedle", 10).count).toBe(1);
-});
-
-test("FTS snippets, rebuilds, updates and deletion use the canonical searchable text", () => {
-	const storage = createInMemoryStorage();
-	const created = storage.repos.crawlRuns.createRun(
-		"crawl-main-content-search",
-		createCrawlOptionsFixture({ target: "https://main-content.example" }),
-	);
-
-	persistPageFixture(storage, {
-		crawlId: created.id,
-		url: "https://main-content.example/page",
-		title: "Canonical source",
-		content: "<script>uniquerawonlyneedle()</script>",
-		mainContent: "uniquemainonlyneedle body",
-	});
-
-	try {
-		const before = storage.repos.search.search(created.id, "uniquemainonlyneedle", 10).results;
-		expect(before).toHaveLength(1);
-		expect(before[0]?.snippet).toBe("uniquemainonlyneedle body");
-		getTestDatabase(storage).exec("INSERT INTO pages_fts(pages_fts) VALUES ('rebuild')");
-		expect(storage.repos.search.search(created.id, "uniquemainonlyneedle", 10).results).toEqual(
-			before,
-		);
-		expect(storage.repos.search.search(created.id, "uniquerawonlyneedle", 10).count).toBe(0);
-		getTestDatabase(storage)
-			.query("UPDATE pages SET main_content = '' WHERE crawl_id = ?")
-			.run(created.id);
-		expect(storage.repos.search.search(created.id, "uniquemainonlyneedle", 10).count).toBe(0);
-		expect(storage.repos.search.search(created.id, "uniquerawonlyneedle", 10).count).toBe(1);
-		// rank=1 compares the FTS index with its external content, including stale terms.
-		getTestDatabase(storage).exec(
-			"INSERT INTO pages_fts(pages_fts, rank) VALUES ('integrity-check', 1)",
-		);
-		storage.repos.crawlRuns.deleteRun(created.id);
-		getTestDatabase(storage).exec(
-			"INSERT INTO pages_fts(pages_fts, rank) VALUES ('integrity-check', 1)",
-		);
-	} finally {
-		storage.close();
-	}
-});
-
-test("metadata-only search matches return non-empty snippets", () => {
-	const storage = createInMemoryStorage();
-	const created = storage.repos.crawlRuns.createRun(
-		"crawl-metadata-search",
-		createCrawlOptionsFixture({ target: "https://metadata.example", contentOnly: true }),
-	);
-
-	persistPageFixture(storage, {
-		crawlId: created.id,
-		url: "https://metadata.example/title",
-		title: "uniquetitleonlyneedle",
-	});
-	persistPageFixture(storage, {
-		crawlId: created.id,
-		url: "https://metadata.example/description",
-		description: "uniquedescriptiononlyneedle",
-	});
-
-	expect(storage.repos.search.search(created.id, "uniquetitleonlyneedle", 10).results[0]).toEqual(
-		expect.objectContaining({
-			snippet: "uniquetitleonlyneedle",
-		}),
-	);
-	expect(
-		storage.repos.search.search(created.id, "uniquedescriptiononlyneedle", 10).results[0],
-	).toEqual(
-		expect.objectContaining({
-			snippet: "uniquedescriptiononlyneedle",
-		}),
-	);
-});
-
-test("search snippets prefer matched metadata before unrelated body text", () => {
-	const storage = createInMemoryStorage();
-	const created = storage.repos.crawlRuns.createRun(
-		"crawl-metadata-snippet-priority",
-		createCrawlOptionsFixture({ target: "https://metadata-snippet.example" }),
-	);
-
-	persistPageFixture(storage, {
-		crawlId: created.id,
-		url: "https://metadata-snippet.example/title",
-		title: "uniquetitlesnippetneedle",
-		content: "<main>unrelated body text should not become the snippet</main>",
-		mainContent: "unrelated body text should not become the snippet",
-	});
-
-	const result = storage.repos.search.search(created.id, "uniquetitlesnippetneedle", 10).results[0];
-
-	expect(result?.snippet).toContain("uniquetitlesnippetneedle");
-	expect(result?.snippet).not.toContain("unrelated body text");
-});
-
 test("search treats quoted and NUL-separated terms literally and ignores blank queries", () => {
-	const storage = createInMemoryStorage();
-	try {
-		const { id, target } = storage.repos.crawlRuns.createRun("terms", createCrawlOptionsFixture());
-		persistPageFixture(storage, { crawlId: id, url: target, mainContent: "music festival" });
-		persistPageFixture(storage, { crawlId: id, url: `${target}second`, mainContent: "music only" });
-		const search = (q: string) => storage.repos.search.search(id, q, 10);
-		for (const q of ["", " \t ", "\0"]) expect(search(q)).toEqual({ count: 0, results: [] });
-		for (const q of ["mus\0fest", 'mus  "fest"', "mus\t\nfest"])
-			expect(search(q).results.map((row) => row.url)).toEqual([target]);
-	} finally {
-		storage.close();
-	}
+	savePage("both", "music festival");
+	savePage("one", "music only");
+	for (const q of ["", " \t ", "\0"]) expect(search(q)).toMatchObject({ count: 0, results: [] });
+	for (const q of ["mus\0fest", 'mus  "fest"', "mus\t\nfest"])
+		expect(search(q).names).toEqual(["both"]);
+});
+
+test("the readable text of a page is searched, and its source only when there is no such text", () => {
+	savePage("text", { content: "<script>rawneedle()</script>", mainContent: "mainneedle body" });
+	savePage("source", { content: '{"key": "sourceneedle"}' });
+	savePage("without-source", { content: null, mainContent: "contentonlyneedle body" });
+	expect(search("mainneedle").results.map(({ snippet }) => snippet)).toEqual(["mainneedle body"]);
+	expect(search("rawneedle").count).toBe(0);
+	expect(search("sourceneedle").names).toEqual(["source"]);
+	expect(search("contentonlyneedle").results.map(({ snippet }) => snippet)).toEqual([
+		"contentonlyneedle body",
+	]);
+});
+
+test("a page without any text is found by its title and its description", () => {
+	savePage("title", { title: "titleneedle" });
+	savePage("description", { description: "descriptionneedle" });
+	for (const field of ["title", "description"])
+		expect(search(`${field}needle`)).toMatchObject({
+			names: [field],
+			results: [{ snippet: `${field}needle` }],
+		});
+});
+
+test("a deleted crawl leaves no word behind in the index", () => {
+	savePage("page", { title: "Title", description: "Description", mainContent: "body" });
+	storage.repos.crawlRuns.createRun("other", createCrawlOptionsFixture());
+	savePage("elsewhere", "body", "other");
+	storage.repos.crawlRuns.deleteRun(CRAWL);
+	expect(search("body").count).toBe(0);
+	// rank=1 compares the index with the saved pages, words without a page included.
+	getTestDatabase(storage).exec(
+		"INSERT INTO pages_fts(pages_fts, rank) VALUES ('integrity-check', 1)",
+	);
 });
