@@ -44,7 +44,7 @@ test("a hostile page cannot make Chromium itself connect to a private address", 
 		},
 	});
 	try {
-		expect(await renderer.initialize()).toEqual({ dynamicEnabled: true });
+		expect(await renderer.initialize()).toBeUndefined();
 		await renderer.render("https://hostile.test/");
 	} finally {
 		await renderer.close();

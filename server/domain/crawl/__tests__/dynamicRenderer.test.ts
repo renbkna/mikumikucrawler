@@ -1104,7 +1104,7 @@ describe("dynamic renderer network contract", () => {
 			host: new BrowserHost(silentLogger, launch, () => 0),
 		});
 		try {
-			expect(await renderer.initialize()).toEqual({ dynamicEnabled: true });
+			expect(await renderer.initialize()).toBeUndefined();
 			connected = false;
 			await expect(renderer.render("https://www.youtube.com/watch?v=test")).resolves.toEqual({
 				type: "staticFallback",
@@ -1144,10 +1144,8 @@ describe("dynamic renderer network contract", () => {
 		expect(launch).toHaveBeenCalledTimes(1);
 		pendingBrowser.resolve(browser);
 
-		expect(await Promise.all([first, second])).toEqual([
-			{ dynamicEnabled: true },
-			{ dynamicEnabled: true },
-		]);
+		expect(await Promise.all([first, second])).toEqual([undefined, undefined]);
+		expect(renderer.isEnabled()).toBe(true);
 		expect(browser.newContext).toHaveBeenCalledTimes(1);
 		expect(closeContext).toHaveBeenCalledTimes(1);
 		await renderer.close();
@@ -1198,15 +1196,16 @@ describe("dynamic renderer network contract", () => {
 		const first = client(),
 			second = client();
 		expect(await Promise.all([first.initialize(), second.initialize()])).toEqual([
-			{ dynamicEnabled: true },
-			{ dynamicEnabled: true },
+			undefined,
+			undefined,
 		]);
 		expect(launch).toHaveBeenCalledTimes(1);
 		await first.close();
 		expect(close).not.toHaveBeenCalled();
 		bytes = Number.MAX_SAFE_INTEGER;
 		const blocked = client();
-		expect((await blocked.initialize()).dynamicEnabled).toBe(false);
+		expect(await blocked.initialize()).toContain("static");
+		expect(blocked.isEnabled()).toBe(false);
 		const open = mock(async () => ({}) as Page);
 		await expect(host.withPage(undefined, open, async () => true)).rejects.toThrow(
 			"memory threshold",
@@ -1270,7 +1269,8 @@ describe("dynamic renderer network contract", () => {
 		pendingBrowser.resolve(lateBrowser);
 
 		expect(closedPromptly).toBe(true);
-		await expect(launchAttempt).resolves.toMatchObject({ dynamicEnabled: false });
+		await launchAttempt;
+		expect(renderer.isEnabled()).toBe(false);
 		expect(closeBrowser).toHaveBeenCalledTimes(1);
 	});
 
@@ -1428,7 +1428,7 @@ async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
 		),
 	});
 	try {
-		expect(await renderer.initialize()).toEqual({ dynamicEnabled: true });
+		expect(await renderer.initialize()).toBeUndefined();
 	} catch (error) {
 		await renderer.close();
 		throw error;
@@ -1935,7 +1935,7 @@ test.each([
 		} finally {
 			await renderer.close();
 		}
+		expect(await renderer.initialize()).toBeUndefined();
 		expect(renderer.isEnabled()).toBe(false);
-		expect(await renderer.initialize()).toEqual({ dynamicEnabled: false });
 	},
 );

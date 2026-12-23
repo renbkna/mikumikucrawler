@@ -376,11 +376,9 @@ export class CrawlRuntime {
 		await this.seedInitialQueue();
 		signal.throwIfAborted();
 		if (this.queue.pendingCount > 0) {
-			const initResult = await raceAbort(this.dynamicRenderer.initialize(signal), signal);
+			const warning = await raceAbort(this.dynamicRenderer.initialize(signal), signal);
 			signal.throwIfAborted();
-			if (!initResult.dynamicEnabled && initResult.fallbackLog) {
-				this.publish("crawl.log", { message: initResult.fallbackLog, level: "warn" });
-			}
+			if (warning) this.publish("crawl.log", { message: warning, level: "warn" });
 		}
 		// A fallback notification can synchronously initiate shutdown.
 		signal.throwIfAborted();

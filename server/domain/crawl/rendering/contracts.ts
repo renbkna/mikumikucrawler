@@ -1,8 +1,3 @@
-export interface InitializeResult {
-	dynamicEnabled: boolean;
-	fallbackLog?: string;
-}
-
 export interface RenderedSnapshot {
 	content: string;
 	analysisHtml?: string;
@@ -67,6 +62,7 @@ export interface DocumentRenderer {
 }
 
 export interface CrawlRenderer extends DocumentRenderer {
-	initialize(signal?: AbortSignal): Promise<InitializeResult>;
+	/** Returns what to tell the user when the browser cannot start. */
+	initialize(signal?: AbortSignal): Promise<string | undefined>;
 	close(): Promise<void>;
 }

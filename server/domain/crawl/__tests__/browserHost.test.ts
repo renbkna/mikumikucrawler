@@ -110,9 +110,7 @@ test("launch failure disables rendering for the rest of that crawl and releases 
 			},
 		},
 	});
-	const initialized = await renderer.initialize();
-	expect(initialized.dynamicEnabled).toBe(false);
-	expect(initialized.fallbackLog).toContain("static");
+	expect(await renderer.initialize()).toContain("static");
 	expect(renderer.isEnabled()).toBe(false);
 	expect(await renderer.render("https://example.com/")).toEqual({
 		type: "staticFallback",
@@ -215,7 +213,8 @@ test("cancelling one renderer during a shared launch releases only its own lease
 			},
 		});
 	const disabled = create(false);
-	expect(await disabled.initialize()).toEqual({ dynamicEnabled: false });
+	expect(await disabled.initialize()).toBeUndefined();
+	expect(disabled.isEnabled()).toBe(false);
 	expect(await disabled.render("https://example.com/")).toEqual({
 		type: "staticFallback",
 		reason: "renderer-unavailable",
@@ -229,7 +228,8 @@ test("cancelling one renderer during a shared launch releases only its own lease
 	abort.abort(new Error("first stopped"));
 	await expect(withdrawn).rejects.toThrow("first stopped");
 	gate.resolve(browser);
-	expect(await remaining).toEqual({ dynamicEnabled: true });
+	expect(await remaining).toBeUndefined();
+	expect(second.isEnabled()).toBe(true);
 	expect(first.isEnabled()).toBe(false);
 	expect(launch).toHaveBeenCalledTimes(1);
 	expect(close).not.toHaveBeenCalled();
@@ -295,7 +295,7 @@ test("canceling a stalled page creation closes its context and leaves the shared
 	});
 	const controller = new AbortController();
 	try {
-		expect(await renderer.initialize()).toEqual({ dynamicEnabled: true });
+		expect(await renderer.initialize()).toBeUndefined();
 		fixture.closeContext.mockClear();
 		fixture.newPage.mockImplementationOnce(async () => {
 			started.resolve();
@@ -314,4 +314,45 @@ test("canceling a stalled page creation closes its context and leaves the shared
 	} finally {
 		await renderer.close();
 	}
+});
+
+test("a relaunch that is refused turns rendering off at once and leaves no Chromium behind", async () => {
+	const crashed = browserFixture();
+	let connected = true;
+	crashed.browser.isConnected = () => connected;
+	const closing = Promise.withResolvers<void>();
+	crashed.close.mockImplementationOnce(() => closing.promise);
+	const second = browserFixture();
+	const launch = mock(async () => second.browser);
+	launch.mockResolvedValueOnce(crashed.browser);
+	let bytes = 0;
+	const host = new BrowserHost(silentLogger, launch, () => bytes);
+	const renderer = new DynamicRenderer({
+		enabled: true,
+		host,
+		logger: silentLogger,
+		httpClient: {
+			fetch: async () => {
+				throw new Error("Unexpected request");
+			},
+		},
+	});
+	const unavailable = { type: "staticFallback", reason: "renderer-unavailable" } as const;
+	expect(await renderer.initialize()).toBeUndefined();
+
+	connected = false;
+	bytes = Number.MAX_SAFE_INTEGER;
+	const refused = renderer.render("https://example.com/1");
+	await Bun.sleep(0);
+	// Memory recovers while the crashed browser is still being cleared away.
+	bytes = 0;
+	const next = renderer.render("https://example.com/2");
+	await Bun.sleep(0);
+	closing.resolve();
+
+	expect(await refused).toEqual(unavailable);
+	expect(await next).toEqual(unavailable);
+	expect(renderer.isEnabled()).toBe(false);
+	expect(launch).toHaveBeenCalledTimes(1);
+	await expect(host.connect()).rejects.toThrow("no active crawls");
 });

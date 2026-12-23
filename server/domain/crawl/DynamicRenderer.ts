@@ -22,7 +22,6 @@ import type {
 	CrawlRenderer,
 	DocumentNavigation,
 	DynamicRenderAttempt,
-	InitializeResult,
 } from "./rendering/contracts.js";
 import { MainDocument } from "./rendering/mainDocument.js";
 import {
@@ -54,20 +53,22 @@ export interface DynamicRendererDependencies {
 	host?: BrowserHost;
 }
 
+type RendererState =
+	/** Rendering was asked for and nothing has needed the browser yet. */
+	| { phase: "idle" }
+	| { phase: "open"; release(): Promise<void>; browser: Browser | null }
+	/** Rendering was not asked for, failed, or was closed. This is final. */
+	| { phase: "off"; released: Promise<void> };
+
 export class DynamicRenderer implements CrawlRenderer {
 	private readonly logger: Logger;
 	private readonly httpClient: HttpClient;
 	private readonly localSeedUrl: string | undefined;
 	private readonly host: BrowserHost;
-	private releaseHost: (() => Promise<void>) | undefined;
-	private browser: Browser | null = null;
-	private enabled: boolean;
-
-	private closePromise: Promise<void> | null = null;
-	private closed = false;
+	private state: RendererState;
 
 	constructor(deps: DynamicRendererDependencies) {
-		this.enabled = deps.enabled;
+		this.state = deps.enabled ? { phase: "idle" } : { phase: "off", released: Promise.resolve() };
 		this.logger = deps.logger;
 		this.httpClient = deps.httpClient;
 		this.localSeedUrl = deps.localSeedUrl;
@@ -75,48 +76,42 @@ export class DynamicRenderer implements CrawlRenderer {
 	}
 
 	isEnabled(): boolean {
-		return this.enabled;
+		return this.state.phase !== "off";
 	}
 
-	private disableDynamic(reason: string): void {
-		this.enabled = false;
-		this.logger.warn(reason);
-	}
-
-	async initialize(signal?: AbortSignal): Promise<InitializeResult> {
-		if (this.closed) return { dynamicEnabled: false };
+	async initialize(signal?: AbortSignal): Promise<string | undefined> {
+		if (!this.isEnabled()) return undefined;
 		signal?.throwIfAborted();
-		if (!this.isEnabled()) {
-			return { dynamicEnabled: false };
-		}
 
 		using _closeOnAbort = onAbort(signal, () => void this.close());
 		try {
 			await this.connect(signal);
 			signal?.throwIfAborted();
-			return { dynamicEnabled: this.isEnabled() };
+			return undefined;
 		} catch (err) {
 			signal?.throwIfAborted();
-			await this.closeResources();
-			this.disableDynamic(`Failed to launch Playwright: ${getErrorMessage(err)}`);
-			return {
-				dynamicEnabled: false,
-				fallbackLog: "Falling back to static crawling: dynamic renderer failed to start",
-			};
+			await this.turnOff();
+			this.logger.warn(`Failed to launch Playwright: ${getErrorMessage(err)}`);
+			return "Falling back to static crawling: dynamic renderer failed to start";
 		}
 	}
 
-	private async connect(signal?: AbortSignal) {
-		this.releaseHost ??= this.host.retain();
-		const browser = await this.host.connect(signal);
-		if (!this.closed) this.browser = browser;
+	/** Makes sure that an open renderer has a running browser, launched again if it went away. */
+	private async connect(signal?: AbortSignal): Promise<void> {
+		if (this.state.phase === "idle")
+			this.state = { phase: "open", release: this.host.retain(), browser: null };
+		if (this.state.phase === "off" || this.state.browser?.isConnected()) return;
+		// A renderer that is turned off meanwhile has let go of this object.
+		const { state } = this;
+		state.browser = await this.host.connect(signal);
 	}
 
 	private async openPage(signal?: AbortSignal): Promise<Page> {
-		const browser = this.browser;
-		if (!browser) {
-			throw new Error("Cannot open a page before the browser is initialized");
+		const { state } = this;
+		if (state.phase !== "open" || !state.browser) {
+			throw new Error("Cannot open a page without a browser");
 		}
+		const { browser } = state;
 
 		const createPage = async () => {
 			const context = await browser.newContext(createDynamicBrowserContextOptions());
@@ -143,7 +138,7 @@ export class DynamicRenderer implements CrawlRenderer {
 			},
 			signal,
 			{
-				isCurrent: () => !this.closed && this.browser === browser,
+				isCurrent: () => this.state === state && state.browser === browser,
 				close: (page) => this.closePageSafely(page),
 			},
 		);
@@ -187,17 +182,14 @@ export class DynamicRenderer implements CrawlRenderer {
 		signal?.throwIfAborted();
 		if (!this.isEnabled()) return RENDERER_UNAVAILABLE;
 
-		if (!this.browser?.isConnected()) {
-			try {
-				await this.connect(signal);
-			} catch (err) {
-				signal?.throwIfAborted();
-				await this.closeResources();
-				this.disableDynamic(`Failed to relaunch Playwright: ${getErrorMessage(err)}`);
-				return RENDERER_UNAVAILABLE;
-			}
+		try {
+			await this.connect(signal);
+		} catch (err) {
+			signal?.throwIfAborted();
+			await this.turnOff();
+			this.logger.warn(`Failed to relaunch Playwright: ${getErrorMessage(err)}`);
 		}
-		if (!this.browser) return RENDERER_UNAVAILABLE;
+		if (!this.isEnabled()) return RENDERER_UNAVAILABLE;
 
 		return this.host.withPage(
 			signal,
@@ -362,16 +354,15 @@ export class DynamicRenderer implements CrawlRenderer {
 	}
 
 	async close(): Promise<void> {
-		this.closed = true;
-		this.enabled = false;
-		this.closePromise ??= this.closeResources();
-		return this.closePromise;
+		await this.turnOff();
 	}
 
-	private async closeResources(): Promise<void> {
-		this.browser = null;
-		const release = this.releaseHost;
-		this.releaseHost = undefined;
-		await release?.();
+	/** Ends rendering for this crawl at once, and settles when the browser was released. */
+	private turnOff(): Promise<void> {
+		if (this.state.phase !== "off") {
+			const released = this.state.phase === "open" ? this.state.release() : Promise.resolve();
+			this.state = { phase: "off", released };
+		}
+		return this.state.released;
 	}
 }

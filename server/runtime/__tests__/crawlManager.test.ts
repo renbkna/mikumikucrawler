@@ -97,7 +97,7 @@ function createCleanupControlledRenderer(
 ): CrawlRenderer {
 	return {
 		isEnabled: () => false,
-		initialize: async () => ({ dynamicEnabled: false }),
+		initialize: async () => undefined,
 		render: async () => ({ type: "staticFallback", reason: "renderer-unavailable" }),
 		close: async () => {
 			closeStarted.resolve();
@@ -2158,9 +2158,9 @@ describe("crawl manager contract", () => {
 					isEnabled: () => enabled,
 					initialize: async () => {
 						initializations += 1;
-						if (!scenario.startFails) return { dynamicEnabled: true };
+						if (!scenario.startFails) return undefined;
 						enabled = false;
-						return { dynamicEnabled: false, fallbackLog: "Falling back to static crawling" };
+						return "Falling back to static crawling";
 					},
 					render: async () => ({ type: "staticFallback", reason: "renderer-unavailable" }),
 					close: async () => {},
@@ -2382,7 +2382,7 @@ test.each(["force", "shutdown"] as const)(
 		const id = "launching";
 		storage.repos.crawlRuns.createRun(id, { ...createOptions(), dynamic: true });
 		const started = Promise.withResolvers<void>();
-		const launch = Promise.withResolvers<{ dynamicEnabled: boolean }>();
+		const launch = Promise.withResolvers<undefined>();
 		const stream = trackedEventStream();
 		const frames: string[] = [];
 		stream.subscribe(id, (event) => frames.push(event.type));
@@ -2413,7 +2413,7 @@ test.each(["force", "shutdown"] as const)(
 			});
 			expect(storage.repos.crawlQueue.listPending(id)).toHaveLength(action === "force" ? 0 : 1);
 		} finally {
-			launch.resolve({ dynamicEnabled: true });
+			launch.resolve(undefined);
 			storage.close();
 		}
 	},
@@ -2423,7 +2423,7 @@ test("shutdown during pending startup does not launch a renderer after its owner
 	const storage = createInMemoryStorage();
 	const id = "before-renderer";
 	storage.repos.crawlRuns.createRun(id, { ...createOptions(), dynamic: true });
-	const initialize = mock(async () => ({ dynamicEnabled: true }));
+	const initialize = mock(async () => undefined);
 	const runtime = runtimeFor(storage, id, trackedEventStream(), successfulHtmlHttpClient, {
 		dynamicRenderer: {
 			isEnabled: () => true,
