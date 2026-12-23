@@ -4,14 +4,26 @@ Report: written at the end. Until then this file is the working memory.
 
 ## The idea
 
-**The crawl is her hair: every page hangs at the end of its own strand, and when the crawl is over she braids the site and sings it.**
+**The crawl is hair: every page hangs at the end of its own strand, and a finished crawl is braided into one plait that belongs to that site alone.**
 
 ## Decisions
 
-- The singer is an original character, Tadori ("following a trail"), not Hatsune Miku. Miku is a copyrighted character, so I don't draw her. The app name, the bundled song and its credits stay.
-- The lead session asked for Miku and pointed to Crypton's terms: <https://piapro.net/intl/en_for_creators.html>, <https://piapro.jp/license/pcl/summary>. I have not verified them. Ren decides what artwork to use. Her drawing code is only in `src/singer/`.
-- One renderer, Canvas 2D, for the singer, the cinema and the map. No WebGL and no graphics library, so nothing depends on a graphics card.
-- Colours: persimmon field, warm black hair, white coat, amber for what is lit, lacquer red that darkens with depth, a white reading surface.
+- Ren chose Hatsune Miku as the singer. This session doesn't draw her, because she is a well-known copyrighted character. Another session adds her. This one builds only the map, scenes and screens that need no character.
+- The original singer I had started, Tadori, does not go into the app.
+- Terms Ren passed on, which I have not opened: <https://piapro.net/intl/en_for_creators.html>, <https://piapro.jp/license/character_guideline>. Ren asked for the credit line, "unofficial fan work", and her artwork marked CC BY-NC 3.0, outside the MIT licence. That comes with the artwork.
+
+## Handed over for the character
+
+- `src/singer/mane.ts`: hair physics. Strands follow any drawn curve and settle to rest.
+- `src/singer/performer.ts`, `pose.ts`: springs between poses, expressions, blinking, gaze, cloth.
+- `src/singer/geometry.ts`: splines and ribbons.
+- `src/singer/draw.ts`, `src/scenes/lobby.ts`: the drawing of Tadori and her first screen. Nothing imports them. Replace or delete them.
+- `src/scenes/stage.ts`, `SceneCanvas.tsx`: the canvas loop. It draws only while something moves, lowers its own resolution and frees its memory.
+
+## Look
+
+- One renderer, Canvas 2D, for the cinema and the map. No WebGL and no graphics library, so nothing depends on a graphics card.
+- Every colour is a token in `src/styles/theme.css`, so the session that adds Miku can tune one file.
 
 ## Measured
 
@@ -23,6 +35,8 @@ Report: written at the end. Until then this file is the working memory.
 
 ## Next
 
-1. First screen, then the monitor with the strand map.
-2. Cinema, end of a crawl, the braid and the song of the site.
-3. Other screens, README, docs, pictures, credits.
+1. The strand map and the monitor.
+2. The cinema without a character: address, count, beam, landing in the monitor.
+3. The end of a crawl and the braid.
+4. First screen, settings, saved crawls, inspector, dialogs, messages, with a marked place for the singer.
+5. README, docs, pictures, credits.
