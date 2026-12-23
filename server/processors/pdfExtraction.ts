@@ -24,7 +24,8 @@ export async function extractPdf(bytes: Uint8Array): Promise<ProcessedContent> {
 		throw new Error("Invalid PDF header");
 	const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
 	const loading = getDocument({
-		data: bytes,
+		// pdf.js refuses a Buffer, although it is a Uint8Array.
+		data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
 		cMapUrl: pdfjsData("cmaps"),
 		cMapPacked: true,
 		standardFontDataUrl: pdfjsData("standard_fonts"),

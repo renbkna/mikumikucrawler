@@ -29,16 +29,19 @@ limit is ten in local development and five in production, on Render and in
 other environments. static HTTP requests do not consume browser slots.
 page delays, robots rules and memory checks still apply.
 
-the browser closes after the last dynamic crawl. text extraction runs on up to
-two workers for HTML and JSON and one for PDF, so a long document doesn't hold
-up the server. workers retire after 15 idle seconds. a PDF that takes longer
-than 30 seconds to read fails.
+the browser closes after the last dynamic crawl. separate worker processes read
+the documents, up to two for HTML and JSON and one for PDF, so a document can
+neither hold up the server nor fill its memory. it fails when reading takes
+longer than 5 seconds, or 30 for a PDF, or when its worker reaches 512 MiB.
+HTML that grows beyond 100,000 elements or 500,000 attributes fails as well.
+workers end after 15 idle seconds and usually take 70 to 200 MiB each.
 
 `MEMORY_THRESHOLD_MB` defaults to 600 MiB (350 on Render). before launching
-Chromium or opening a page, the server checks process RSS and, in Docker and
-Podman, the container's memory counter when available. at the threshold it
-falls back to static fetching. already running pages can still grow, so set
-a container limit and leave headroom for the browser.
+Chromium or opening a page, the server checks its own RSS, without workers and
+browser, and, in Docker and Podman, the container's memory counter when
+available. at the threshold it falls back to static fetching. already running
+pages can still grow, so set a container limit and leave headroom for the
+browser and the workers.
 
 with JavaScript rendering on, Chromium can proceed immediately if the page is
 readable. on initially empty pages or after dismissing a consent prompt, it

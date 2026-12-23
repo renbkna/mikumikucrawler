@@ -1,23 +1,18 @@
 import { spyOn, vi } from "bun:test";
 import { setImmediate as eventLoopTurn } from "node:timers/promises";
-import { Worker } from "node:worker_threads";
 import { type CrawlOptions, isActiveCrawlStatus } from "../../shared/contracts/index.js";
+import * as extractionPool from "../processors/extractionPool.js";
 import { crawlOptions, type SiteRoutes, startScenario } from "./crawlFixture.js";
 import { createInMemoryStorage } from "./storageFixture.js";
 
-/** Documents are read by real threads, which no fake clock moves. This counts the unanswered ones. */
-function watchThreads() {
-	const reading = new Set<Worker>();
-	const send = Worker.prototype.postMessage;
-	const spy = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
-		this: Worker,
-		...message
-	) {
-		const done = () => void reading.delete(this);
-		reading.add(this);
-		this.once("message", done);
-		this.once("exit", done);
-		send.apply(this, message);
+/** Documents are read by real processes, which no fake clock moves. This counts the unread ones. */
+function watchReading() {
+	const reading = new Set<Promise<unknown>>();
+	const { extractDocument } = extractionPool;
+	const spy = spyOn(extractionPool, "extractDocument").mockImplementation((...document) => {
+		const read = extractDocument(...document).finally(() => reading.delete(read));
+		reading.add(read);
+		return read;
 	});
 	return { reading, [Symbol.dispose]: () => spy.mockRestore() };
 }
@@ -31,7 +26,7 @@ export function startQueuedCrawl(
 	queued: readonly [string, ...string[]],
 	overrides: Partial<CrawlOptions> = {},
 ) {
-	const threads = watchThreads();
+	const documents = watchReading();
 	vi.useFakeTimers({ now: Date.UTC(2030, 0, 1) });
 	// The monotonic clock restarts at zero, which the caches take for "never expires".
 	vi.advanceTimersByTime(1);
@@ -75,7 +70,7 @@ export function startQueuedCrawl(
 	/** Lets everything that does not wait for a timer finish, such as reading a response body. */
 	async function settleRealWork(): Promise<void> {
 		for (let quiet = 0; quiet < 20; quiet++) {
-			if (threads.reading.size > 0) quiet = 0;
+			if (documents.reading.size > 0) quiet = 0;
 			await eventLoopTurn();
 		}
 	}
@@ -113,7 +108,7 @@ export function startQueuedCrawl(
 		pending: () => crawlQueue.listPending(id),
 		async [Symbol.asyncDispose]() {
 			vi.useRealTimers();
-			threads[Symbol.dispose]();
+			documents[Symbol.dispose]();
 			await scenario[Symbol.asyncDispose]();
 		},
 	};

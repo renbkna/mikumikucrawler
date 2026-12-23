@@ -47,6 +47,15 @@ export const REQUEST_CONSTANTS = {
 	MAX_TEXT_DOCUMENT_BYTES: 2 * 1024 * 1024,
 } as const;
 
+/** Documents are read by worker processes, so that no document can fill the server's memory. */
+export const EXTRACTION_CONSTANTS = {
+	/**
+	 * Resident memory at which a worker is ended and its document fails (512 MiB). A scanned book
+	 * of 50 MB takes about 300 MiB, 130 MiB of it for the worker itself.
+	 */
+	MAX_WORKER_BYTES: 512 * 1024 * 1024,
+} as const;
+
 /** PDF processing limits to prevent resource exhaustion */
 export const PDF_CONSTANTS = {
 	/** Maximum number of pages to process per PDF (prevents memory exhaustion) */

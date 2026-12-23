@@ -1,4 +1,6 @@
-import { deflateSync } from "node:zlib";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import { createDeflate, deflateSync } from "node:zlib";
 
 type AddObject = (body: string) => string;
 /** Adds the font's objects to the file and returns the reference that pages use. */
@@ -34,18 +36,21 @@ export const cjkFont =
 
 const DEFAULT_FONTS = { F1: standardFont("Helvetica"), F2: standardFont("Helvetica-Bold") };
 
-const stream = (operators: string, entries = "") => {
-	const data = deflateSync(Buffer.from(operators, "latin1")).toString("latin1");
+const stream = (operators: string | Buffer, entries = "") => {
+	const deflated =
+		typeof operators === "string" ? deflateSync(Buffer.from(operators, "latin1")) : operators;
+	const data = deflated.toString("latin1");
 	return `<< ${entries} /Length ${data.length} /Filter /FlateDecode >>\nstream\n${data}\nendstream`;
 };
 
 /**
- * A small valid PDF. Each entry of `pages` holds the drawing operators of one page.
+ * A small valid PDF. Each entry of `pages` holds the drawing operators of one page. A buffer holds
+ * them already deflated.
  * F1 is Helvetica and F2 is Helvetica-Bold unless `fonts` names others. A page draws an entry of
  * `forms`, a drawing kept apart from the page, with `/Name Do`.
  */
 export function pdfDocument(
-	pages: string[],
+	pages: Array<string | Buffer>,
 	{
 		fonts = DEFAULT_FONTS,
 		forms = {},
@@ -62,7 +67,7 @@ export function pdfDocument(
 	});
 	const resources = `<< ${fontResources} /XObject << ${formNames.join(" ")} >> >>`;
 	// Pages with the same drawing share one stream, so a long document stays a small file.
-	const streams = new Map<string, string>();
+	const streams = new Map<string | Buffer, string>();
 	const kids = pages.map((page) => {
 		const content = streams.get(page) ?? add(stream(page));
 		streams.set(page, content);
@@ -89,5 +94,12 @@ export function pdfDocument(
 export const pdfPage = (text: string) => `BT /F1 12 Tf 72 700 Td (${text}) Tj ET`;
 
 /** A map or CAD sheet: seconds of parsing in a file of a few kilobytes, and almost no text. */
-export const drawingPdf = () =>
-	pdfDocument(Array(60).fill(`${"10 10 m 20 20 l S\n".repeat(200_000)} ${pdfPage("Map")}`));
+export const drawingPdf = (sheets = 60) =>
+	pdfDocument(Array(sheets).fill(`${"10 10 m 20 20 l S\n".repeat(200_000)} ${pdfPage("Map")}`));
+
+/** One line of text and `mebibytes` of blanks after it, in a file a thousand times smaller. */
+export async function inflatingPdf(mebibytes: number) {
+	const blanks = Array(mebibytes).fill(Buffer.alloc(2 ** 20, " "));
+	const operators = Readable.from([Buffer.from(pdfPage("Text")), ...blanks]);
+	return pdfDocument([await buffer(operators.pipe(createDeflate()))]);
+}
