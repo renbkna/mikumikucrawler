@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { documentKind } from "../documentKind";
+import { documentKind, parseContentType } from "../documentKind";
 import { documentLinks, resolveDocumentBase } from "../links";
 import { hiddenInlineStyle } from "../reading";
 
@@ -19,6 +19,20 @@ test("acquisition, extraction and inspection agree on response media types", () 
 		expect(documentKind(type), type).toBe(kind);
 		expect(documentKind(`  ${type.toUpperCase()} ; charset=utf-8`), type).toBe(kind);
 	}
+});
+
+// Cases from https://fetch.spec.whatwg.org/#concept-header-extract-mime-type and Chromium's reading of quotes.
+test.each([
+	["text/html;charset=gbk, text/html", "text/html", "gbk"],
+	["text/html, TEXT/HTML; Charset=UTF-8", "text/html", "UTF-8"],
+	["text/html;charset=gbk, text/html;charset=utf-8", "text/html", "utf-8"],
+	["text/plain;charset=gbk, text/html", "text/html", ""],
+	["text/html;charset=gbk, */*, , broken", "text/html", "gbk"],
+	['text/html; title="a, text/plain; b"; charset="utf-8"', "text/html", "utf-8"],
+	["text/html; charset='utf-8'", "text/html", "utf-8"],
+	["", "", ""],
+])("reads the Content-Type %j", (value, mediaType, charset) => {
+	expect(parseContentType(value)).toEqual({ mediaType, charset });
 });
 
 const page = "https://example.com/docs/index.html";

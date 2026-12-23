@@ -1,4 +1,5 @@
 import { getEncoding } from "encoding-sniffer";
+import { parseContentType } from "../../shared/documentKind.js";
 
 /** How far a head is searched. Decoding runs in the server's thread, and a document can be hostile. */
 const MAX_HEAD_BYTES = 256 * 1024;
@@ -57,7 +58,7 @@ function headMetaTags(html: string): string {
  * The encoding of an HTML document: a byte order mark, the HTTP charset, a declaration in the
  * first 1024 bytes, one later in the head, UTF-8.
  */
-function htmlEncoding(bytes: Uint8Array, httpCharset: string | undefined): string {
+function htmlEncoding(bytes: Uint8Array, httpCharset: string): string {
 	const head = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.length, MAX_HEAD_BYTES));
 	const tags = headMetaTags(head.toString("latin1"));
 	const declaredInHead = getEncoding(Buffer.from(tags, "latin1"), {
@@ -76,9 +77,8 @@ export function decodeDocument(
 	contentType: string,
 	kind: "html" | "json",
 ): string {
-	const match = /(?:^|;)\s*charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]*))/i.exec(contentType);
-	const httpCharset = match?.[1] ?? match?.[2] ?? match?.[3];
-	const encoding = kind === "html" ? htmlEncoding(bytes, httpCharset) : httpCharset;
+	const { charset } = parseContentType(contentType);
+	const encoding = kind === "html" ? htmlEncoding(bytes, charset) : charset;
 	if (encoding) {
 		try {
 			return new TextDecoder(encoding).decode(bytes);
