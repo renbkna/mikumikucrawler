@@ -22,6 +22,14 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - If the answer to a launch or resume got lost, the crawl ran on without any control in the app. Now the app finds it again.
 - A client that read a lot could no longer press Pause. Reads and commands have separate limits now.
 
+**Rendered pages**
+
+- A page that opened a pop-up could end the whole server process. Now pop-ups load nothing, and no late answer can end the process.
+- One response that never ends, such as a live chat, withheld all other scripts of a page. Apps that load parts with their own CSS (Vite) stayed empty. Both render now.
+- The crawler pressed buttons like "Accept invitation" when a page mentioned cookie settings. Now it presses only the accept button of a visible cookie prompt.
+- Leftover downloads stop once a page is saved. Collapsed `<details>` are searchable.
+- Ctrl+C saves a running crawl while Chromium is open. Closing the terminal ends the server.
+
 **Politeness**
 
 - Every request, redirects included, asks one owner right before it leaves (`HostSchedule.ts`). 2.0.0 could send several pages at once after a slow robots.txt, and redirects could starve until pages failed.
@@ -52,7 +60,7 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Running: rendering (pop-ups, stalled bodies, consent, app chunks), then the settled fixes of the client and politeness lanes.
+2. Running: a second agent reviews the rendering fixes.
 3. Running: memory limits for hostile HTML and PDF files, and the smaller gaps in text extraction.
 4. Then: robots.txt limits, shutdown with a vanished client, the architecture plan (one owner per decision between fetch, pipeline, queue and storage), measurements on a quiet machine, large test files split, docs.
 
@@ -100,7 +108,8 @@ I can't send you messages: that needs the owner's approval on their own device. 
 3. **Export format, unchanged.** `crawledAt` has no time zone, and Excel shows Japanese CSV files garbled because the file lacks a UTF-8 mark. I recommend changing both, but scripts that read your exports would notice.
 4. **Crawl delays above 60 s** are capped at 60 s, which is still faster than such a site asks for. Obeying any delay could make a crawl take days.
 5. **One new log line** in Activity: "Postponed: … asked to wait …". Please check the wording.
-6. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
+6. **Rendered pages, four choices.** Pop-ups are refused. A page that redirects by script to an address your settings exclude is saved as it looked before. Cookie prompts inside embedded frames are left alone. Closing the terminal ends the server at once, and the next start recovers the crawl. I recommend all four.
+7. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
 
 ## Learned
 
