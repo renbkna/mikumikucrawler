@@ -115,3 +115,26 @@ test.serial("a host closed by Retry-After is not asked for its robots.txt either
 		[60_000, "/new"],
 	]);
 });
+
+test.serial("a redirect follows the rules that a robots.txt has after its deadline", async () => {
+	let answer = refuse(503, 30);
+	await using crawl = startQueuedCrawl(
+		{
+			"/start": () => redirect(`${OTHER}/private`),
+			[`${OTHER}/robots.txt`]: () => answer(),
+			[`${OTHER}/private`]: json,
+		},
+		[`${SITE}/start`],
+	);
+	await crawl.advanceTo(1000);
+	answer = () => new Response("User-agent: *\nDisallow: /private");
+	expect(await crawl.finish()).toMatchObject({
+		status: "completed",
+		counters: { successCount: 0, skippedCount: 1 },
+	});
+	expect(crawl.requests).toEqual([
+		[0, "/start"],
+		[0, `${OTHER}/robots.txt`],
+		[30_000, `${OTHER}/robots.txt`],
+	]);
+});

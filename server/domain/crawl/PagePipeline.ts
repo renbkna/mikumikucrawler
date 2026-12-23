@@ -138,7 +138,7 @@ export class PagePipeline {
 		attempt: Attempt,
 		acquired: AbortSignal,
 	): DocumentNavigation {
-		const { options, state, hosts } = this.deps;
+		const { options, state } = this.deps;
 		return {
 			onRedirect(url) {
 				attempt.redirectUrl = url;
@@ -175,11 +175,6 @@ export class PagePipeline {
 							),
 						);
 					}
-					// The lookup of robots.txt is a request to the same host.
-					while (hosts.closedUntil(host) > Date.now()) {
-						const until = hosts.closedUntil(host);
-						await this.hold(attempt, host, { type: "closed", until }, signal);
-					}
 					await this.checkRobots(attempt, destination, url, signal);
 				}
 				await this.takeTurn(attempt, host, signal);
@@ -190,14 +185,38 @@ export class PagePipeline {
 		};
 	}
 
+	/**
+	 * Asks for the rules while the host takes requests, because the lookup is one too. When the
+	 * answer itself closes the host, a go-ahead is out of date by the time the host opens again.
+	 */
+	private async readRobots(
+		attempt: Attempt,
+		destination: CrawlUrlIdentity,
+		signal: AbortSignal,
+		evaluation?: { allowLocalhostOnInitialRequest?: boolean },
+	) {
+		const { hosts } = this.deps;
+		const host = destination.domainBudgetKey;
+		for (;;) {
+			const until = hosts.closedUntil(host);
+			if (until > Date.now()) {
+				await this.hold(attempt, host, { type: "closed", until }, signal);
+				continue;
+			}
+			const robots = await this.robots.evaluate(destination, signal, evaluation);
+			signal.throwIfAborted();
+			const refused = robots.type === "disallowed" || robots.type === "blocked";
+			if (refused || hosts.closedUntil(host) <= Date.now()) return robots;
+		}
+	}
+
 	private async checkRobots(
 		attempt: Attempt,
 		destination: CrawlUrlIdentity,
 		url: string,
 		signal: AbortSignal,
 	): Promise<void> {
-		const robots = await this.robots.evaluate(destination, signal);
-		signal.throwIfAborted();
+		const robots = await this.readRobots(attempt, destination, signal);
 		if (robots.type === "blocked") {
 			throw new OutboundPolicyError("crawl-policy", robots.reason);
 		}
@@ -339,10 +358,9 @@ export class PagePipeline {
 		}
 
 		const identity = requireCrawlUrlIdentity(item.url);
-		const robots = await this.robots.evaluate(identity, signal, {
+		const robots = await this.readRobots(attempt, identity, signal, {
 			allowLocalhostOnInitialRequest: item.url === this.deps.localSeedUrl,
 		});
-		signal.throwIfAborted();
 		if (robots.type === "blocked") {
 			return this.finishWithoutPage(
 				"failure",
