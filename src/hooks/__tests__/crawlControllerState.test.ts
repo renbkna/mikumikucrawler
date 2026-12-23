@@ -582,6 +582,37 @@ describe("crawl controller state", () => {
 		expect(effects).toEqual([{ type: "toast", level: "error", message: "pause failed" }]);
 	});
 
+	test("a crawl that no longer exists ends in place and frees the controls", () => {
+		const state = active({
+			pendingCommand: "stop",
+			lastSequence: 7,
+			stats: counters(3),
+			crawledPages: [page(1)],
+			storedPageCount: 1,
+			queueStats: { activeRequests: 1, queueLength: 2, elapsedTime: 3, pagesPerSecond: 1 },
+		});
+		const missing = {
+			type: "activeCrawlMissing",
+			crawlId: "crawl-1",
+			reason: "Crawl not found",
+		} as const;
+		const ended = reduce(state, missing).state;
+		expect(ended).toMatchObject({
+			runPhase: "stopped",
+			stopReason: "Crawl not found",
+			pendingCommand: null,
+			queueStats: null,
+			stats: counters(3),
+			crawledPages: [page(1)],
+			storedPageCount: 1,
+		});
+		expect(getCrawlCommandAvailability(ended).canStart).toBe(true);
+
+		expect(reduce(state, { ...missing, crawlId: "crawl-2" }).state).toBe(state);
+		const completed = active({ runPhase: "completed" });
+		expect(reduce(completed, missing).state).toBe(completed);
+	});
+
 	test("clears command identity on matching completion and reports matching failures", () => {
 		const pending = active({ pendingCommand: "stop" });
 		expect(reduce(pending, { type: "commandSucceeded", kind: "start" }).state).toBe(pending);

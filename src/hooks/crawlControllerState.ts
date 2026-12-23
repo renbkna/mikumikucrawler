@@ -294,6 +294,7 @@ export type CrawlControllerAction =
 	| { type: "crawlAccepted"; kind: "start"; data: CrawlSummary | CrawlRecoverySnapshot }
 	| { type: "crawlAccepted"; kind: "resume"; data: CrawlRecoverySnapshot }
 	| { type: "sseEventReceived"; envelope: CrawlEventEnvelope }
+	| { type: "activeCrawlMissing"; crawlId: string; reason: string }
 	| { type: "resumableSessionDeleted" | "resumableSessionUnavailable"; sessionId: string }
 	| ResumableSessionsAction;
 
@@ -576,6 +577,16 @@ function reduceState(
 				? synchronizeSnapshot(next, data)
 				: synchronizeCrawlSummary(next, crawl);
 		}
+		case "activeCrawlMissing":
+			if (state.activeCrawlId !== action.crawlId || isTerminalRunPhase(state.runPhase))
+				return state;
+			return {
+				...state,
+				runPhase: "stopped",
+				stopReason: action.reason,
+				queueStats: retainedQueueStats(state, state.stats, "stopped"),
+				pendingCommand: afterSettlement(state.pendingCommand),
+			};
 		case "resumableSessionUnavailable":
 		case "resumableSessionDeleted": {
 			const nextState =

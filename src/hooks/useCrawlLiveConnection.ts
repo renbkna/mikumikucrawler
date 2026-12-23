@@ -80,6 +80,13 @@ export function useCrawlLiveConnection({
 				job.queued = false;
 				const result = await getCrawlRecoverySnapshot(crawlId, signal);
 				if (!isCurrent()) return;
+				if (!result.ok && result.status === 404) {
+					// The server has no such crawl anymore. That is final, so nothing asks again.
+					dispatch({ type: "activeCrawlMissing", crawlId, reason: result.error });
+					setRetryCrawlId(null);
+					onRecoveryError(`Could not refresh stored crawl state: ${result.error}`);
+					return;
+				}
 				if (!result.ok) {
 					if (durableSyncErrorCrawlIdRef.current !== crawlId) {
 						setRetryCrawlId(crawlId);
