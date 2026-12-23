@@ -11,7 +11,7 @@ import { disposeResponseBody } from "../../../utils/responseBody.js";
 import type { WorkLease } from "../../../utils/WorkPermitPool.js";
 import type { DestinationAuthorizer, RawDocument } from "./contracts.js";
 import type { DynamicRouteBudget, DynamicSubrequestAdmission } from "./pageBudget.js";
-import type { PausedRoute } from "./pausedRoute.js";
+import type { PausedRequest, PausedRoute } from "./pausedRoute.js";
 import {
 	createOutboundHeaders,
 	createRouteFulfillHeaders,
@@ -29,7 +29,12 @@ export interface DynamicDocumentResponse {
 }
 
 export type DynamicRouteResult =
-	| { type: "fulfilled"; documentResponse?: DynamicDocumentResponse }
+	| {
+			type: "fulfilled";
+			response: Parameters<PausedRoute["fulfill"]>[0];
+			/** Missing for a redirect, and for what is not a document of the main frame. */
+			documentResponse?: DynamicDocumentResponse;
+	  }
 	| { type: "continued" }
 	| RawDocument
 	| {
@@ -57,9 +62,9 @@ export interface MainDocumentRoute {
 	/** Asked right before each request for the document leaves. */
 	authorize: DestinationAuthorizer;
 	onRedirect: (url: string) => void;
-	/** 0 when a request starts, then the status of the answer that is not a redirect. */
+	/** The status of the answer that is not a redirect, before its body arrives. */
 	onStatus: (statusCode: number) => void;
-	/** Reported before the browser hears of it. The receiver owns the body of a raw document. */
+	/** Told before the browser hears of it. The receiver owns the body of a raw document. */
 	onResult: (result: DynamicRouteResult, url: string) => void;
 }
 
@@ -68,8 +73,8 @@ export interface PageRequestContext {
 	httpClient: HttpClient;
 	/** Cancels everything, including a document that was handed over unread. */
 	signal: AbortSignal;
-	/** Drops what the page still asks for or receives once its result is decided. */
-	pageLifetime: AbortSignal;
+	/** Ends once nobody waits for the answer any more. */
+	lifetime: AbortSignal;
 	budget: DynamicRouteBudget;
 	subrequests: DynamicSubrequestAdmission;
 	/** Present for the document of the main frame only. Every other request is a subrequest. */
@@ -95,25 +100,23 @@ export async function fulfillRouteWithPinnedHttpClient(
 	route: PausedRoute,
 	context: PageRequestContext,
 ): Promise<DynamicRouteResult> {
-	const result = await dispatchRoute(route, context).catch(describeFailure);
-	// Aborting can reject page.goto immediately. Report every main-document
-	// outcome before that rejection, including refusals and transport failures.
-	context.document?.onResult(result, route.request().url());
-	if (result.type === "raw" || result.type === "aborted")
-		await route.abort(context.document ? "aborted" : "failed");
+	const request = route.request();
+	const result = await decideAnswer(request, context).catch(describeFailure);
+	// An answer can take effect at once: the browser shows the document, whose scripts go on, or
+	// rejects page.goto. By then the result must be known.
+	context.document?.onResult(result, request.url());
+	if (result.type === "fulfilled") await route.fulfill(result.response);
+	else if (result.type === "continued") await route.continue();
+	else await route.abort(context.document ? "aborted" : "failed");
 	return result;
 }
 
-async function dispatchRoute(
-	route: PausedRoute,
+async function decideAnswer(
+	request: PausedRequest,
 	{ httpClient, budget, subrequests, document, ...context }: PageRequestContext,
 ): Promise<DynamicRouteResult> {
-	const request = route.request();
 	const requestUrl = request.url();
-	if (shouldSkipSecurityValidation(requestUrl)) {
-		await route.continue();
-		return { type: "continued" };
-	}
+	if (shouldSkipSecurityValidation(requestUrl)) return { type: "continued" };
 
 	// Null for a host that only Chromium accepts, such as damaged punycode.
 	const protocol = URL.parse(requestUrl)?.protocol;
@@ -127,8 +130,10 @@ async function dispatchRoute(
 	if (request.resourceType() === "stylesheet") {
 		// No layout is needed, so nothing is downloaded. Bundled apps load the styles of a lazy
 		// part before its code and give up the part when they fail, so they must count as loaded.
-		await route.fulfill({ status: 200, headers: { "content-type": "text/css" } });
-		return { type: "fulfilled" };
+		return {
+			type: "fulfilled",
+			response: { status: 200, headers: { "content-type": "text/css" } },
+		};
 	}
 
 	const requestMethod = requestMethodPolicy(request);
@@ -140,9 +145,9 @@ async function dispatchRoute(
 		return { type: "aborted", reason: "request-budget" };
 	}
 
-	// Tied to the page only until this function returns: a raw document outlives its page.
+	// Tied to this request only until this function returns: a raw document outlives its page.
 	const loading = new AbortController();
-	using _pageEnds = onAbort(context.pageLifetime, () => loading.abort());
+	using _unwanted = onAbort(context.lifetime, () => loading.abort());
 	const signal = AbortSignal.any([context.signal, loading.signal]);
 	let releaseSubrequest: WorkLease | undefined;
 	let redirected = false;
@@ -200,11 +205,10 @@ async function dispatchRoute(
 		}
 		if (isBrowserRedirect) {
 			await disposeResponseBody(response);
-			await route.fulfill({
-				status: response.status,
-				headers: createRouteFulfillHeaders(response.headers),
-			});
-			return { type: "fulfilled" };
+			return {
+				type: "fulfilled",
+				response: { status: response.status, headers: createRouteFulfillHeaders(response.headers) },
+			};
 		}
 		const body = await budget.readBody(
 			response,
@@ -219,13 +223,13 @@ async function dispatchRoute(
 			};
 		}
 
-		await route.fulfill({
-			status: response.status,
-			headers: createRouteFulfillHeaders(response.headers),
-			body: Buffer.from(body.bytes),
-		});
 		return {
 			type: "fulfilled",
+			response: {
+				status: response.status,
+				headers: createRouteFulfillHeaders(response.headers),
+				body: Buffer.from(body.bytes),
+			},
 			...(document
 				? {
 						documentResponse: {

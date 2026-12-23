@@ -186,8 +186,8 @@ export async function dismissConsentPrompt(
 	options: {
 		url: string;
 		logger: Logger;
-		/** Settles when the page is refused to leave its document, as after a form that posts. */
-		nextRefusal: () => Promise<void>;
+		/** Settles when waiting is over: the page is settled, or was refused to post its consent. */
+		nextDecision: () => Promise<void>;
 		signal?: AbortSignal | undefined;
 		limits?: { appearMs: number; dismissMs: number };
 	},
@@ -214,7 +214,7 @@ export async function dismissConsentPrompt(
 		const poll = async (ended: AbortSignal) => {
 			for (;;) {
 				// The refusal can come before the answer of the look that pressed the button.
-				if (press) refused = options.nextRefusal();
+				if (press) refused = options.nextDecision();
 				try {
 					seen = await page.evaluate(findConsentPrompt, {
 						words: CONSENT_WORDS,

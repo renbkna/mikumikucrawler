@@ -75,6 +75,8 @@ export const PDF_CONSTANTS = {
 export const DYNAMIC_RENDERER_CONSTANTS = {
 	NETWORK_BUDGET: {
 		MAX_REQUESTS_PER_PAGE: 100,
+		/** How often a page may start to leave a document that it shows. */
+		MAX_DEPARTURES_PER_PAGE: 10,
 		MAX_RESPONSE_BYTES_PER_PAGE: 20 * 1024 * 1024,
 		MAX_CONCURRENT_SUBREQUESTS: 4,
 		MIN_SUBREQUEST_DELAY_MS: 50,

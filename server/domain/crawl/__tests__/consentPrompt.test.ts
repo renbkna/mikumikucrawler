@@ -45,7 +45,7 @@ async function visit(
 	const result = await dismissConsentPrompt(page, {
 		url: "https://example.com/",
 		logger: silentLogger,
-		nextRefusal: never,
+		nextDecision: never,
 		limits: { appearMs: 400, dismissMs: 400 },
 		...options,
 	});
@@ -164,7 +164,7 @@ test("a prompt that stays is given up without closing the page", async () => {
 	});
 	// Its form was refused, so there is nothing to wait for.
 	const refused = await visit(html, {
-		nextRefusal: () => Promise.resolve(),
+		nextDecision: () => Promise.resolve(),
 		limits: { appearMs: 20_000, dismissMs: 60_000 },
 	});
 	expect(refused.result).toBe("unresolved");

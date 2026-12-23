@@ -180,7 +180,8 @@ export class DynamicRenderer implements CrawlRenderer {
 		let abortCleanup: Promise<void> | undefined;
 		// Ends once the result is decided: later route results count for nothing.
 		const lifetime = new AbortController();
-		const main = new MainDocument(url, navigation, onDocumentStatus, lifetime.signal);
+		const clock = new AcquisitionDeadline(TIMEOUT_CONSTANTS.DOCUMENT_FETCH, signal);
+		const main = new MainDocument(url, clock.wrap(navigation), onDocumentStatus, lifetime.signal);
 		const contentUnavailable = (): DynamicRenderAttempt => ({
 			type: "staticFallback",
 			reason: "content-unavailable",
@@ -198,7 +199,7 @@ export class DynamicRenderer implements CrawlRenderer {
 				abortCleanup ??= this.closePageSafely(page);
 			});
 			{
-				using clock = new AcquisitionDeadline(TIMEOUT_CONSTANTS.DOCUMENT_FETCH, signal);
+				using _loading = clock;
 				using _stopNavigation = onAbort(clock.signal, () => {
 					abortCleanup ??= this.closePageSafely(page);
 				});
@@ -206,16 +207,10 @@ export class DynamicRenderer implements CrawlRenderer {
 				await configurePinnedBrowserPage(page, {
 					httpClient: this.httpClient,
 					signal: clock.signal,
-					pageLifetime: lifetime.signal,
+					lifetime: lifetime.signal,
+					main,
+					allowLocalhost: url === this.localSeedUrl,
 					logger: this.logger,
-					document: {
-						allowLocalhost: url === this.localSeedUrl,
-						authorize: (target, targetSignal) =>
-							clock.suspend(() => main.authorize(target, targetSignal)),
-						onRedirect: (target) => main.reportRedirect(target),
-						onStatus: (status) => main.reportStatus(status),
-						onResult: (result, routedUrl) => main.report(result, routedUrl),
-					},
 				});
 				page.on("dialog", (dialog) => {
 					dialog.dismiss().catch((err) => {
@@ -224,17 +219,17 @@ export class DynamicRenderer implements CrawlRenderer {
 				});
 				signal?.throwIfAborted();
 
-				const refused = await Promise.race([
-					page.goto(url, { waitUntil: "domcontentloaded", timeout: 0 }).then(() => false),
-					main.nextRefusal().then(() => true),
-				]);
 				// Chromium stops loading a document as soon as the page starts to leave it, so one that
-				// is refused to leave too early is cut short and never reports that it was loaded.
-				if (refused && !(await isDocumentLoaded(page))) return contentUnavailable();
+				// leaves too early is cut short and never reports that it was loaded.
+				const loaded = await Promise.race([
+					page.goto(url, { waitUntil: "domcontentloaded", timeout: 0 }).then(() => true),
+					main.nextDecision().then(() => false),
+				]);
+				const navigationOutcome = routeOutcome();
+				if (navigationOutcome) return navigationOutcome;
+				if (!loaded && !(await isDocumentLoaded(page))) return contentUnavailable();
 				clock.signal.throwIfAborted();
 			}
-			const navigationOutcome = routeOutcome();
-			if (navigationOutcome) return navigationOutcome;
 
 			await waitForReadableBody(page, "navigation", signal);
 			const readinessOutcome = routeOutcome();
@@ -243,7 +238,7 @@ export class DynamicRenderer implements CrawlRenderer {
 			const consent = await dismissConsentPrompt(page, {
 				url: main.url,
 				logger: this.logger,
-				nextRefusal: () => main.nextRefusal(),
+				nextDecision: () => main.nextDecision(),
 				signal,
 			});
 			const consentOutcome = routeOutcome();

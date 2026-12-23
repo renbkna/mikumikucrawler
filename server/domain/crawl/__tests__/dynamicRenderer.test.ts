@@ -1,4 +1,4 @@
-import { describe, expect, mock, spyOn, test, vi } from "bun:test";
+import { describe, expect, type Mock, mock, spyOn, test, vi } from "bun:test";
 import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import type { Browser, BrowserContext, Frame, Page, Route, WebSocketRoute } from "playwright";
@@ -15,7 +15,8 @@ import {
 	readVisibleText,
 	waitForReadableBody,
 } from "../rendering/browserPage.js";
-import { unrestrictedNavigation } from "../rendering/contracts.js";
+import { type DocumentNavigation, unrestrictedNavigation } from "../rendering/contracts.js";
+import { MainDocument } from "../rendering/mainDocument.js";
 import {
 	createDynamicRouteBudget,
 	createDynamicSubrequestAdmission,
@@ -30,9 +31,62 @@ import {
 	type MainDocumentRoute,
 } from "../rendering/routeAnswer.js";
 
-const crawledPage = { mainFrame: () => mainFrame } as unknown as Page;
-const mainFrame = { page: () => crawledPage } as unknown as Frame;
-const createCdpSession = async () => ({ on: () => {}, send: async () => {} });
+type Listener = (event: unknown) => unknown;
+
+/**
+ * Chromium's half of a page: hands requests to the crawler's routes, follows a redirect in the
+ * session that sees them, and shows a document once it was delivered.
+ */
+function simulatedPage<Fakes extends object>(fakes: Fakes = {} as Fakes) {
+	const listeners = new Map<string, Listener>();
+	const on = mock((event: string, listener: Listener) => void listeners.set(event, listener));
+	let handle: ((route: Route) => Promise<void>) | undefined;
+	const mainFrame = { page: () => page } as unknown as Frame;
+	const context = {
+		addInitScript: async () => {},
+		routeWebSocket: async () => {},
+		route: async (_pattern: string, next: (route: Route) => Promise<void>) => {
+			handle = next;
+		},
+		newCDPSession: async () => ({ on, send }),
+	};
+	const page = { mainFrame: () => mainFrame, context: () => context, on, ...fakes };
+	const answered = new Map<string, (answer: { responseCode?: number }) => void>();
+	const send = async (command: string, answer: { requestId?: string; responseCode?: number }) => {
+		if (command !== "Fetch.enable") answered.get(answer.requestId ?? "")?.(answer);
+	};
+	const show = (status: number | undefined) => {
+		if (status && !(status >= 300 && status < 400)) listeners.get("framenavigated")?.(mainFrame);
+	};
+	return {
+		page,
+		context,
+		mainFrame,
+		listeners,
+		/** Sends a request of the main frame, unless its input says otherwise. */
+		async request(input: Parameters<typeof createRoute>[0]) {
+			if (!handle) throw new Error("Expected browser route handler");
+			const { route, calls } = createRoute({ frame: () => mainFrame, ...input });
+			await handle(route);
+			if ((input.resourceType ?? "document") === "document")
+				show(calls.fulfill.mock.calls[0]?.[0]?.status);
+			return calls;
+		},
+		/** Goes on to where the last document request was redirected. */
+		async redirect(url: string) {
+			const answer = await new Promise<{ responseCode?: number }>((resolve) => {
+				answered.set(url, resolve);
+				listeners.get("Fetch.requestPaused")?.({
+					requestId: url,
+					redirectedRequestId: "first",
+					request: { url, method: "GET", headers: {} },
+					resourceType: "Document",
+				});
+			});
+			show(answer.responseCode);
+		},
+	};
+}
 
 const documentRoute = (overrides: Partial<MainDocumentRoute> = {}): MainDocumentRoute => ({
 	allowLocalhost: false,
@@ -52,36 +106,34 @@ const answerRoute = (
 	fulfillRouteWithPinnedHttpClient(route, {
 		httpClient,
 		signal: new AbortController().signal,
-		pageLifetime: new AbortController().signal,
+		lifetime: new AbortController().signal,
 		budget: createDynamicRouteBudget(),
 		subrequests: createDynamicSubrequestAdmission(4, 0),
 		document: route.request().resourceType() === "document" ? documentRoute() : undefined,
 		...overrides,
 	});
 
-async function captureRouteHandler(
+/** A page whose requests the crawler answers, together with what it makes of its documents. */
+async function routedPage(
 	httpClient: HttpClient,
-	document: Partial<MainDocumentRoute> = {},
+	navigation: Partial<DocumentNavigation> = {},
+	{ allowLocalhost = false, browser = simulatedPage() } = {},
 ) {
-	let handler: ((route: Route) => Promise<void>) | undefined;
-	const context = {
-		newCDPSession: createCdpSession,
-		addInitScript: mock(async () => undefined),
-		route: mock(async (_pattern: string, next: (route: Route) => Promise<void>) => {
-			handler = next;
-		}),
-		routeWebSocket: mock(async () => undefined),
-	};
-	crawledPage.context = () => context as unknown as BrowserContext;
-	await configurePinnedBrowserPage(crawledPage, {
+	const main = new MainDocument(
+		"https://example.com/",
+		{ ...unrestrictedNavigation, ...navigation },
+		() => {},
+		new AbortController().signal,
+	);
+	await configurePinnedBrowserPage(browser.page as unknown as Page, {
 		httpClient,
 		signal: new AbortController().signal,
-		pageLifetime: new AbortController().signal,
-		document: documentRoute(document),
+		lifetime: new AbortController().signal,
+		main,
+		allowLocalhost,
 		logger: silentLogger,
 	});
-	if (!handler) throw new Error("Expected browser route handler");
-	return handler;
+	return { ...browser, main };
 }
 
 type RouteFulfillOptions = Parameters<Route["fulfill"]>[0];
@@ -93,9 +145,10 @@ function createRoute(input: {
 	headers?: Record<string, string>;
 	postData?: Buffer;
 	frame?: () => Frame;
+	abort?: Mock<() => Promise<void>>;
 }) {
 	const calls = {
-		abort: mock(async () => undefined),
+		abort: input.abort ?? mock(async () => {}),
 		continue: mock(async () => undefined),
 		fulfill: mock(async (_options: RouteFulfillOptions) => undefined),
 	};
@@ -106,7 +159,7 @@ function createRoute(input: {
 			resourceType: () => input.resourceType ?? "document",
 			headers: () => input.headers ?? {},
 			postDataBuffer: () => input.postData ?? null,
-			frame: input.frame ?? (() => mainFrame),
+			frame: input.frame,
 		}),
 		abort: calls.abort,
 		continue: calls.continue,
@@ -313,24 +366,9 @@ describe("dynamic renderer network contract", () => {
 				reason: "WebSockets are not allowed during crawling",
 			});
 		});
-		const context = {
-			addInitScript,
-			route,
-			routeWebSocket,
-			newCDPSession: createCdpSession,
-		};
-		const httpClient: HttpClient = {
-			fetch: mock(async () => new Response("unused")),
-		};
-
-		const page = { context: () => context, mainFrame: () => mainFrame } as unknown as Page;
-		await configurePinnedBrowserPage(page, {
-			httpClient,
-			signal: new AbortController().signal,
-			pageLifetime: new AbortController().signal,
-			document: documentRoute(),
-			logger: silentLogger,
-		});
+		const browser = simulatedPage();
+		Object.assign(browser.context, { addInitScript, route, routeWebSocket });
+		await routedPage({ fetch: async () => new Response("unused") }, {}, { browser });
 		if (!initScript) throw new Error("Expected a browser initialization script");
 		const realm = {
 			RTCPeerConnection: class {},
@@ -351,59 +389,42 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("grants localhost capability only to the first document of the page", async () => {
-		const fetch = mock(async (_request: Parameters<HttpClient["fetch"]>[0]) => new Response("ok"));
-		const httpClient: HttpClient = { fetch };
-		const handler = await captureRouteHandler(httpClient, { allowLocalhost: true });
+		const fetch = mock<HttpClient["fetch"]>(async () => htmlResponse());
+		const page = await routedPage({ fetch }, {}, { allowLocalhost: true });
 
-		await handler(createRoute({ url: "http://localhost:3000/", resourceType: "document" }).route);
-		await handler(
-			createRoute({ url: "http://localhost:3000/app.js", resourceType: "script" }).route,
-		);
-		await handler(createRoute({ url: "http://localhost:3000/", resourceType: "document" }).route);
+		await page.request({ url: "http://localhost:3000/" });
+		await page.request({ url: "http://localhost:3000/app.js", resourceType: "script" });
+		await page.request({ url: "http://localhost:3000/" });
 
 		expect(
 			fetch.mock.calls.map(([request]) => request.allowLocalhostOnInitialRequest ?? false),
 		).toEqual([true, false, false]);
 	});
 
-	test("blocks an unauthorized client-side main-frame navigation before dispatch", async () => {
+	test("asks for a page's own navigation before dispatch, and keeps the page when it is refused", async () => {
 		const sent: string[] = [];
 		const fetch: HttpClient["fetch"] = async ({ url, authorize }) => {
 			await authorize?.(url);
 			sent.push(url);
 			return new Response("<html>ok</html>", { headers: { "content-type": "text/html" } });
 		};
-		const authorizeDestination = mock(async (url: string) => {
-			if (url === "https://blocked.example/final") {
-				throw new OutboundPolicyError("crawl-policy", "destination denied");
-			}
+		const authorize = mock(async (_url: string) => {});
+		const authorizeLeaving = mock(async (_url: string) => {
+			throw new OutboundPolicyError("crawl-policy", "destination denied");
 		});
-		const onDocumentResult = mock(() => undefined);
-		const handler = await captureRouteHandler(
-			{ fetch },
-			{ onResult: onDocumentResult, authorize: authorizeDestination },
-		);
+		const page = await routedPage({ fetch }, { authorize, authorizeLeaving });
 
-		await handler(createRoute({ url: "https://source.example/start" }).route);
-		const blocked = createRoute({
-			url: "https://blocked.example/final",
-		});
-		await handler(blocked.route);
+		await page.request({ url: "https://source.example/start" });
+		const blocked = await page.request({ url: "https://blocked.example/final" });
 
-		expect(authorizeDestination.mock.calls.map(([url]) => url)).toEqual([
-			"https://source.example/start",
+		expect(authorize.mock.calls.map(([url]) => url)).toEqual(["https://source.example/start"]);
+		expect(authorizeLeaving.mock.calls.map(([url]) => url)).toEqual([
 			"https://blocked.example/final",
 		]);
 		expect(sent).toEqual(["https://source.example/start"]);
-		expect(blocked.calls.abort).toHaveBeenCalledTimes(1);
-		expect(onDocumentResult).toHaveBeenLastCalledWith(
-			{
-				type: "aborted",
-				reason: "policy",
-				message: "destination denied",
-			},
-			"https://blocked.example/final",
-		);
+		expect(blocked.abort).toHaveBeenCalledWith("aborted");
+		expect(page.main.outcome).toBeUndefined();
+		expect(page.main.response?.url).toBe("https://source.example/start");
 	});
 
 	test("asks once for every document request, also when the browser follows a redirect", async () => {
@@ -424,25 +445,22 @@ describe("dynamic renderer network contract", () => {
 			}
 			return finalResponse;
 		});
-		const authorizeDestination = mock(async (_url: string) => undefined);
-		const onDocumentResult = mock(() => undefined);
-		const handler = await captureRouteHandler(
-			{ fetch },
-			{ onResult: onDocumentResult, authorize: authorizeDestination },
-		);
+		const authorize = mock(async (_url: string) => undefined);
+		const page = await routedPage({ fetch }, { authorize });
 
-		await handler(createRoute({ url: "https://source.example/start" }).route);
-		await handler(createRoute({ url: "https://final.example/page" }).route);
+		await page.request({ url: "https://source.example/start" });
+		await page.redirect("https://final.example/page");
 
-		expect(authorizeDestination.mock.calls.map(([url]) => url)).toEqual([
+		expect(authorize.mock.calls.map(([url]) => url)).toEqual([
 			"https://source.example/start",
 			"https://final.example/page",
 		]);
 		expect(fetch).toHaveBeenCalledTimes(2);
-		expect(onDocumentResult).toHaveBeenLastCalledWith(
-			{ type: "raw", url: "https://final.example/page", response: finalResponse },
-			"https://final.example/page",
-		);
+		expect(page.main.outcome).toEqual({
+			type: "raw",
+			url: "https://final.example/page",
+			response: finalResponse,
+		});
 		expect(finalResponse.status).toBe(451);
 		expect(finalResponse.headers.get("x-robots-tag")).toBe("noindex, nofollow");
 		expect(finalResponse.headers.get("content-type")).toBe("text/html; charset=utf-8");
@@ -454,13 +472,8 @@ describe("dynamic renderer network contract", () => {
 			fetch: async () =>
 				new Response("<main>ok</main>", { headers: { "content-type": "text/html" } }),
 		};
-		const handler = await captureRouteHandler(httpClient);
-		const route = handler;
-		const load = async (url: string, resourceType: string) => {
-			const created = createRoute({ url, resourceType });
-			await route(created.route);
-			return created.calls;
-		};
+		const page = await routedPage(httpClient);
+		const load = (url: string, resourceType: string) => page.request({ url, resourceType });
 		// Distinct hosts keep same-host dispatch spacing out of this budget check.
 		const loadSubresources = (prefix: string, count: number) =>
 			Promise.all(
@@ -480,7 +493,7 @@ describe("dynamic renderer network contract", () => {
 
 	test("a pop-up is refused, and a browser that is already gone cannot fail the refusal", async () => {
 		const fetch = mock(async () => new Response("must not run"));
-		const handler = await captureRouteHandler({ fetch });
+		const page = await routedPage({ fetch });
 		const otherPage = { page: () => ({}) } as unknown as Frame;
 		const frames = [
 			() => otherPage,
@@ -490,55 +503,47 @@ describe("dynamic renderer network contract", () => {
 			},
 		];
 		for (const frame of frames) {
-			const { route } = createRoute({ url: "https://example.com/popup", frame });
 			const abort = mock(async () => {
 				throw new Error("Target page, context or browser has been closed");
 			});
-			route.abort = abort;
 			// Playwright ignores what the callback returns, so a rejection would end the process.
-			await handler(route);
+			await page.request({ url: "https://example.com/popup", frame, abort });
 			expect(abort).toHaveBeenCalledTimes(1);
 		}
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
 	test("a request that cannot be answered fails in the browser instead of ending the process", async () => {
-		const handler = await captureRouteHandler(
-			{ fetch: async () => new Response("ok") },
-			{
-				onResult: () => {
-					throw new Error("an unforeseen error");
-				},
-			},
-		);
-		const { route, calls } = createRoute({ url: "https://example.com/" });
-		await handler(route);
-		expect(calls.abort).toHaveBeenCalledWith("failed");
+		const page = await routedPage({ fetch: async () => new Response("ok") });
+		const { abort } = await page.request({
+			url: "https://example.com/",
+			frame: () =>
+				({
+					page: () => {
+						throw new Error("an unforeseen error");
+					},
+				}) as unknown as Frame,
+		});
+		expect(abort).toHaveBeenCalledWith("failed");
 	});
 
 	test("keeps iframe documents out of main-document policy and result ownership", async () => {
-		const childFrame = { page: () => crawledPage } as unknown as Frame;
 		const fetch = mock(async (request: Parameters<HttpClient["fetch"]>[0]) => {
 			await request.authorize?.(request.url);
 			return new Response("<html>frame</html>", { headers: { "content-type": "text/html" } });
 		});
-		const authorizeDestination = mock(async () => undefined);
-		const onDocumentResult = mock(() => undefined);
-		const handler = await captureRouteHandler(
-			{ fetch },
-			{ onResult: onDocumentResult, authorize: authorizeDestination },
-		);
+		const authorize = mock(async () => undefined);
+		const page = await routedPage({ fetch }, { authorize });
+		const childFrame = { page: () => page.page } as unknown as Frame;
 
-		await handler(
-			createRoute({
-				url: "https://frame.example/embed",
-				resourceType: "document",
-				frame: () => childFrame,
-			}).route,
-		);
+		const { fulfill } = await page.request({
+			url: "https://frame.example/embed",
+			frame: () => childFrame,
+		});
 
-		expect(authorizeDestination).not.toHaveBeenCalled();
-		expect(onDocumentResult).not.toHaveBeenCalled();
+		expect(fulfill).toHaveBeenCalledTimes(1);
+		expect(authorize).not.toHaveBeenCalled();
+		expect(page.main).toMatchObject({ response: undefined, outcome: undefined });
 		// Chromium leaves a subframe without a document when it receives a fulfilled 3xx,
 		// so iframe redirects are followed by the pinned client instead of the browser.
 		expect(fetch.mock.calls[0]?.[0]).not.toHaveProperty("redirect");
@@ -575,7 +580,7 @@ describe("dynamic renderer network contract", () => {
 				headers: expect.objectContaining({ "content-type": "text/html" }),
 			}),
 		);
-		expect(result).toEqual({
+		expect(result).toMatchObject({
 			type: "fulfilled",
 			documentResponse: {
 				url: "https://example.com/app",
@@ -612,7 +617,7 @@ describe("dynamic renderer network contract", () => {
 						return fetch();
 					},
 				},
-				{ pageLifetime: page.signal },
+				{ lifetime: page.signal },
 			);
 		const document = await load("document", async () => Response.json({ title: "Song" }));
 		const asked = Promise.withResolvers<void>();
@@ -646,9 +651,9 @@ describe("dynamic renderer network contract", () => {
 			),
 		};
 
-		await expect(answerRoute(route, httpClient)).resolves.toEqual({
-			type: "fulfilled",
-		});
+		const result = await answerRoute(route, httpClient);
+		if (result.type !== "fulfilled") throw new Error("Expected the redirect");
+		expect(result.documentResponse).toBeUndefined();
 		expect(httpClient.fetch).toHaveBeenCalledWith(expect.objectContaining({ redirect: "manual" }));
 		expect(calls.fulfill).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -823,8 +828,9 @@ describe("dynamic renderer network contract", () => {
 			const onDocumentResult = mock(() => {
 				expect(calls.abort).not.toHaveBeenCalled();
 			});
-			const handler = await captureRouteHandler(httpClient, { onResult: onDocumentResult });
-			await handler(route);
+			await answerRoute(route, httpClient, {
+				document: documentRoute({ onResult: onDocumentResult }),
+			});
 			expect(onDocumentResult).toHaveBeenCalledWith(
 				{ type: "raw", response, url: "https://example.com/data.json" },
 				"https://example.com/data.json",
@@ -879,7 +885,7 @@ describe("dynamic renderer network contract", () => {
 			);
 			const budget = createDynamicRouteBudget(1, 1024);
 
-			await expect(answerRoute(route, { fetch }, { budget })).resolves.toEqual({
+			await expect(answerRoute(route, { fetch }, { budget })).resolves.toMatchObject({
 				type: "fulfilled",
 			});
 			const request = fetch.mock.calls[0]?.[0];
@@ -900,7 +906,7 @@ describe("dynamic renderer network contract", () => {
 		const second = createRoute({ url: "https://example.com/data", resourceType: "fetch" });
 		const third = createRoute({ url: "https://example.com/extra", resourceType: "fetch" });
 
-		await expect(answerRoute(first.route, httpClient, { budget })).resolves.toEqual({
+		await expect(answerRoute(first.route, httpClient, { budget })).resolves.toMatchObject({
 			type: "fulfilled",
 		});
 		await expect(answerRoute(second.route, httpClient, { budget })).resolves.toEqual({
@@ -947,7 +953,7 @@ describe("dynamic renderer network contract", () => {
 			routes.map(({ route }) => answerRoute(route, httpClient, { budget })),
 		);
 
-		expect(results).toContainEqual({ type: "fulfilled" });
+		expect(results).toContainEqual(expect.objectContaining({ type: "fulfilled" }));
 		expect(results).toContainEqual({ type: "aborted", reason: "response-budget" });
 		expect(routes.map(({ calls }) => calls.fulfill.mock.calls.length)).toEqual([1, 0]);
 		expect(routes.map(({ calls }) => calls.abort.mock.calls.length)).toEqual([0, 1]);
@@ -971,7 +977,7 @@ describe("dynamic renderer network contract", () => {
 			);
 
 		const endless = load(open, controller.signal);
-		expect(await load(new Response("345"))).toEqual({ type: "fulfilled" });
+		expect(await load(new Response("345"))).toMatchObject({ type: "fulfilled" });
 		// What the open body already sent is spent, although it was never delivered.
 		expect(await load(new Response("6"))).toMatchObject({ reason: "response-budget" });
 		controller.abort(new Error("cancelled"));
@@ -990,7 +996,7 @@ describe("dynamic renderer network contract", () => {
 		expect(
 			await load(new Response("unread", { headers: { "content-length": "6" } })),
 		).toMatchObject({ reason: "response-budget" });
-		expect(await load(new Response("12345"))).toEqual({ type: "fulfilled" });
+		expect(await load(new Response("12345"))).toMatchObject({ type: "fulfilled" });
 	});
 
 	test("rejects a successful document without Content-Type before reading its body", async () => {
@@ -1464,37 +1470,21 @@ const pageAnswers = { snapshot: songSnapshot, consent: "none", readiness: "Music
 
 // Exercise the real renderer and route handler. Only the Playwright page and transport are simulated.
 async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
-	const frame = { page: () => page } as unknown as Frame;
-	let handle: ((route: Route) => Promise<void>) | undefined;
-	const route = async (url: string, method = "GET", abort?: () => Promise<void>) => {
-		if (!handle) throw new Error("Missing document route");
-		const { route } = createRoute({ url, method, frame: () => frame });
-		if (abort) route.abort = abort;
-		await handle(route);
+	const route = async (url: string, method = "GET", abort?: Mock<() => Promise<void>>) => {
+		await simulated.request({ url, method, ...(abort ? { abort } : {}) });
 	};
 	const close = mock(async () => {});
-	const page = {
-		context: () => context,
-		mainFrame: () => frame,
+	const simulated = simulatedPage({
 		setViewportSize: async () => {},
-		on: mock((_event: string, _handler: (dialog: { dismiss(): Promise<void> }) => void) => {}),
 		goto: mock(async (target: string, _options: object) => route(target)),
-		isClosed: () => false,
+		isClosed: (): boolean => false,
 		close: async () => {},
 		evaluate: mock(
 			async (_cb: unknown, limits: object): Promise<unknown> => pageAnswers[stepOf(limits)],
 		),
-	};
-	const context = {
-		addInitScript: async () => {},
-		routeWebSocket: async () => {},
-		route: async (_pattern: string, next: (route: Route) => Promise<void>) => {
-			handle = next;
-		},
-		close,
-		newPage: async () => page,
-		newCDPSession: createCdpSession,
-	};
+	});
+	const { page, context, redirect, listeners } = simulated;
+	Object.assign(context, { close, newPage: async () => page });
 	const browser = {
 		isConnected: () => true,
 		newContext: async () => context,
@@ -1518,7 +1508,7 @@ async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
 		throw error;
 	}
 	close.mockClear();
-	return { renderer, page, close, route };
+	return { renderer, page, close, route, redirect, listeners };
 }
 
 function htmlResponse() {
@@ -1531,7 +1521,7 @@ function htmlResponse() {
 test("navigation carries browser settings, seed identity and document callbacks into the routed page", async () => {
 	const seed = "http://localhost:3000/";
 	const requests: Parameters<HttpClient["fetch"]>[0][] = [];
-	const { renderer, page, route } = await routedRenderer(
+	const { renderer, page, route, listeners } = await routedRenderer(
 		{
 			fetch: async (request) => {
 				requests.push(request);
@@ -1549,8 +1539,7 @@ test("navigation carries browser settings, seed identity and document callbacks 
 	page.goto.mockImplementationOnce(async (url) => {
 		await route(url);
 		await route(songUrl);
-		const dialog = page.on.mock.calls.find(([event]) => event === "dialog");
-		if (dialog) dialog[1]({ dismiss });
+		listeners.get("dialog")?.({ dismiss });
 	});
 	try {
 		expect(
@@ -1633,6 +1622,27 @@ test("a navigation during extraction cannot pair one document's metadata with an
 			type: "staticFallback",
 			reason: "content-unavailable",
 			targetUrl: landing,
+		});
+	} finally {
+		await renderer.close();
+	}
+});
+
+test("a page that breaks while it follows a redirect is fetched itself, not where it was going", async () => {
+	const { renderer, page, route } = await routedRenderer({
+		fetch: async ({ url }) =>
+			url === songUrl
+				? htmlResponse()
+				: new Response(null, { status: 302, headers: { location: "/slow" } }),
+	});
+	page.evaluate.mockImplementation(async () => {
+		await route("https://example.com/out");
+		throw new Error("Target page, context or browser has been closed");
+	});
+	try {
+		expect(await renderer.render(songUrl)).toMatchObject({
+			type: "staticFallback",
+			targetUrl: songUrl,
 		});
 	} finally {
 		await renderer.close();
@@ -1731,15 +1741,10 @@ test.serial("navigation timeout closes a stalled page and never reads its DOM", 
 	}
 });
 
-test("a second raw response never displaces the unread first response", async () => {
+test("nothing more is asked for once a raw response settled the page", async () => {
 	const first = Response.json({ title: "First" });
-	const cancel = mock(() => {});
-	const second = new Response(new ReadableStream({ cancel }), {
-		headers: { "content-type": "application/pdf" },
-	});
-	const { renderer, page, route } = await routedRenderer({
-		fetch: async ({ url }) => (url === songUrl ? first : second),
-	});
+	const fetch = mock<HttpClient["fetch"]>(async () => first);
+	const { renderer, page, route } = await routedRenderer({ fetch });
 	page.goto.mockImplementationOnce(async (url) => {
 		await route(url);
 		await route("https://example.com/other");
@@ -1747,9 +1752,8 @@ test("a second raw response never displaces the unread first response", async ()
 	try {
 		const result = await renderer.render(songUrl);
 		if (result.type !== "raw") throw new Error("Missing first document");
-		expect(result.response).toBe(first);
 		expect(await result.response.json()).toEqual({ title: "First" });
-		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(fetch.mock.calls.map(([request]) => request.url)).toEqual([songUrl]);
 	} finally {
 		await renderer.close();
 	}
@@ -1782,7 +1786,7 @@ test.each(["policy", "method"] as const)(
 test.each(["refused", "failed"] as const)(
 	"a later navigation that is %s decides only if the browser would leave the page",
 	async (end) => {
-		const { renderer, page, route } = await routedRenderer({
+		const { renderer, page, route, redirect } = await routedRenderer({
 			fetch: async (request) => {
 				if (request.url === songUrl) return htmlResponse();
 				if (request.url.endsWith("/out")) {
@@ -1795,7 +1799,7 @@ test.each(["refused", "failed"] as const)(
 		});
 		page.evaluate.mockImplementationOnce(async () => {
 			await route("https://example.com/out");
-			await route("https://example.com/next");
+			await redirect("https://example.com/next");
 			return "Music";
 		});
 		const statuses: number[] = [];
@@ -1863,10 +1867,11 @@ test("the renderer knows an unsupported content result before abort rejects navi
 	const finishAbort = Promise.withResolvers<void>();
 	let pending: Promise<void> | undefined;
 	page.goto.mockImplementationOnce(async (url) => {
-		pending = route(url, "GET", async () => {
+		const abort = mock(async () => {
 			abortStarted.resolve();
 			await finishAbort.promise;
 		});
+		pending = route(url, "GET", abort);
 		await abortStarted.promise;
 		throw new Error("net::ERR_ABORTED");
 	});

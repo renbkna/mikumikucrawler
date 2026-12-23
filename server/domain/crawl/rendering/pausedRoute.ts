@@ -1,15 +1,17 @@
 import { STATUS_CODES } from "node:http";
 import type { Page, Request, Route } from "playwright";
 
+export type PausedRequest = Pick<
+	Request,
+	"url" | "method" | "resourceType" | "headers" | "postDataBuffer"
+>;
+
 /**
  * A browser request paused until the crawler answers it, whichever protocol client paused it.
  * Nobody awaits the callback that answers, so an answer never rejects: see `settleAnswer`.
  */
 export interface PausedRoute {
-	request(): Pick<
-		Request,
-		"url" | "method" | "resourceType" | "headers" | "postDataBuffer" | "frame"
-	>;
+	request(): PausedRequest;
 	/** Several values of one header, such as Set-Cookie, are separated by newlines. */
 	fulfill(response: {
 		status: number;
@@ -61,7 +63,6 @@ export async function routeRedirectedDocuments(
 					),
 				// Navigations never carry a body here: the method policy admits only reads.
 				postDataBuffer: () => null,
-				frame: () => page.mainFrame(),
 			}),
 			fulfill: ({ status, headers, body }) =>
 				settleAnswer(

@@ -1,9 +1,7 @@
 import { isOneOf } from "../../../../shared/isOneOf.js";
 import { FETCH_HEADERS } from "../../../constants.js";
 import type { BodyMethod } from "../../../outbound/HttpClient.js";
-import type { PausedRoute } from "./pausedRoute.js";
-
-type PausedRequest = ReturnType<PausedRoute["request"]>;
+import type { PausedRequest } from "./pausedRoute.js";
 
 /** The headers of an answer as the browser gets them: decoded, and with every cookie. */
 export function createRouteFulfillHeaders(headers: Headers): Record<string, string> {
