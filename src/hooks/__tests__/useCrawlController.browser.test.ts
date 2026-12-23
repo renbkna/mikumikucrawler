@@ -237,26 +237,33 @@ test("a delayed pause snapshot fills a gap without releasing a newer resume", as
 test("mounted search follows durable revisions and isolates superseded requests", async () => {
 	await withController(async (page) => {
 		await startExample(page);
+		// Refreshes are two seconds apart. Skip that wait instead of sitting through it.
+		await page.clock.install();
+		const passInterval = () => page.clock.fastForward(2_000);
 		await page.evaluate("c.setSearchQuery('needle')");
 		await page.waitForFunction("calls.length === 1 && !c.isSearchingPages");
 		expect(await page.evaluate<number>("c.searchResultCount")).toBe(0);
 
 		await page.evaluate("savePage()");
+		await passInterval();
 		await page.waitForFunction("c.searchResultCount === 1 && !c.isSearchingPages");
 
 		// Recovery can discover durable pages for which no live page event arrived.
 		await page.evaluate("savedPages = 2; handlers.onError()");
+		await passInterval();
 		await page.waitForFunction(
 			"c.storedPageCount === 2 && c.searchResultCount === 2 && !c.isSearchingPages",
 		);
 
 		// A burst during a slow request queues a refresh without starving that request.
 		await page.evaluate("hold = true; savePage()");
+		await passInterval();
 		await page.waitForFunction("!!calls.at(-1).release");
 		const beforeBurst = await page.evaluate<number>("calls.length");
 		await page.evaluate("window.pending = calls.at(-1); savePage(); savePage()");
 		await page.waitForFunction("c.storedPageCount === 5");
 		expect(await page.evaluate<boolean>("pending.signal.aborted")).toBe(false);
+		await passInterval();
 		await page.evaluate("hold = false; pending.release()");
 		await page.waitForFunction("c.searchResultCount === 5 && !c.isSearchingPages");
 		expect(await page.evaluate<number>("calls.length")).toBe(beforeBurst + 1);
@@ -268,11 +275,13 @@ test("mounted search follows durable revisions and isolates superseded requests"
 			"window.finalRecovery = snapshotCalls.at(-1); window.beforeCompletion = calls.length; savedPages = 6; run.eventSequence += 1; emit('crawl.completed', {counters: run.counters})",
 		);
 		expect(await page.evaluate<boolean>("finalRecovery.signal.aborted")).toBe(false);
+		await passInterval();
 		// The phase alone invalidates search before recovery changes the stored count.
 		await page.waitForFunction(
 			"c.runPhase === 'completed' && c.storedPageCount === 5 && calls.length > beforeCompletion && !c.isSearchingPages",
 		);
 		await page.evaluate("holdSnapshot = false; finalRecovery.release()");
+		await passInterval();
 		await page.waitForFunction(
 			"c.runPhase === 'completed' && c.storedPageCount === 6 && c.searchResultCount === 6 && calls.length > beforeCompletion && !c.isSearchingPages",
 		);

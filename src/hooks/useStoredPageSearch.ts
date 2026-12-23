@@ -4,6 +4,11 @@ import { getApiErrorMessage } from "../api/errors";
 import { searchStoredPages } from "../api/search";
 import type { CrawlControllerState } from "./crawlControllerState";
 
+/** Search once typing pauses. */
+const TYPING_PAUSE_MS = 200;
+/** While pages arrive, start at most one refresh per interval. */
+const REFRESH_INTERVAL_MS = 2_000;
+
 /** Query/crawl changes cancel requests; durable revisions coalesce behind the current request. */
 export function useStoredPageSearch({
 	crawlId,
@@ -40,24 +45,26 @@ export function useStoredPageSearch({
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let running = false;
 		let queued = false;
+		let nextStartAt = performance.now() + TYPING_PAUSE_MS;
 		setPageSearch({ results: [], count: 0, isLoading: true, error: null });
+		// A failed refresh says so and leaves the last results of the same search in place.
+		const fail = (error: string) =>
+			setPageSearch((current) => ({ ...current, isLoading: false, error }));
 
 		// Keep one request in flight and coalesce page bursts into its next refresh.
-		const schedule = (delay = 250) => {
+		const schedule = () => {
 			queued = true;
 			if (running || timer !== undefined) return;
 			timer = setTimeout(() => {
 				timer = undefined;
 				queued = false;
 				running = true;
+				nextStartAt = performance.now() + REFRESH_INTERVAL_MS;
 				setPageSearch((current) => ({ ...current, isLoading: true, error: null }));
 				void searchStoredPages(crawlId, query, controller.signal)
 					.then((result) => {
 						if (controller.signal.aborted) return;
-						if (!result.ok) {
-							setPageSearch({ results: [], count: 0, isLoading: false, error: result.error });
-							return;
-						}
+						if (!result.ok) return fail(result.error);
 						setPageSearch({
 							results: result.data.results,
 							count: result.data.count,
@@ -66,23 +73,17 @@ export function useStoredPageSearch({
 						});
 					})
 					.catch((error: unknown) => {
-						if (controller.signal.aborted) return;
-						setPageSearch({
-							results: [],
-							count: 0,
-							isLoading: false,
-							error: getApiErrorMessage(error),
-						});
+						if (!controller.signal.aborted) fail(getApiErrorMessage(error));
 					})
 					.finally(() => {
 						running = false;
 						if (queued && !controller.signal.aborted) schedule();
 					});
-			}, delay);
+			}, nextStartAt - performance.now());
 		};
 
 		requestPageSearchRef.current = schedule;
-		schedule(200);
+		schedule();
 		return () => {
 			requestPageSearchRef.current = () => {};
 			clearTimeout(timer);
