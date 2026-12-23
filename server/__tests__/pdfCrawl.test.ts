@@ -45,7 +45,7 @@ test("force stop interrupts a heavy PDF, and the API answers while it is read", 
 
 test("the text of a Japanese PDF that names its character map is found by search", async () => {
 	const bytes = pdfDocument(["BT /F1 12 Tf 72 700 Td <8f8989b9837e834e> Tj ET"], {
-		F1: cjkFont("90ms-RKSJ-H", "Japan1"),
+		fonts: { F1: cjkFont("90ms-RKSJ-H", "Japan1") },
 	});
 	await using site = startScenario({ "/miku.pdf": () => pdfResponse(bytes) });
 	const id = crypto.randomUUID();

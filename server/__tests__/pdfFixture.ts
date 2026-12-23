@@ -4,10 +4,18 @@ type AddObject = (body: string) => string;
 /** Adds the font's objects to the file and returns the reference that pages use. */
 type PdfFont = (add: AddObject) => string;
 
-const latinFont =
-	(name: string): PdfFont =>
-	(add) =>
-		add(`<< /Type /Font /Subtype /Type1 /BaseFont /${name} /Encoding /WinAnsiEncoding >>`);
+/** A font every PDF reader has. `letters` replaces the letters from "a" onwards. */
+export const standardFont =
+	(name: string, letters = ""): PdfFont =>
+	(add) => {
+		const names = Array.from(
+			letters,
+			(letter) => `/uni${letter.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}`,
+		);
+		return add(
+			`<< /Type /Font /Subtype /Type1 /BaseFont /${name} /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [97 ${names.join(" ")}] >> >>`,
+		);
+	};
 
 /** A Chinese or Japanese font as many office programs write it: not embedded, with a named character map. */
 export const cjkFont =
@@ -24,34 +32,42 @@ export const cjkFont =
 		);
 	};
 
+const DEFAULT_FONTS = { F1: standardFont("Helvetica"), F2: standardFont("Helvetica-Bold") };
+
+const stream = (operators: string, entries = "") => {
+	const data = deflateSync(Buffer.from(operators, "latin1")).toString("latin1");
+	return `<< ${entries} /Length ${data.length} /Filter /FlateDecode >>\nstream\n${data}\nendstream`;
+};
+
 /**
  * A small valid PDF. Each entry of `pages` holds the drawing operators of one page.
- * F1 is Helvetica and F2 is Helvetica-Bold unless `fonts` names others.
+ * F1 is Helvetica and F2 is Helvetica-Bold unless `fonts` names others. A page draws an entry of
+ * `forms`, a drawing kept apart from the page, with `/Name Do`.
  */
 export function pdfDocument(
 	pages: string[],
-	fonts: Record<string, PdfFont> = {
-		F1: latinFont("Helvetica"),
-		F2: latinFont("Helvetica-Bold"),
-	},
+	{
+		fonts = DEFAULT_FONTS,
+		forms = {},
+	}: { fonts?: Record<string, PdfFont>; forms?: Record<string, string> } = {},
 ) {
 	const catalog = "<< /Type /Catalog /Pages 2 0 R >>";
 	const objects = [catalog, "the page tree, once its pages are known"];
 	const add: AddObject = (body) => `${objects.push(body)} 0 R`;
-	const resources = Object.entries(fonts)
-		.map(([name, font]) => `/${name} ${font(add)}`)
-		.join(" ");
+	const fontNames = Object.entries(fonts).map(([name, font]) => `/${name} ${font(add)}`);
+	const fontResources = `/Font << ${fontNames.join(" ")} >>`;
+	const formNames = Object.entries(forms).map(([name, operators]) => {
+		const entries = `/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << ${fontResources} >>`;
+		return `/${name} ${add(stream(operators, entries))}`;
+	});
+	const resources = `<< ${fontResources} /XObject << ${formNames.join(" ")} >> >>`;
 	// Pages with the same drawing share one stream, so a long document stays a small file.
 	const streams = new Map<string, string>();
 	const kids = pages.map((page) => {
-		let stream = streams.get(page);
-		if (!stream) {
-			const data = deflateSync(Buffer.from(page, "latin1")).toString("latin1");
-			stream = add(`<< /Length ${data.length} /Filter /FlateDecode >>\nstream\n${data}\nendstream`);
-			streams.set(page, stream);
-		}
+		const content = streams.get(page) ?? add(stream(page));
+		streams.set(page, content);
 		return add(
-			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << ${resources} >> >> /Contents ${stream} >>`,
+			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources ${resources} /Contents ${content} >>`,
 		);
 	});
 	objects[1] = `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length} >>`;
