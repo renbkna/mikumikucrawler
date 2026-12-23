@@ -9,6 +9,7 @@ import {
 	startScenario,
 	storedPaths,
 } from "./crawlFixture.js";
+import { waitFor } from "./runtimeFixture.js";
 import { getTestDatabase } from "./storageFixture.js";
 
 // A failed write must cost no more than the write: the crawl keeps its queue and can resume.
@@ -76,6 +77,35 @@ test("a disk that fills up while a page is saved leaves a crawl that finishes on
 	expect(crawl.pendingPaths().sort()).toEqual(["/a", "/b"]);
 
 	crawl.db.query("PRAGMA max_page_count = 100000").get();
+	expect(await crawl.resumeToEnd()).toMatchObject({ status: "completed" });
+	expect(storedPaths(crawl.storage, crawl.id)).toEqual(allPaths);
+});
+
+test("a crawl that cannot save even its end is interrupted once storage works again", async () => {
+	const held = holdPageA();
+	await using crawl = startCrawl(held.routes);
+	await held.requested;
+	// A disk without a free byte refuses every write.
+	const { crawlRuns, crawlItems } = crawl.storage.repos;
+	const { transition } = crawlRuns;
+	const { commitCompletedItem } = crawlItems;
+	let refusedEnds = 0;
+	crawlRuns.transition = (_id, status) => {
+		if (status === "interrupted") refusedEnds++;
+		throw new Error("database or disk is full");
+	};
+	crawlItems.commitCompletedItem = () => {
+		throw new Error("database or disk is full");
+	};
+	held.answer();
+	await waitFor(
+		() => refusedEnds,
+		(count) => count === 2,
+	);
+	Object.assign(crawlRuns, { transition });
+	Object.assign(crawlItems, { commitCompletedItem });
+
+	expect(await ended(crawl, crawl.id)).toMatchObject({ status: "interrupted", resumable: true });
 	expect(await crawl.resumeToEnd()).toMatchObject({ status: "completed" });
 	expect(storedPaths(crawl.storage, crawl.id)).toEqual(allPaths);
 });

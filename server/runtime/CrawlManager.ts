@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type {
 	CrawlOptions,
 	CrawlStatus,
@@ -21,6 +22,8 @@ import { getErrorMessage } from "../utils/helpers.js";
 import { WorkPermitPool } from "../utils/WorkPermitPool.js";
 import { CrawlRuntime } from "./CrawlRuntime.js";
 import type { EventStream } from "./EventStream.js";
+
+const SETTLEMENT_RETRY_MS = 1_000;
 
 interface CreateCrawlManagerOptions {
 	logger: Logger;
@@ -185,27 +188,44 @@ export class CrawlManager {
 		return {
 			discard: releaseOwnership,
 			start: () => {
-				void runtime.start().catch((error) => {
-					if (this.runtimes.get(crawlId) !== runtime) return;
-					try {
-						const persisted = this.deps.repos.crawlRuns.getById(crawlId);
-						if (persisted && isActiveCrawlStatus(persisted.status)) {
-							this.deps.repos.crawlRuns.transition(crawlId, "interrupted", {
-								stopReason: `Runtime settlement failed: ${getErrorMessage(error)}`,
-								eventSequence: runtime.eventSequence,
-							});
-						}
-						releaseOwnership();
-					} catch (recoveryError) {
-						// Keep the failed runtime as the in-process owner when SQLite
-						// cannot persist containment; process restart owns durable orphan recovery.
-						this.deps.logger.error(
-							`[Runtime] Failed to quarantine ${crawlId}; retaining ownership until process restart: ${getErrorMessage(recoveryError)}`,
-						);
-					}
-				});
+				void runtime
+					.start()
+					.catch((error) => this.interruptFailedRuntime(crawlId, runtime, error, releaseOwnership));
 			},
 		};
+	}
+
+	/**
+	 * Saves a crawl as interrupted when its runtime could not save its own end. While storage
+	 * refuses that too, for example on a full disk, the failed runtime stays the owner and this
+	 * tries again. A process restart recovers the crawl as well.
+	 */
+	private async interruptFailedRuntime(
+		crawlId: string,
+		runtime: CrawlRuntime,
+		error: unknown,
+		releaseOwnership: () => void,
+	): Promise<void> {
+		for (let attempt = 1; this.runtimes.get(crawlId) === runtime; attempt++) {
+			try {
+				const persisted = this.deps.repos.crawlRuns.getById(crawlId);
+				if (persisted && isActiveCrawlStatus(persisted.status)) {
+					this.deps.repos.crawlRuns.transition(crawlId, "interrupted", {
+						stopReason: `Runtime settlement failed: ${getErrorMessage(error)}`,
+						eventSequence: runtime.eventSequence,
+					});
+				}
+				releaseOwnership();
+			} catch (recoveryError) {
+				if (attempt === 1) {
+					this.deps.logger.error(
+						`[Runtime] Failed to quarantine ${crawlId}; retrying until storage works or the process restarts: ${getErrorMessage(recoveryError)}`,
+					);
+				}
+				if (this.closing) return;
+				await sleep(SETTLEMENT_RETRY_MS, undefined, { ref: false });
+			}
+		}
 	}
 
 	create(crawlId: string, options: CrawlOptions): CrawlSummary {
