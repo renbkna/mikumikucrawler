@@ -1,11 +1,11 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { persistPageFixture } from "../../__tests__/pageFixture.js";
 import { createCrawlOptionsFixture } from "../../__tests__/runtimeFixture.js";
 import {
+	createDatabaseFile,
 	createInMemoryStorage,
 	createStorageFixture,
 	getTestDatabase,
@@ -71,12 +71,11 @@ test("creates the current schema without a migration ledger", () => {
 });
 
 test("the current format reopens with complete results, page content, search and pending work", () => {
-	using directory = mkdtempDisposableSync(path.join(tmpdir(), "miku-current-"));
-	const file = path.join(directory.path, "crawl.db");
-	const storage = createStorageFixture(file);
+	using file = createDatabaseFile();
 	const options = createCrawlOptionsFixture({ followExternalLinks: false, countMedia: true });
 	let pageId: number;
-	try {
+	{
+		using storage = createStorageFixture(file.path);
 		const { crawlRuns } = storage.repos;
 		const { target } = crawlRuns.createRun("saved", options);
 		pageId = persistPageFixture(storage, {
@@ -89,93 +88,82 @@ test("the current format reopens with complete results, page content, search and
 		crawlRuns.transition("saved", "completed", { stopReason: null, eventSequence: 1 });
 		crawlRuns.createRun("pending", options);
 		crawlRuns.transition("pending", "paused", { stopReason: null, eventSequence: 0 });
-	} finally {
-		storage.close();
 	}
-	const reopened = createStorageFixture(file);
-	try {
-		const { crawlItems, crawlRuns, crawlQueue, pages, search } = reopened.repos;
-		expect(crawlRuns.listResumable(1)[0]?.options).toEqual(options);
-		expect(crawlQueue.listPending("pending")).toHaveLength(1);
-		expect(search.search("saved", "sakurarchive", 10).count).toBe(1);
-		expect(pages.getContentById("saved", pageId)).toEqual({
-			content: "<main>sakurarchive</main>",
+	using reopened = createStorageFixture(file.path);
+	const { crawlItems, crawlRuns, crawlQueue, pages, search } = reopened.repos;
+	expect(crawlRuns.listResumable(1)[0]?.options).toEqual(options);
+	expect(crawlQueue.listPending("pending")).toHaveLength(1);
+	expect(search.search("saved", "sakurarchive", 10).count).toBe(1);
+	expect(pages.getContentById("saved", pageId)).toEqual({
+		content: "<main>sakurarchive</main>",
+		effectiveUrl: "https://example.com/final",
+	});
+	expect(crawlItems.listResults("saved")).toEqual([
+		{
+			url: options.target,
 			effectiveUrl: "https://example.com/final",
-		});
-		expect(crawlItems.listResults("saved")).toEqual([
-			{
-				url: options.target,
-				effectiveUrl: "https://example.com/final",
-				outcome: "success",
-				parentUrl: null,
-				depth: 0,
-				retries: 0,
-				statusCode: 200,
-				responseMs: 50,
-				redirectUrl: null,
-				linksFound: 0,
-				reason: null,
-			},
-		]);
-		expect(getTestDatabase(reopened).query("PRAGMA foreign_key_check").all()).toEqual([]);
-		expect(getTestDatabase(reopened).query("PRAGMA foreign_keys").get()).toEqual({
-			foreign_keys: 1,
-		});
-	} finally {
-		reopened.close();
-	}
+			outcome: "success",
+			parentUrl: null,
+			depth: 0,
+			retries: 0,
+			statusCode: 200,
+			responseMs: 50,
+			redirectUrl: null,
+			linksFound: 0,
+			reason: null,
+		},
+	]);
+	expect(getTestDatabase(reopened).query("PRAGMA foreign_key_check").all()).toEqual([]);
+	expect(getTestDatabase(reopened).query("PRAGMA foreign_keys").get()).toEqual({
+		foreign_keys: 1,
+	});
 });
 
 test("one live process owns the database while matching-schema data survives restart", () => {
-	const databasePath = path.join(mkdtempSync(path.join(tmpdir(), "miku-owned-db-")), "crawler.db");
-	const owner = createStorage(databasePath);
+	using file = createDatabaseFile();
+	using owner = createStorageFixture(file.path);
 	owner.repos.crawlRuns.createRun("preserved-run", createCrawlOptionsFixture());
 
-	expect(() => createStorage(databasePath)).toThrow(DatabaseOwnershipError);
+	expect(() => createStorage(file.path)).toThrow(DatabaseOwnershipError);
 	const competitor = Bun.spawnSync([
 		process.execPath,
 		"--eval",
 		`import {createStorage,DatabaseOwnershipError} from ${JSON.stringify(path.resolve(import.meta.dir, "../db.ts"))};
 try {createStorage(process.argv[1]).close();process.exit(1);}
 catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
-		databasePath,
+		file.path,
 	]);
 	expect(competitor.stderr.toString()).toBe("");
 	expect(competitor.exitCode).toBe(0);
 
 	owner.close();
-	const nextOwner = createStorage(databasePath);
+	using nextOwner = createStorageFixture(file.path);
 	expect(() => owner.repos.crawlRuns.list({ limit: 25 })).toThrow();
 	expect(nextOwner.repos.crawlRuns.getById("preserved-run")).not.toBeNull();
-	nextOwner.close();
 });
 
 test.each(["crawl_runs", "unrelated"])(
 	"rejects incompatible %s databases without rewriting data",
 	(table) => {
-		using directory = mkdtempDisposableSync(path.join(tmpdir(), "miku-incompatible-"));
-		const file = path.join(directory.path, "crawler.db");
-		const db = new Database(file);
+		using file = createDatabaseFile();
+		const db = new Database(file.path);
 		db.exec(`CREATE TABLE ${table}(value TEXT); INSERT INTO ${table} VALUES ('preserve me');`);
 		db.close();
-		const bytes = readFileSync(file);
-		expect(() => createStorage(file)).toThrow("Incompatible database");
-		expect(readFileSync(file)).toEqual(bytes);
+		const bytes = readFileSync(file.path);
+		expect(() => createStorage(file.path)).toThrow("Incompatible database");
+		expect(readFileSync(file.path)).toEqual(bytes);
 	},
 );
 
 test("rejects a partial crawler schema instead of repairing it", () => {
-	using directory = mkdtempDisposableSync(path.join(tmpdir(), "miku-partial-"));
-	const file = path.join(directory.path, "crawler.db");
-	const storage = createStorageFixture(file);
-	try {
+	using file = createDatabaseFile();
+	{
+		using storage = createStorageFixture(file.path);
 		storage.repos.crawlRuns.createRun("preserved", createCrawlOptionsFixture());
 		getTestDatabase(storage).exec("ALTER TABLE crawl_queue_items DROP COLUMN redirect_url");
-	} finally {
-		storage.close();
 	}
-	expect(() => createStorage(file)).toThrow("Incompatible database");
-	using db = new Database(file, { readonly: true });
+	expect(() => createStorage(file.path)).toThrow("Incompatible database");
+	using db = new Database(file.path, { readonly: true });
 	expect(db.query("SELECT id FROM crawl_runs").get()).toEqual({ id: "preserved" });
 	expect(
 		db
@@ -185,8 +173,8 @@ test("rejects a partial crawler schema instead of repairing it", () => {
 });
 
 test("a failed open releases the database and never repairs a broken checkpoint silently", () => {
-	using directory = mkdtempDisposableSync(path.join(tmpdir(), "crawl-open-"));
-	const filename = path.join(directory.path, "nested", "db.sqlite");
+	using file = createDatabaseFile();
+	const filename = path.join(file.directory, "nested", "db.sqlite");
 	expect(() => createStorage(filename, { pageReservationBytes: 0 })).toThrow("page reservation");
 	const storage = createStorageFixture(filename, { pageReservationBytes: 40 });
 	storage.budget.reserve("booked", { maxPages: 3, pagesScanned: 1 });
