@@ -25,8 +25,7 @@ Report: written at the end. Until then this file is the working memory.
 ## Next
 
 1. Running: ten finders, one per contract, each finding refuted by another agent. Reproductions sit in the scratchpad under `hunt/`.
-2. Live updates: apply events once per frame in `src/hooks` instead of once per event.
-3. Split the slowest test files: `crawlScenarios`, `launch.browser`, `useCrawlController.browser`.
+2. Split the slowest test files: `crawlScenarios`, `launch.browser`, `useCrawlController.browser`.
 
 ## For the visuals session
 
@@ -39,7 +38,15 @@ I can't send you messages: that needs the owner's approval on their own device. 
 
 ### Faults in the visible files
 
-- `DiscoveryMap` renders all nodes again for every log line, because `CrawledPagesSection` passes `logs` and the map isn't memoised. In a fast 200-page crawl the page stalls for up to 733 ms (`bun run bench map`, busy machine). A `memo` around the map and a stable `onSelect` would stop it.
+- Map stalls in a fast live crawl. The cause is the drawing animation of the links (`trace-link`, `trace-tip` in `explorer.css`), which repaints every new path on the main thread. Rendering in React is not the problem: batching the events changed nothing measurable, so I dropped that. Measured with `bun run bench map` on a busy machine:
+
+  | Live 200-page crawl        | Animated | `prefers-reduced-motion` |
+  | -------------------------- | -------- | ------------------------ |
+  | Frame gap, 95th percentile | 450 ms   | 33 ms                    |
+  | Longest gap                | 800 ms   | 83 ms                    |
+  | Style recalculation        | 1,966 ms | 298 ms                   |
+
+  Animating `opacity` or `transform` instead of `stroke-dashoffset`, or animating only the newest few links at a time, would fix it.
 
 ## For you to decide
 
