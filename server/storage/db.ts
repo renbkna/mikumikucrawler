@@ -1,5 +1,5 @@
-import { Database } from "bun:sqlite";
-import { mkdirSync, readFileSync } from "node:fs";
+import { Database, SQLiteError } from "bun:sqlite";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { config } from "../config/env.js";
 import { DurableStorageBudget } from "./DurableStorageBudget.js";
@@ -33,9 +33,11 @@ export interface CreateStorageOptions {
 	pageReservationBytes?: number;
 }
 
-function ensureDatabaseDirectory(databasePath: string): void {
+function prepareDatabasePath(databasePath: string): void {
 	if (databasePath === ":memory:") return;
 	mkdirSync(path.dirname(databasePath), { recursive: true });
+	// SQLite would open a write-protected file and then only report a "disk I/O error".
+	if (existsSync(databasePath)) accessSync(databasePath, constants.R_OK | constants.W_OK);
 }
 
 export class DatabaseOwnershipError extends Error {
@@ -45,18 +47,24 @@ export class DatabaseOwnershipError extends Error {
 	}
 }
 
-function claimDatabase(db: Database, databasePath: string): void {
+/** SQLite's own messages name no file, and only a lock means that somebody else uses it. */
+function openingError(error: unknown, databasePath: string): unknown {
+	if (!(error instanceof SQLiteError)) return error;
+	if (error.code?.startsWith("SQLITE_BUSY"))
+		return new DatabaseOwnershipError(databasePath, { cause: error });
+	return new Error(`Cannot open the database at ${databasePath}: ${error.message}`, {
+		cause: error,
+	});
+}
+
+/** Takes the lock that this connection then keeps until it closes. */
+function claimDatabase(db: Database): void {
 	db.exec(`
 		PRAGMA busy_timeout = 0;
 		PRAGMA locking_mode = EXCLUSIVE;
+		BEGIN EXCLUSIVE;
+		COMMIT;
 	`);
-	try {
-		db.exec("BEGIN EXCLUSIVE");
-		db.exec("COMMIT");
-	} catch (error) {
-		if (db.inTransaction) db.exec("ROLLBACK");
-		throw new DatabaseOwnershipError(databasePath, { cause: error });
-	}
 }
 
 function describeSchema(db: Database) {
@@ -69,9 +77,10 @@ function describeSchema(db: Database) {
 
 function openCurrentDatabase(databasePath: string): Database {
 	const schemaSql = readFileSync(schemaPath, "utf8");
-	const db = new Database(databasePath, { create: true, strict: true });
+	let db: Database | undefined;
 	try {
-		claimDatabase(db, databasePath);
+		db = new Database(databasePath, { create: true, strict: true });
+		claimDatabase(db);
 		const existing = describeSchema(db);
 		if (existing.length) {
 			using canonical = new Database(":memory:");
@@ -96,11 +105,12 @@ function openCurrentDatabase(databasePath: string): Database {
 	`);
 
 		if (existing.length) forgetMalformedHosts(db);
-		else db.transaction(() => db.exec(schemaSql))();
+		// Cut off in between, this leaves an empty file, which the next start fills.
+		else db.exec(`BEGIN; ${schemaSql} COMMIT;`);
 		return db;
 	} catch (error) {
-		db.close(true);
-		throw error;
+		db?.close(true);
+		throw openingError(error, databasePath);
 	}
 }
 
@@ -108,7 +118,7 @@ export function createStorage(
 	databasePath = config.dbPath,
 	options: CreateStorageOptions = {},
 ): Storage {
-	ensureDatabaseDirectory(databasePath);
+	prepareDatabasePath(databasePath);
 	const db = openCurrentDatabase(databasePath);
 	try {
 		const crawlQueue = createCrawlQueueRepo(db);

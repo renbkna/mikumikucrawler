@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { chmodSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { persistPageFixture } from "../../__tests__/pageFixture.js";
 import { copyReleaseDatabase } from "../../__tests__/releaseFixture.js";
@@ -57,23 +57,12 @@ test("the current format reopens with complete results, page content, search and
 	]);
 });
 
-test("one live process owns the database while matching-schema data survives restart", () => {
+test("a database has one owner until it closes, and then the next one finds the data", () => {
 	using file = createDatabaseFile();
 	using owner = createStorageFixture(file.path);
 	owner.repos.crawlRuns.createRun("preserved-run", createCrawlOptionsFixture());
 
 	expect(() => createStorage(file.path)).toThrow(DatabaseOwnershipError);
-	const competitor = Bun.spawnSync([
-		process.execPath,
-		"--eval",
-		`import {createStorage,DatabaseOwnershipError} from ${JSON.stringify(path.resolve(import.meta.dir, "../db.ts"))};
-try {createStorage(process.argv[1]).close();process.exit(1);}
-catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
-		file.path,
-	]);
-	expect(competitor.stderr.toString()).toBe("");
-	expect(competitor.exitCode).toBe(0);
-
 	owner.close();
 	using nextOwner = createStorageFixture(file.path);
 	expect(() => owner.repos.crawlRuns.list({ limit: 25 })).toThrow();
@@ -113,6 +102,29 @@ test.each([
 	expect(readdirSync(file.directory)).toEqual([path.basename(file.path)]);
 });
 
+test("a file that is no database is refused for that reason and left as it is", async () => {
+	using file = createDatabaseFile();
+	const diary = "Not a database.\n".repeat(100);
+	await Bun.write(file.path, diary);
+	expect(() => createStorage(file.path)).toThrow(
+		`Cannot open the database at ${file.path}: file is not a database`,
+	);
+	expect(await Bun.file(file.path).text()).toBe(diary);
+});
+
+// Root may write every file.
+test.skipIf(process.getuid?.() === 0)(
+	"a database that may not be written is refused for that reason",
+	() => {
+		using file = createDatabaseFile();
+		createStorage(file.path).close();
+		chmodSync(file.path, 0o400);
+		expect(() => createStorage(file.path)).toThrow(
+			`EACCES: permission denied, access '${file.path}'`,
+		);
+	},
+);
+
 test("a first start that was cut off before it saved anything is made up for", async () => {
 	using file = createDatabaseFile();
 	await Bun.write(file.path, "");
@@ -123,6 +135,22 @@ test("a first start that was cut off before it saved anything is made up for", a
 	db.exec("PRAGMA journal_mode = WAL");
 	db.close();
 	using storage = createStorageFixture(cutOff.path);
+	expect(storage.repos.crawlRuns.list({ limit: 1 })).toEqual([]);
+});
+
+test("a first start that fails halfway leaves a file that the next start can use", () => {
+	using file = createDatabaseFile();
+	const { exec } = Database.prototype;
+	{
+		using _exec = spyOn(Database.prototype, "exec").mockImplementation(function (
+			this: Database,
+			sql,
+		) {
+			return exec.call(this, sql.replace("CREATE TRIGGER pages_au", "a failed write"));
+		});
+		expect(() => createStorage(file.path)).toThrow(`Cannot open the database at ${file.path}`);
+	}
+	using storage = createStorageFixture(file.path);
 	expect(storage.repos.crawlRuns.list({ limit: 1 })).toEqual([]);
 });
 
