@@ -12,13 +12,16 @@ import { analyzeContent } from "./analysisUtils.js";
 const pdfjsData = (folder: string) =>
 	`${fileURLToPath(new URL(folder, import.meta.resolve("pdfjs-dist/package.json")))}/`;
 
+// Some servers put a few bytes in front of a PDF. Readers accept the header anywhere in this range.
+const PDF_HEADER_WINDOW = 1024;
+
 /**
  * Reads text and metadata from a PDF and consumes its bytes. Rejects a document beyond a limit.
  * Only a finished document releases what pdf.js holds. End the thread to interrupt the work or
  * after a rejection.
  */
 export async function extractPdf(bytes: Uint8Array): Promise<ProcessedContent> {
-	if (Buffer.from(bytes.subarray(0, 5)).toString("latin1") !== "%PDF-")
+	if (!Buffer.from(bytes.subarray(0, PDF_HEADER_WINDOW)).includes("%PDF-"))
 		throw new Error("Invalid PDF header");
 	const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
 	const loading = getDocument({

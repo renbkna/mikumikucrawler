@@ -1,7 +1,7 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import * as url from "node:url";
 import { PAGE_TEXT_LIMITS } from "../../../shared/contracts/index.js";
-import { cjkFont, pdfDocument, standardFont } from "../../__tests__/pdfFixture.js";
+import { cjkFont, pdfDocument, pdfPage, standardFont } from "../../__tests__/pdfFixture.js";
 import { PDF_CONSTANTS } from "../../constants.js";
 import { extractPdf, readPdfDocument } from "../pdfExtraction.js";
 
@@ -43,6 +43,21 @@ test("bytes without a PDF header are refused before pdf.js sees them", async () 
 	await expect(extractPdf(Buffer.from("<html>not a PDF</html>"))).rejects.toThrow(
 		"Invalid PDF header",
 	);
+});
+
+// Implementation note on the file header in the PDF Reference: it may begin anywhere in the first 1024 bytes.
+test.each([
+	["a line break", "\r\n"],
+	["the end of a mail header", "Content-Type: application/pdf\r\n\r\n"],
+	["as many bytes as viewers skip", "x".repeat(1019)],
+])("a PDF behind %s is read", async (_, lead) => {
+	const file = Buffer.concat([Buffer.from(lead), pdfDocument([pdfPage("Miku")])]);
+	expect((await extractPdf(new Uint8Array(file))).mainContent).toBe("Miku");
+});
+
+test("a file that mentions a PDF header further in is refused", async () => {
+	const file = Buffer.concat([Buffer.alloc(1024, "x"), pdfDocument([pdfPage("Miku")])]);
+	await expect(extractPdf(new Uint8Array(file))).rejects.toThrow("Invalid PDF header");
 });
 
 const readFile = (...document: Parameters<typeof pdfDocument>) =>
