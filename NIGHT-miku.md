@@ -29,6 +29,7 @@ Report: written at the end. Until then this file is the working memory.
 ## Next
 
 1. Running since 21:19 UTC: five writers, one per code area (rendering, politeness, text extraction, storage and API, client logic). Each fixes the findings of the bug hunt with a test that failed first, then another agent tries to refute the change.
+1. The bug hunt itself is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
 1. Next wave: memory limits against hostile robots.txt, HTML and PDF files, streams whose reader vanished, then the rest of the architecture plan.
 1. Split the slowest test files: `crawlScenarios`, `launch.browser`, `useCrawlController.browser`.
 
@@ -53,14 +54,16 @@ I can't send you messages: that needs the owner's approval on their own device. 
 
   Animating `opacity` or `transform` instead of `stroke-dashoffset`, or animating only the newest few links at a time, would fix it.
 
-- Keyboard, screen reader and zoom. Every point was reproduced in Chromium with a failing test, and each fix was tried in a private copy unless noted:
-  - **Reader can't be scrolled with the keyboard** (most important). Tab skips the sandboxed frame. End `readerHead` in `pageDocument.ts` with `<body tabindex="0">`.
-  - The inspector drops focus with every new page while it follows (`PageInspector.tsx`, keyed by page). Keep the view buttons outside the keyed part, or give focus back to the section.
-  - Buttons that turn `disabled` while focused lose the focus: `CrawlerForm.tsx` 52, 74, 80; `App.tsx` 155, 164, 177; `DiscoveryMap.tsx` 290, 306; `ResumeSessionsPanel.tsx` 167, 179. Use `aria-disabled` and a guard in the handler. The launch form was not tried.
-  - **New crawl**, resuming the shown crawl and **Clear page search** remove the focused control. Move the focus to the launch heading, the run title and the search field.
-  - The red error in **Saved crawls** is never announced: add `role="alert"` (`ResumeSessionsPanel.tsx` 101).
-  - At 400 % zoom the settings fields shrink to a strip 12 px high. Below about 16.5rem of height, let the dialog scroll as one (`settings.css`).
-  - Low: `Modal` and `TheatreOverlay` should call `dialog.close()` when they unmount. The map scrolls a focused node away when the layout changes. `.link-view` needs `scroll-padding-top: 3.5rem`. Pressed buttons look unpressed in forced colours.
+- Keyboard, screen reader and zoom. Each fault was reproduced in Chromium with a failing test, then checked by a second agent, which also tried the fix below in a private copy:
+  - **Reader can't be scrolled with the keyboard.** Tab skips the sandboxed frame. End `readerHead` in `pageDocument.ts` with `<body tabindex="0">` and add `body:focus-visible{outline:3px solid …;outline-offset:-3px}`. Keep `sandbox=""`.
+  - **The inspector drops the focus with every page it follows.** `PageInspector.tsx` is keyed by page. In the keyed part, let the layout-effect cleanup record whether it held the focus, and let the replacement focus the section with `preventScroll`. The issue details need the same.
+  - **Saved crawls: a refused resume is never announced.** Add `role="alert"` to the error box, `ResumeSessionsPanel.tsx` line 101.
+  - Buttons that turn `disabled` while focused lose the focus: Pause, Force stop, Resume (`App.tsx`), both launch buttons and the URL field (`CrawlerForm.tsx`), zoom (`DiscoveryMap.tsx`), Delete and Resume (`ResumeSessionsPanel.tsx`). Use `aria-disabled` with a guard in the handler, `readOnly` for the field, and extend the `:disabled` styles.
+  - **New crawl**, resuming the shown crawl and a dialog the app withdraws all leave the focus on the page body. One rule in `App.tsx` covers them: when `workspace`, `inIntro` or `dialog` changes, nothing is open and the body has the focus, focus the main heading. **Clear page search** should focus the field.
+  - Settings at 400 % zoom shrink to a strip 12 px high. `grid-template-rows: auto minmax(8rem, 1fr) auto` in `settings.css` is enough.
+  - The map scrolls a focused node away when its layout changes. Scroll to `document.activeElement` when it is inside the map. Don't keep the focused URL in state: that broke mouse clicks.
+  - `.link-view` needs a `scroll-padding-top` as high as its sticky bar.
+  - In forced colours pressed buttons look unpressed. One shared rule for `button[aria-pressed="true"]:not(.map-node, .edition)` with system colours fixes it.
 - The inspector requests the content of every new page while it follows. On a fast crawl that alone used up the limit of 100 requests a minute, and **Pause crawl** was refused. I separate the limits on the server. `usePageContent.ts` should also wait about 2 s between pages it only follows, and load a page the user selects at once.
 
 ## For you to decide
