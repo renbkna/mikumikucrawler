@@ -205,6 +205,14 @@ test("media identity includes kind, normalizes srcset and ignores inert template
 	expect(extractMediaCount(cheerio.load(capped), "https://example.com/")).toBe(2);
 });
 
+test("a source counts only directly in its picture or player, as in the browser", () => {
+	const source = (name: string) => `<source src="${name}" srcset="${name}">`;
+	const html = ["picture", "video", "audio"].map(
+		(tag) => `<${tag}>${source(`/${tag}`)}<div>${source("/unused")}</div></${tag}>`,
+	);
+	expect(extractMediaCount(cheerio.load(html.join("")), "https://example.com/")).toBe(3);
+});
+
 test("metadata falls back from document fields to Open Graph to the first heading", () => {
 	const heading = "<h1> first </h1><h1>second</h1>";
 	const graph =

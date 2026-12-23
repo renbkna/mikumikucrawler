@@ -1,9 +1,10 @@
 import type { CheerioAPI } from "cheerio";
-import { hiddenInlineStyle } from "../../shared/reading.js";
+import { DRAWING_NOTES, hiddenInlineStyle } from "../../shared/reading.js";
 import { withoutLineBreakMarks } from "../../shared/text.js";
 
 // Pages can nest as deep as they are long, because an element that is never closed holds the rest
 // of the page. So nothing here recurses from element to element or climbs to the root for each one.
+// That goes for selectors too: one with an ancestor in it, such as "svg title", climbs.
 
 export type PageElement = ReturnType<ReturnType<CheerioAPI["root"]>["find"]>[number];
 type PageNode = PageElement["children"][number];
@@ -74,9 +75,25 @@ function elementsInside(root: PageNode): PageElement[] {
 	return elements;
 }
 
-/** The matching elements that belong to the page. */
+/** The titles and descriptions of drawings among elements that are in document order. */
+function drawingNotes(elements: PageElement[]): Set<PageElement> {
+	const drawn = new Set<PageNode | null>();
+	const notes = new Set<PageElement>();
+	for (const element of elements) {
+		if (element.name !== "svg" && !drawn.has(element.parent)) continue;
+		drawn.add(element);
+		if (DRAWING_NOTES.includes(element.name)) notes.add(element);
+	}
+	return notes;
+}
+
+/** The matching elements that belong to the page. The title of a drawing belongs to the drawing. */
 export function documentElements($: CheerioAPI, selector: string) {
-	return $($.root().toArray().flatMap(elementsInside)).filter(selector);
+	const elements = $.root().toArray().flatMap(elementsInside);
+	const notes = drawingNotes(elements);
+	return $(elements)
+		.filter(selector)
+		.filter((_, element) => !notes.has(element));
 }
 
 /** The children of an element with a shadow root, by the name of the slot that shows them. */
@@ -120,12 +137,13 @@ function shownInside(
 }
 
 /**
- * The text inside `root` as a browser shows it, on one line, without hidden elements and those that
- * `omitted` selects. `spans` tells where the text of each element inside is, in reading order. A
- * span can begin with a space.
+ * The text inside `root` as a browser shows it, on one line, without hidden elements, descriptions
+ * of drawings and what `omitted` selects. `spans` tells where the text of each element inside is,
+ * in reading order. A span can begin with a space.
  */
 export function readText($: CheerioAPI, root: PageElement, omitted: string) {
-	const skip = new Set($(elementsInside(root)).filter(omitted).toArray());
+	const elements = elementsInside(root);
+	const skip = drawingNotes(elements).union(new Set($(elements).filter(omitted).toArray()));
 	const spans = new Map<PageElement, OpenElement["span"]>();
 	const open: OpenElement[] = [];
 	const parts: string[] = [];

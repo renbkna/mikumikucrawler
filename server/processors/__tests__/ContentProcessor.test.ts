@@ -128,6 +128,18 @@ describe("ContentProcessor dispatch contract", () => {
 		},
 	);
 
+	// Looking for the drawing or player around each of them would take many times the time limit.
+	test("a page is read in time when thousands of elements sit below thousands of others", async () => {
+		const inside = "<title></title><desc></desc><source src=/song>".repeat(9_500);
+		const html = `<h1>Songs</h1><svg>${"<g>".repeat(20_000)}${inside}`;
+
+		const result = await processOk(html, "https://example.com/deep", "text/html");
+
+		expect(result.mainContent).toBe("Songs");
+		expect(result.metadata.title).toBe("Songs");
+		expect(result.mediaCount).toBe(0);
+	});
+
 	test("XHTML → uses the HTML extraction pipeline", async () => {
 		const html = `<html><body><main>XHTML content</main><a href="/next">Next</a></body></html>`;
 

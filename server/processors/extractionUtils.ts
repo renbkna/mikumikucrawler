@@ -6,7 +6,7 @@ import {
 	MAX_EXTRACTED_LINKS_PER_PAGE,
 	resolveDocumentBase,
 } from "../../shared/links.js";
-import { hiddenInlineStyle, INACTIVE_CONTENT } from "../../shared/reading.js";
+import { hiddenInlineStyle, INACTIVE_CONTENT, INACTIVE_ELEMENTS } from "../../shared/reading.js";
 import { truncateUtf8Text, withoutLineBreakMarks } from "../../shared/text.js";
 import { normalizeCanonicalHttpUrl } from "../../shared/url.js";
 import { config } from "../config/env.js";
@@ -17,11 +17,10 @@ import { documentElements, type PageElement, readText, titleText } from "./docum
 
 export const NAVIGATION_SELECTOR =
 	"nav,header,footer,aside,.sidebar,.menu,.navigation,[role=navigation],[role=banner],[role=search],[role=contentinfo]";
-export const MAIN_CONTENT_NOISE_SELECTOR = [
-	INACTIVE_CONTENT,
-	NAVIGATION_SELECTOR,
-	".ads,.advertisement",
-].join(",");
+const BESIDE_ARTICLE = `${NAVIGATION_SELECTOR},.ads,.advertisement`;
+const OMITTED_FROM_ARTICLE = `${INACTIVE_ELEMENTS},${BESIDE_ARTICLE}`;
+/** Everything that the main content of a page leaves out, for a document in a browser. */
+export const MAIN_CONTENT_NOISE_SELECTOR = `${INACTIVE_CONTENT},${BESIDE_ARTICLE}`;
 /** Elements that name an article body, and wrappers that often hold more or less than one. */
 const FOCUSED_CONTENT =
 	"[role=main],.post-content,.entry-content,.article-content,main,#content,#main,.main-content";
@@ -94,10 +93,10 @@ export function extractMainContent($: CheerioAPI): string {
 	if (!body) return "";
 	requireReadableSize(body);
 	const omitted = (element: PageElement) =>
-		$(element).is(MAIN_CONTENT_NOISE_SELECTOR) || hiddenInlineStyle(element.attribs.style ?? "");
+		$(element).is(OMITTED_FROM_ARTICLE) || hiddenInlineStyle(element.attribs.style ?? "");
 	if (omitted(body) || $(body).parents("html").toArray().some(omitted)) return "";
 
-	const { text: bodyText, spans } = readText($, body, MAIN_CONTENT_NOISE_SELECTOR);
+	const { text: bodyText, spans } = readText($, body, OMITTED_FROM_ARTICLE);
 	let bestCandidate: MainContentCandidate | undefined;
 	for (const element of $([...spans.keys()]).filter(`${BROAD_CONTENT},${FOCUSED_CONTENT}`)) {
 		const span = spans.get(element);
@@ -158,17 +157,17 @@ export function extractMediaCount(
 		addSrcset(cheerioInstance(element).attr("srcset"));
 		return undefined;
 	});
-	documentElements(cheerioInstance, "picture source[srcset]").each((_, element) => {
+	documentElements(cheerioInstance, "picture>source[srcset]").each((_, element) => {
 		if (examined >= MAX_MEDIA_CANDIDATES) return false;
 		addSrcset(cheerioInstance(element).attr("srcset"));
 		return undefined;
 	});
-	documentElements(cheerioInstance, "video[src], video source[src]").each((_, element) => {
+	documentElements(cheerioInstance, "video[src],video>source[src]").each((_, element) => {
 		if (examined >= MAX_MEDIA_CANDIDATES) return false;
 		add("video", cheerioInstance(element).attr("src"));
 		return undefined;
 	});
-	documentElements(cheerioInstance, "audio[src], audio source[src]").each((_, element) => {
+	documentElements(cheerioInstance, "audio[src],audio>source[src]").each((_, element) => {
 		if (examined >= MAX_MEDIA_CANDIDATES) return false;
 		add("audio", cheerioInstance(element).attr("src"));
 		return undefined;
@@ -203,13 +202,13 @@ export function extractMetadata($: CheerioAPI): PageMetadata {
 	const keep = (kind: string, value = "") => {
 		if (!first.has(kind)) first.set(kind, value);
 	};
-	for (const element of documentElements($, "title:not(svg title),h1,meta")) {
+	for (const element of documentElements($, "title,h1,meta")) {
 		if (element.name === "title") {
 			keep("title", titleText(element));
 			continue;
 		}
 		if (element.name === "h1") {
-			if (!first.has("h1")) keep("h1", readText($, element, INACTIVE_CONTENT).text);
+			if (!first.has("h1")) keep("h1", readText($, element, INACTIVE_ELEMENTS).text);
 			continue;
 		}
 		const { name, property, content } = element.attribs;
