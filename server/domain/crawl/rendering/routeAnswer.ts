@@ -10,6 +10,7 @@ import { getErrorMessage } from "../../../utils/helpers.js";
 import { disposeResponseBody } from "../../../utils/responseBody.js";
 import type { WorkLease } from "../../../utils/WorkPermitPool.js";
 import type { DestinationAuthorizer, RawDocument } from "./contracts.js";
+import { declareOpenShadowRoots } from "./openShadowRoots.js";
 import type { DynamicRouteBudget, DynamicSubrequestAdmission } from "./pageBudget.js";
 import type { PausedRequest, PausedRoute } from "./pausedRoute.js";
 import {
@@ -236,7 +237,7 @@ async function decideAnswer(
 			response: {
 				status: response.status,
 				headers: createRouteFulfillHeaders(response.headers),
-				body: body.bytes,
+				body: document ? declareOpenShadowRoots(body.bytes) : body.bytes,
 			},
 			...(document
 				? {

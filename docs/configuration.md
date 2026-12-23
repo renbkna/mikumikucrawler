@@ -54,6 +54,7 @@ of all buttons on a page, it presses only the one that accepts a visible consent
 prompt. a prompt that stays open is saved with the page, except on YouTube, where
 it hides the real page and counts as a failure.
 page scripts can send `POST` and `PUT` requests. pop-ups they open stay empty.
+text and links in web components are saved as well, also from closed shadow roots.
 a page that is open and then starts a download, or tries to go somewhere the crawl
 may not, is saved as it was.
 

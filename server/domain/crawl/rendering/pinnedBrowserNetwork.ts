@@ -2,6 +2,7 @@ import type { BrowserContextOptions, Frame, Page, Request, WebSocketRoute } from
 import type { Logger } from "../../../config/logging.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import type { MainDocument, MainNavigation } from "./mainDocument.js";
+import { attachOpenShadowRoots } from "./openShadowRoots.js";
 import { createDynamicSubrequestAdmission } from "./pageBudget.js";
 import { type PausedRoute, pausedByPlaywright, routeRedirectedDocuments } from "./pausedRoute.js";
 import { fulfillRouteWithPinnedHttpClient, type PageRequestContext } from "./routeAnswer.js";
@@ -72,6 +73,7 @@ export async function configurePinnedBrowserPage(
 			WebTransport: { value: undefined, writable: false, configurable: false },
 		});
 	});
+	await context.addInitScript(attachOpenShadowRoots);
 	let { allowLocalhost } = options;
 	const subrequests = createDynamicSubrequestAdmission();
 	const shared = { httpClient, signal, subrequests };

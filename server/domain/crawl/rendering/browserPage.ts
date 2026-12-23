@@ -130,31 +130,47 @@ function readNavigationSample({ selector, limit }: { selector: string; limit: nu
 	return links.length ? JSON.stringify(links) : "";
 }
 
-/** The start of the text a reader sees, joined as in DOM textContent. */
+/**
+ * The start of the text a reader sees, joined as in DOM textContent. Runs in the page. An element
+ * shows its shadow root instead of its children, and a slot in there shows the children it is given.
+ */
 export function readVisibleText(options: {
 	maxChars: number;
 	maxNodes: number;
 	exclude: string;
 }): string {
-	const body = document.body;
-	if (!body || document.readyState === "loading") return "";
+	const root = document.documentElement;
+	if (!document.body || document.readyState === "loading") return "";
 
-	const walker = document.createTreeWalker(body, NodeFilter.SHOW_ALL);
 	let text = "";
 	let visitedNodes = 0;
-	while (walker.nextNode()) {
+	const open: { element: Element; nodes: ArrayLike<Node>; next: number }[] = [
+		{ element: root, nodes: [root], next: 0 },
+	];
+	for (let current = open.at(-1); current; current = open.at(-1)) {
+		const node = current.nodes[current.next++];
+		if (!node) {
+			open.pop();
+			continue;
+		}
 		visitedNodes += 1;
 		if (visitedNodes > options.maxNodes || text.length >= options.maxChars) break;
-		const node = walker.currentNode;
-		if (node.nodeType !== Node.TEXT_NODE || !node.nodeValue) continue;
-		const parent = node.parentElement;
-		if (!parent || parent.hidden || parent.closest(options.exclude)) continue;
-		if (
-			!parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-			getComputedStyle(parent).display !== "contents"
-		)
-			continue;
-		text += node.nodeValue.slice(0, options.maxChars - text.length);
+		if (node.nodeType === Node.TEXT_NODE && node.nodeValue) {
+			if (getComputedStyle(current.element).visibility === "visible")
+				text += node.nodeValue.slice(0, options.maxChars - text.length);
+		} else if (node.nodeType === Node.ELEMENT_NODE) {
+			const element = node as Element;
+			if (
+				element.matches(options.exclude) ||
+				// An element without a box of its own, such as a slot, still shows what is in it.
+				(!element.checkVisibility({ opacityProperty: true }) &&
+					getComputedStyle(element).display !== "contents")
+			)
+				continue;
+			const assigned = element instanceof HTMLSlotElement ? element.assignedNodes() : [];
+			const nodes = assigned.length ? assigned : (element.shadowRoot ?? element).childNodes;
+			open.push({ element, nodes, next: 0 });
+		}
 	}
 	return text;
 }
@@ -232,6 +248,8 @@ export async function extractRenderedSnapshot(
 					// because the browser has already escaped it.
 					let remaining = maxBytes;
 					let visitedNodes = 0;
+					const shadowRoots: ShadowRoot[] = [];
+					const texts: Text[] = [];
 					const charge = (value: string, mode: "text" | "attribute" | "markup" = "text") => {
 						// Charge one byte per code unit up front. Only escapes and non-ASCII text cost more.
 						let budget = remaining - value.length;
@@ -278,11 +296,17 @@ export async function extractRenderedSnapshot(
 								if (!charge(attribute.name)) return "tooLarge" as const;
 								if (!charge(attribute.value, "attribute")) return "tooLarge" as const;
 							}
+							if (element.shadowRoot) {
+								shadowRoots.push(element.shadowRoot);
+								stack.push(element.shadowRoot);
+							}
 						} else if (node.nodeType === Node.COMMENT_NODE) {
 							remaining -= 7;
 							if (!charge(node.nodeValue ?? "")) return "tooLarge" as const;
-						} else if (!charge(node.nodeValue ?? "")) {
-							return "tooLarge" as const;
+						} else {
+							if (!charge(node.nodeValue ?? "")) return "tooLarge" as const;
+							if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim())
+								texts.push(node as Text);
 						}
 						if (remaining < 0) return "tooLarge" as const;
 						for (let index = node.childNodes.length - 1; index >= 0; index--) {
@@ -291,56 +315,60 @@ export async function extractRenderedSnapshot(
 						}
 					}
 
-					const content = root.outerHTML;
+					// Shadow roots are saved as the templates that declare them, so the source reads like one
+					// that a server sends. getHTML leaves out the tag of the element itself.
+					const serialize = () => {
+						if (shadowRoots.length === 0) return root.outerHTML;
+						const page = document.implementation.createHTMLDocument();
+						const tags = page.importNode(root, false).outerHTML;
+						const inside = tags.lastIndexOf("</");
+						return tags.slice(0, inside) + root.getHTML({ shadowRoots }) + tags.slice(inside);
+					};
+					const content = serialize();
 					remaining = maxBytes;
 					// At most three UTF-8 bytes per UTF-16 code unit.
 					if (content.length * 3 > maxBytes && !charge(content, "markup"))
 						return "tooLarge" as const;
 
-					// Preserve the exact source. Only build a separate extraction copy when a static
-					// parser would not see what the browser shows: computed styles hide text, or a
-					// template declares a shadow root that the browser did not attach.
-					const unusedRoots = "template[shadowrootmode]";
+					// The source is taken and the page is given up, so what follows may change it. A second
+					// source is only needed if a parser would read what the browser does not show: text that
+					// computed styles hide, or a template that declares a shadow root but never became one.
 					let analysisHtml: string | undefined;
 					if (document.body) {
 						// A closed <details> is a part to open, not a hidden one. Opening one of a group
-						// closes the others, so each leaves its group first. The source is already taken.
-						for (const details of document.body.querySelectorAll("details")) {
-							details.removeAttribute("name");
-							details.open = true;
-						}
-						const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-						const hidden: number[] = [];
-						let index = 0;
-						while (texts.nextNode()) {
-							const node = texts.currentNode;
-							const parent = node.parentElement;
-							if (
-								parent &&
-								node.nodeValue?.trim() &&
-								!parent.closest("script,style,template,noscript,title") &&
-								!parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-								getComputedStyle(parent).display !== "contents"
-							)
-								hidden.push(index);
-							index++;
-						}
-						if (hidden.length || document.body.querySelector(unusedRoots)) {
-							const copy = root.cloneNode(true) as Element;
-							const body = copy.querySelector("body");
-							if (!body) throw new Error("Missing rendered body");
-							const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-							let position = 0;
-							for (const skip of hidden) {
-								while (position <= skip) {
-									if (!walker.nextNode()) throw new Error("Rendered copy lost text nodes");
-									position++;
-								}
-								walker.currentNode.nodeValue = "";
+						// closes the others, so each leaves its group first.
+						for (const tree of [document, ...shadowRoots]) {
+							for (const details of tree.querySelectorAll("details")) {
+								details.removeAttribute("name");
+								details.open = true;
 							}
-							for (const template of body.querySelectorAll(unusedRoots)) template.remove();
-							analysisHtml = copy.outerHTML;
 						}
+						/** The element that shows a node: its slot, its parent or the host of its shadow root. */
+						const holder = (node: Element | Text): Element | null =>
+							node.assignedSlot ??
+							node.parentElement ??
+							(node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
+						const isShown = (text: Text) => {
+							let element = holder(text);
+							if (element?.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+								return true;
+							if (!element || getComputedStyle(element).visibility !== "visible") return false;
+							// An element without a box of its own, such as a slot, shows text in the box around it.
+							while (element && getComputedStyle(element).display === "contents")
+								element = holder(element);
+							return element?.checkVisibility({ opacityProperty: true }) ?? false;
+						};
+						const hidden = texts.filter(
+							(text) =>
+								!isShown(text) &&
+								!text.parentElement?.closest("script,style,template,noscript,title"),
+						);
+						for (const text of hidden) text.nodeValue = "";
+						const unusedRoots = [document, ...shadowRoots].flatMap((tree) => [
+							...tree.querySelectorAll("template[shadowrootmode]"),
+						]);
+						for (const template of unusedRoots) template.remove();
+						if (hidden.length || unusedRoots.length) analysisHtml = serialize();
 					}
 					return {
 						content,

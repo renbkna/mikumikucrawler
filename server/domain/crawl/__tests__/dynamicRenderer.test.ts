@@ -260,35 +260,35 @@ describe("dynamic renderer network contract", () => {
 		expect(serialized).toBe(false);
 	});
 
-	test("bounds the text that a readiness sample returns from the browser document", () => {
-		const parentElement = { hidden: false, closest: () => null, checkVisibility: () => true };
-		const nodes = ["abcdefgh", "ijklmnop", "must-not-be-read"].map((nodeValue) => ({
-			nodeType: 3,
-			nodeValue,
-			parentElement,
-		}));
-		let index = 0;
-		const text = runInNewContext(
-			`(${readVisibleText.toString()})({ maxChars: 12, maxNodes: 2, exclude: "nav" })`,
-			{
-				document: {
-					body: {},
-					createTreeWalker: () => ({
-						currentNode: undefined as (typeof nodes)[number] | undefined,
-						nextNode() {
-							this.currentNode = nodes[index];
-							index += 1;
-							return this.currentNode !== undefined;
-						},
-					}),
+	test.each([
+		["characters", { maxChars: 12, maxNodes: 100 }, "abcdefghijkl"],
+		["nodes", { maxChars: 100, maxNodes: 3 }, "abcdefghijklmnop"],
+	])("a readiness sample stops at its limit of %s", (_, limits, sample) => {
+		const documentElement = {
+			nodeType: 1,
+			childNodes: [
+				{ nodeType: 3, nodeValue: "abcdefgh" },
+				{ nodeType: 3, nodeValue: "ijklmnop" },
+				{
+					nodeType: 3,
+					get nodeValue() {
+						throw new Error("must not be read");
+					},
 				},
-				Node: { TEXT_NODE: 3 },
-				NodeFilter: { SHOW_ALL: 0xffff_ffff },
+			],
+			matches: () => false,
+			checkVisibility: () => true,
+		};
+		const text = runInNewContext(
+			`(${readVisibleText.toString()})(${JSON.stringify({ ...limits, exclude: "nav" })})`,
+			{
+				document: { documentElement, body: {} },
+				getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+				HTMLSlotElement: class {},
+				Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
 			},
 		);
-
-		expect(text).toBe("abcdefghijkl");
-		expect(index).toBe(3);
+		expect(text).toBe(sample);
 	});
 
 	test("retires the page and settles evaluation before an abort escapes", async () => {
@@ -358,10 +358,7 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("blocks direct page networking and routes the remaining browser context", async () => {
-		let initScript: (() => void) | undefined;
-		const addInitScript = mock(async (script: () => void) => {
-			initScript = script;
-		});
+		const addInitScript = mock(async (_script: () => void) => {});
 		const route = mock(async () => undefined);
 		const routeWebSocket = mock(async (_pattern, handler) => {
 			const ws = {
@@ -376,13 +373,14 @@ describe("dynamic renderer network contract", () => {
 		const browser = simulatedPage();
 		Object.assign(browser.context, { addInitScript, route, routeWebSocket });
 		await routedPage({ fetch: async () => new Response("unused") }, {}, { browser });
-		if (!initScript) throw new Error("Expected a browser initialization script");
 		const realm = {
+			Element: class {},
 			RTCPeerConnection: class {},
 			webkitRTCPeerConnection: class {},
 			WebTransport: class {},
 		};
-		runInNewContext(`(${initScript.toString()})()`, realm);
+		for (const [script] of addInitScript.mock.calls)
+			runInNewContext(`(${script.toString()})()`, realm);
 
 		for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"] as const) {
 			expect(Object.getOwnPropertyDescriptor(realm, name)).toMatchObject({
