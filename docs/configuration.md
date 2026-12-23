@@ -79,8 +79,8 @@ site that asks for a longer crawl delay gets 60 seconds. the delay is measured
 between requests as they leave, not as pages start. requests to one hostname leave
 in the order they became ready, so a redirect goes before pages that haven't started.
 waiting for that turn, for a browser page or for other PDFs uses up neither the
-network timeout nor the page processing limit. a page that would have to wait for
-a closed hostname goes back to the queue without using a retry.
+network timeout nor the page processing limit. when a hostname stays closed for
+long, a page that waits for it goes back to the queue without using a retry.
 
 ## stored content
 

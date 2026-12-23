@@ -111,7 +111,7 @@ describe("delays a site asks for", () => {
 		hosts.setDelay(HOST, 700.1, 1500);
 		expect(changes).toEqual([{ delayKey: HOST, delayMs: 701, nextAllowedAt: 1701 }]);
 		expect(hosts.tryStart(HOST, 1700)).toBe(1);
-		hosts.backOff(HOST, 429, 5000, 2000);
+		hosts.backOff(HOST, { statusCode: 429, retryAfterMs: 5000 }, 2000);
 		hosts.setDelay(HOST, 700, 2000);
 		expect(hosts.getDelay(HOST)).toBe(5000);
 		hosts.setDelay("robots.example", 100);
@@ -131,7 +131,7 @@ describe("delays a site asks for", () => {
 	test("Retry-After closes the host for every request, however long", () => {
 		const hosts = new HostSchedule(200);
 		const waiting = hosts.enter(HOST);
-		hosts.backOff(HOST, 429, 120_000, 1000);
+		hosts.backOff(HOST, { statusCode: 429, retryAfterMs: 120_000 }, 1000);
 		expect(waiting.tryLeave(2000)).toEqual({ type: "closed", until: 121_000 });
 		expect(waiting.tryLeave(121_000)).toEqual({ type: "left" });
 		// The recurring delay is bounded to a minute.
@@ -150,9 +150,9 @@ describe("delays a site asks for", () => {
 
 	test("a later refusal cannot shorten a deadline", () => {
 		const hosts = new HostSchedule(200);
-		hosts.backOff(HOST, 503, 30_000, 0);
-		hosts.backOff(HOST, 403, undefined, 10);
-		hosts.backOff(HOST, 429, 1000, 20);
+		hosts.backOff(HOST, { statusCode: 503, retryAfterMs: 30_000 }, 0);
+		hosts.backOff(HOST, { statusCode: 403 }, 10);
+		hosts.backOff(HOST, { statusCode: 429, retryAfterMs: 1000 }, 20);
 		expect(hosts.closedUntil(HOST)).toBeGreaterThanOrEqual(30_000);
 		expect(hosts.tryStart(HOST, 20)).toBeGreaterThanOrEqual(29_980);
 	});
@@ -165,14 +165,26 @@ describe("delays a site asks for", () => {
 	])("%s", (_, statuses, delayMs) => {
 		const hosts = new HostSchedule(200);
 		hosts.setDelay(HOST, 0);
-		for (const status of statuses) hosts.backOff(HOST, status);
+		for (const statusCode of statuses) hosts.backOff(HOST, { statusCode });
 		expect(hosts.getDelay(HOST)).toBe(delayMs);
+	});
+
+	test.each([
+		["a refusal", { statusCode: 403, retryAfterMs: 90_000 }, 400],
+		["rate limiting without a deadline", { statusCode: 429, retryDelayMs: 1000 }, 1000],
+	])("%s slows requests down but does not close the host", (_, refusal, delayMs) => {
+		const hosts = new HostSchedule(200);
+		hosts.enter(HOST).tryLeave(1000);
+		const waiting = hosts.enter(HOST);
+		hosts.backOff(HOST, refusal, 1100);
+		expect(waiting.tryLeave(1200)).toEqual({ type: "wait", waitMs: 800 - (1000 - delayMs) });
+		expect(waiting.tryLeave(1000 + delayMs)).toEqual({ type: "left" });
 	});
 
 	test("backing off stops at the finite scheduler ceiling", () => {
 		const hosts = new HostSchedule(200);
-		hosts.backOff(HOST, 429, Number.POSITIVE_INFINITY);
-		hosts.backOff(HOST, 403);
+		hosts.backOff(HOST, { statusCode: 429, retryAfterMs: 3_600_000 });
+		hosts.backOff(HOST, { statusCode: 403 });
 		expect(hosts.getDelay(HOST)).toBe(60_000);
 	});
 });
@@ -195,7 +207,7 @@ describe("what a resumed crawl remembers", () => {
 		hosts.tryStart(HOST, 0);
 		expect(changes).toEqual([]);
 		hosts.enter(HOST, 50).tryLeave(50);
-		hosts.backOff(HOST, 429, 9000, 100);
+		hosts.backOff(HOST, { statusCode: 429, retryAfterMs: 9000 }, 100);
 		expect(changes).toEqual([
 			{ delayKey: HOST, delayMs: 400, nextAllowedAt: 450 },
 			{ delayKey: HOST, delayMs: 9000, nextAllowedAt: 9100 },

@@ -178,7 +178,7 @@ describe("crawl link admission", () => {
 	});
 	test("links to a host closed by Retry-After are queued without asking it for robots.txt", async () => {
 		const context = fixture({ followExternalLinks: true, maxConcurrentRequests: 2 });
-		context.hosts.backOff("closed.example", 429, 60_000);
+		context.hosts.backOff("closed.example", { statusCode: 429, retryAfterMs: 60_000 });
 		await admitDiscoveredLinks(context, parent, parent.url, [
 			{ url: "https://closed.example/a" },
 			{ url: "https://open.example/b" },

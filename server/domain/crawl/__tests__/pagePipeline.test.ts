@@ -1,4 +1,4 @@
-import { describe, expect, mock, spyOn, test, vi } from "bun:test";
+import { describe, expect, mock, test, vi } from "bun:test";
 import type { CrawlOptions } from "../../../../shared/contracts/index.js";
 import {
 	createCrawlOptionsFixture,
@@ -784,7 +784,6 @@ describe("page pipeline contract", () => {
 	test("owns retry fallback timing for rate limits without retry-after", async () => {
 		const tryScheduleRetry = mock(() => true);
 		const hosts = new HostSchedule(200);
-		const backOff = spyOn(hosts, "backOff");
 		const log = mock(() => {});
 		const item = queueItem("https://example.com/", { retries: 1 });
 		const pipeline = createPipeline({
@@ -808,7 +807,9 @@ describe("page pipeline contract", () => {
 			outcome: "rescheduled",
 		});
 		expect(tryScheduleRetry).toHaveBeenCalledWith(item, 2000, null);
-		expect(backOff).toHaveBeenCalledWith("example.com", 429, 2000);
+		// The host is slowed down as much, but it did not ask to be left alone.
+		expect(hosts.getDelay("example.com")).toBe(2000);
+		expect(hosts.closedUntil("example.com")).toBe(0);
 		expect(log).toHaveBeenCalledWith(`[Crawler] Rate limited: ${item.url} — retrying in 2s`);
 	});
 
@@ -932,10 +933,10 @@ describe("page pipeline contract", () => {
 		);
 	});
 
-	const reopensAt = Date.now() + 5000;
+	const reopensAt = Date.now() + 30_000;
 	test.each([
 		["far back in line", { type: "wait", waitMs: 120_000 }, undefined],
-		["at a closed host", { type: "closed", until: reopensAt }, reopensAt],
+		["at a host that is closed for a while", { type: "closed", until: reopensAt }, reopensAt],
 	] as const)(
 		"a page %s that sent nothing yet frees its job without using a retry",
 		async (_, departure, availableAt) => {

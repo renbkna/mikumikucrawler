@@ -99,11 +99,12 @@ function retryDelayMs(result: { retryAfterMs?: number }, retries: number): numbe
 
 /**
  * Waiting saves the requests that led to this one from being sent again. A page that sent none
- * loses nothing by going back, and would keep a job and a browser page from others meanwhile.
+ * loses only its place, and would keep a job and a browser page from others meanwhile. It waits
+ * as long as a fetch may take, or for one turn of a slow host.
  */
 function isWorthWaiting(waitMs: number, closed: boolean, contacted: boolean, delayMs: number) {
 	if (contacted) return !closed || waitMs <= DOMAIN_DELAY_CONSTANTS.MAX_MS;
-	return !closed && waitMs <= Math.max(delayMs, TIMEOUT_CONSTANTS.DOCUMENT_FETCH);
+	return waitMs <= Math.max(TIMEOUT_CONSTANTS.DOCUMENT_FETCH, closed ? 0 : delayMs);
 }
 
 function requireCrawlUrlIdentity(url: string): CrawlUrlIdentity {
@@ -262,7 +263,7 @@ export class PagePipeline {
 		const { state, hosts, eventSink } = this.deps;
 		if (state.stopSignal.aborted) throw this.postpone(attempt);
 		const closed = departure.type === "closed";
-		const waitMs = closed ? departure.until - Date.now() : departure.waitMs;
+		const waitMs = closed ? Math.max(departure.until - Date.now(), 0) : departure.waitMs;
 		if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host))) {
 			if (!closed) throw this.postpone(attempt);
 			eventSink.log(
@@ -417,7 +418,7 @@ export class PagePipeline {
 							? "Response interrupted"
 							: "Transient failure";
 				const delayMs = retryDelayMs(fetchResult, item.retries);
-				hosts.backOff(attempt.chargedDomain, fetchResult.statusCode, delayMs);
+				hosts.backOff(attempt.chargedDomain, { ...fetchResult, retryDelayMs: delayMs });
 				if (!signal.aborted && queue.tryScheduleRetry(item, delayMs, attempt.redirectUrl)) {
 					eventSink.log(
 						`[Crawler] ${label}: ${item.url} — retrying in ${Math.round(delayMs / 1000)}s`,
@@ -433,7 +434,7 @@ export class PagePipeline {
 			}
 
 			if (fetchResult.type === "permanentFailure" || fetchResult.type === "blocked") {
-				hosts.backOff(attempt.chargedDomain, fetchResult.statusCode);
+				hosts.backOff(attempt.chargedDomain, fetchResult);
 				if (fetchResult.type === "blocked" && fetchResult.reason) {
 					return terminal("failure", fetchResult.reason, `[Crawler] ${fetchResult.reason}`);
 				}

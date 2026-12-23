@@ -19,6 +19,15 @@ interface HostClock {
 	readonly closedUntil: number;
 }
 
+/** A response that tells the crawler to slow down. */
+export interface Refusal {
+	statusCode: number;
+	/** How long the server asked for no requests. */
+	retryAfterMs?: number;
+	/** How long the crawler itself leaves the refused page alone. */
+	retryDelayMs?: number;
+}
+
 export type Departure =
 	{ type: "left" } | { type: "wait"; waitMs: number } | { type: "closed"; until: number };
 
@@ -88,17 +97,24 @@ export class HostSchedule {
 		this.update(host, { delayMs: raised, startAt: now + raised });
 	}
 
-	/** The recurring delay after a refusal is bounded. A one-off server deadline can be later. */
-	backOff(host: string, statusCode: number, retryAfterMs?: number, now = Date.now()): void {
+	/**
+	 * Raises the recurring delay after a refusal, within its bound. Only a deadline of the server
+	 * closes the host, and it can be later than any delay.
+	 */
+	backOff(
+		host: string,
+		{ statusCode, retryAfterMs, retryDelayMs }: Refusal,
+		now = Date.now(),
+	): void {
 		if (!shouldAdaptDomainDelay(statusCode)) return;
+		const rateLimited = isRateLimitedStatus(statusCode);
 		const current = this.getDelay(host);
-		const requested = isRateLimitedStatus(statusCode) ? retryAfterMs : undefined;
+		const requested = rateLimited ? (retryAfterMs ?? retryDelayMs) : undefined;
 		const delayMs = requireDelay(
 			Math.min(Math.max(current, requested ?? current * 2), DOMAIN_DELAY_CONSTANTS.MAX_MS),
 		);
-		const deadlineMs = Number.isSafeInteger(retryAfterMs) ? (retryAfterMs ?? 0) : 0;
-		const closedUntil = now + Math.max(delayMs, deadlineMs);
-		this.update(host, { delayMs, startAt: closedUntil, closedUntil });
+		const closedUntil = rateLimited && retryAfterMs !== undefined ? now + retryAfterMs : 0;
+		this.update(host, { delayMs, startAt: Math.max(now + delayMs, closedUntil), closedUntil });
 	}
 
 	/** Keeps every request back until a deadline the server gave, without a lasting slowdown. */

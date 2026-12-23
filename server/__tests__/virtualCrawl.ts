@@ -66,6 +66,10 @@ export function startQueuedCrawl(
 		})),
 	);
 	crawlRuns.transition(id, "paused", { stopReason: "Pause requested", eventSequence: 0 });
+	const messages: string[] = [];
+	scenario.eventStream.subscribe(id, (event) => {
+		if (event.type === "crawl.log") messages.push(event.payload.message);
+	});
 	scenario.manager.resume(id);
 
 	/** Lets everything that does not wait for a timer finish, such as reading a response body. */
@@ -91,6 +95,8 @@ export function startQueuedCrawl(
 		startedAt,
 		/** Every request a route answered, with the milliseconds since the crawl was resumed. */
 		requests,
+		/** The activity log. */
+		messages,
 		elapsed: () => Date.now() - startedAt,
 		async advanceTo(elapsedMs: number): Promise<void> {
 			let reached = false;
