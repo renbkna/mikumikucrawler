@@ -1,3 +1,4 @@
+import { STATUS_CODES } from "node:http";
 import type { Page, Request, Route } from "playwright";
 
 /**
@@ -67,6 +68,8 @@ export async function routeRedirectedDocuments(
 					session.send("Fetch.fulfillRequest", {
 						requestId,
 						responseCode: status,
+						// Without a phrase Chromium refuses statuses it does not know, such as 218.
+						responsePhrase: STATUS_CODES[status] ?? "Unknown",
 						responseHeaders: Object.entries(headers).flatMap(([name, values]) =>
 							values.split("\n").map((value) => ({ name, value })),
 						),

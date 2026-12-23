@@ -94,6 +94,19 @@ test("the status and robots header of the destination decide, not the redirect",
 	expect(hidden.result).toMatchObject({ outcome: "skip", reason: "Page requested noindex" });
 });
 
+test("a redirect to a page with an unregistered success status is rendered", async () => {
+	const { result, text, requested } = await renderOnce({
+		"/": () => redirect("/fine"),
+		"/fine": () => {
+			const { body, headers } = scripted("this is fine");
+			return new Response(body, { status: 218, headers });
+		},
+	});
+	expect(requested).toEqual(["/", "/fine"]);
+	expect(result).toMatchObject({ outcome: "success", statusCode: 218 });
+	expect(text).toContain("THIS IS FINE");
+});
+
 test.each([1, 2])(
 	"redirect %i of a chain cannot leave the site while external links are off",
 	async (hop) => {
