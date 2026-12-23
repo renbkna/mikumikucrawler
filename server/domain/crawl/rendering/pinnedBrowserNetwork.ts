@@ -18,6 +18,7 @@ import {
 	REDIRECT_STATUS_CODES,
 } from "../../../outbound/HttpClient.js";
 import { maxProcessableDocumentBytes } from "../../../processors/contentTypes.js";
+import { onAbort } from "../../../utils/abort.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import { disposeResponseBody, readLimitedResponseBody } from "../../../utils/responseBody.js";
 import { type WorkLease, WorkPermitPool } from "../../../utils/WorkPermitPool.js";
@@ -150,6 +151,7 @@ interface DynamicRouteRequestOptions {
 	onRedirect?: (url: string) => void;
 	onDocumentStatus?: (statusCode: number) => void;
 	signal?: AbortSignal | undefined;
+	pageLifetime?: AbortSignal | undefined;
 	allowLocalhostOnInitialRequest?: boolean;
 	budget?: DynamicRouteBudget;
 	/** Asked right before each request for the crawled document leaves. */
@@ -290,6 +292,12 @@ async function dispatchRoute(
 		return { type: "aborted", reason: "request-budget" };
 	}
 
+	// Tied to the page only until this function returns: a raw document outlives its page.
+	const loading = new AbortController();
+	using _pageEnds = onAbort(options.pageLifetime, () => loading.abort());
+	const signal = options.signal
+		? AbortSignal.any([options.signal, loading.signal])
+		: loading.signal;
 	let releaseSubrequest: WorkLease | undefined;
 	let redirected = false;
 	const authorizeSubrequest: DestinationAuthorizer = async (url, signal) => {
@@ -304,7 +312,7 @@ async function dispatchRoute(
 	};
 	try {
 		if (!isMainDocument && options.admitSubrequest) {
-			releaseSubrequest = await options.admitSubrequest.acquire(requestUrl, options.signal);
+			releaseSubrequest = await options.admitSubrequest.acquire(requestUrl, signal);
 		}
 		const response = await httpClient.fetch({
 			url: requestUrl,
@@ -315,7 +323,7 @@ async function dispatchRoute(
 				...IDENTITY_HEADERS,
 			},
 			...requestMethod,
-			signal: options.signal,
+			signal,
 			// Only the main frame follows a fulfilled 3xx; Chromium leaves a subframe that
 			// receives one without a document, so subframe redirects are followed here.
 			...(isMainDocument ? { redirect: "manual" as const } : {}),
@@ -355,7 +363,7 @@ async function dispatchRoute(
 		const body = await budget.readBody(
 			response,
 			isDocument ? maxProcessableDocumentBytes(kind) : Number.POSITIVE_INFINITY,
-			options.signal,
+			signal,
 		);
 		if (body.type === "rejected") {
 			return {
@@ -494,7 +502,10 @@ export interface PinnedBrowserPageOptions {
 	onRedirect?: (url: string) => void;
 	onDocumentStatus?: (statusCode: number) => void;
 	httpClient: HttpClient;
+	/** Cancels everything, including a document that was handed over unread. */
 	signal?: AbortSignal;
+	/** Drops what the page still asks for or receives once its result is decided. */
+	pageLifetime?: AbortSignal;
 	/** The one main-document URL granted the localhost capability on its first request. */
 	seedUrl?: string;
 	onDocumentResult?: (result: DynamicRouteResult, url: string) => void;
@@ -510,6 +521,7 @@ export async function configurePinnedBrowserPage(
 	{
 		httpClient,
 		signal,
+		pageLifetime,
 		seedUrl,
 		onDocumentResult,
 		onDocumentStatus,
@@ -549,6 +561,7 @@ export async function configurePinnedBrowserPage(
 		}
 		const result = await fulfillRouteWithPinnedHttpClient(route, httpClient, {
 			signal,
+			pageLifetime,
 			allowLocalhostOnInitialRequest: useSeedCapability,
 			budget: documentBudget,
 			...(isMainDocument && onRedirect ? { onRedirect } : {}),

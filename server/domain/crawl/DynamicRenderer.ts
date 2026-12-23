@@ -72,6 +72,7 @@ const RENDERER_UNAVAILABLE: DynamicRenderAttempt = {
 /**
  * Dynamic renderer contract:
  * - leases a shared browser and owns one isolated context per rendered page
+ * - drops a page's remaining requests and downloads as soon as its result is decided
  * - classifies dynamic fetches as success, consentBlocked, or static fallback
  * - never uses Playwright's native HTTP(S) network path; browser requests are
  *   fulfilled through the same pinned HTTP client used by static crawling
@@ -184,6 +185,7 @@ export class DynamicRenderer implements CrawlRenderer {
 	private async configurePage(
 		page: Page,
 		url: string,
+		pageLifetime: AbortSignal,
 		signal?: AbortSignal,
 		onDocumentResult?: (result: DynamicRouteResult, url: string) => void,
 		navigation?: DocumentNavigation,
@@ -192,6 +194,7 @@ export class DynamicRenderer implements CrawlRenderer {
 		await page.setViewportSize(DYNAMIC_RENDERER_CONSTANTS.VIEWPORT);
 		await configurePinnedBrowserPage(page, {
 			httpClient: this.httpClient,
+			pageLifetime,
 			...(signal ? { signal } : {}),
 			...(url === this.localSeedUrl ? { seedUrl: url } : {}),
 			...(onDocumentResult ? { onDocumentResult } : {}),
@@ -246,7 +249,8 @@ export class DynamicRenderer implements CrawlRenderer {
 	): Promise<DynamicRenderAttempt> {
 		let abortCleanup: Promise<void> | undefined;
 		let documentRouteFailure: DynamicRenderAttempt | undefined;
-		let acceptingRoutes = true;
+		// Ends once the result is decided: later route results count for nothing.
+		const lifetime = new AbortController();
 		const documentState: { response: DynamicDocumentResponse | null; url: string } = {
 			response: null,
 			url,
@@ -275,10 +279,11 @@ export class DynamicRenderer implements CrawlRenderer {
 				await this.configurePage(
 					page,
 					url,
+					lifetime.signal,
 					clock.signal,
 					(result, routedUrl) => {
 						if (
-							!acceptingRoutes ||
+							lifetime.signal.aborted ||
 							documentRouteFailure ||
 							(result.type === "raw" && clock.signal.aborted)
 						) {
@@ -292,7 +297,7 @@ export class DynamicRenderer implements CrawlRenderer {
 					},
 					navigation && clock.wrap(navigation),
 					(status) => {
-						if (acceptingRoutes && !documentRouteFailure) onDocumentStatus?.(status);
+						if (!lifetime.signal.aborted && !documentRouteFailure) onDocumentStatus?.(status);
 					},
 				);
 				signal?.throwIfAborted();
@@ -370,8 +375,7 @@ export class DynamicRenderer implements CrawlRenderer {
 			}
 			return contentUnavailable();
 		} finally {
-			// Routes can still finish during context.close. The selected result is already fixed.
-			acceptingRoutes = false;
+			lifetime.abort();
 			await (abortCleanup ?? this.closePageSafely(page));
 			if (signal?.aborted && documentRouteFailure?.type === "raw")
 				await disposeResponseBody(documentRouteFailure.response);

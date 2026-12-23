@@ -91,3 +91,41 @@ test("a stylesheet counts as loaded without being downloaded, so a lazy part of 
 	expect(text).toContain("The lazily loaded article.");
 	expect(requested).toEqual(["/"]);
 });
+
+test("a saved page asks the site for nothing more and ends its open downloads", async () => {
+	const opened = Promise.withResolvers<void>();
+	let downloadEnded = false;
+	const { result, requested } = await renderOnce({
+		"/": () =>
+			page(
+				"News",
+				`<script>
+					fetch("/live");
+					for (let i = 0; i < 40; i++) fetch("/widget?" + i);
+				</script><script src="/app.js"></script>`,
+			),
+		"/live": () => {
+			opened.resolve();
+			return new Response(
+				new ReadableStream({
+					start: (controller) => controller.enqueue(new Uint8Array(1024)),
+					cancel: () => {
+						downloadEnded = true;
+					},
+				}),
+			);
+		},
+		"/app.js": async () => {
+			await opened.promise;
+			return script("");
+		},
+	});
+	expect(result?.outcome).toBe("success");
+	const asked = requested.length;
+	// Queued requests leave 50 ms apart, so several would follow in this time.
+	await Bun.sleep(300);
+	expect({ askedLater: requested.length - asked, downloadEnded }).toEqual({
+		askedLater: 0,
+		downloadEnded: true,
+	});
+});

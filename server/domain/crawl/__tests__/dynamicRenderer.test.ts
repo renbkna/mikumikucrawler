@@ -507,7 +507,6 @@ describe("dynamic renderer network contract", () => {
 				url: "https://example.com/app",
 				headers: expect.objectContaining({ accept: "text/html" }),
 				method: "GET",
-				signal: undefined,
 				redirect: "manual",
 			}),
 		);
@@ -533,12 +532,46 @@ describe("dynamic renderer network contract", () => {
 
 	test("forwards the browser cancellation signal to the pinned HTTP client", async () => {
 		const { route } = createRoute({ url: "https://example.com/app" });
-		const { signal } = new AbortController();
+		const controller = new AbortController();
 		const fetch = mock<HttpClient["fetch"]>(async () => new Response("ok"));
 
-		await fulfillRouteWithPinnedHttpClient(route, { fetch }, { signal });
+		await fulfillRouteWithPinnedHttpClient(route, { fetch }, { signal: controller.signal });
 
-		expect(fetch.mock.calls[0]?.[0].signal).toBe(signal);
+		const forwarded = fetch.mock.calls[0]?.[0].signal;
+		expect(forwarded?.aborted).toBe(false);
+		controller.abort(new Error("crawl stopped"));
+		expect(forwarded?.reason).toEqual(new Error("crawl stopped"));
+	});
+
+	test("the end of a page cancels its requests but not a document that was handed over", async () => {
+		const page = new AbortController();
+		const signals: (AbortSignal | undefined)[] = [];
+		const load = (resourceType: string, fetch: () => Promise<Response>) =>
+			fulfillRouteWithPinnedHttpClient(
+				createRoute({ url: "https://example.com/data", resourceType }).route,
+				{
+					fetch: ({ signal }) => {
+						signals.push(signal);
+						return fetch();
+					},
+				},
+				{ pageLifetime: page.signal },
+			);
+		const document = await load("document", async () => Response.json({ title: "Song" }));
+		const asked = Promise.withResolvers<void>();
+		const waiting = Promise.withResolvers<Response>();
+		const pending = load("fetch", () => {
+			asked.resolve();
+			return waiting.promise;
+		});
+		await asked.promise;
+		page.abort();
+
+		expect(signals.map((signal) => signal?.aborted)).toEqual([false, true]);
+		if (document.type !== "raw") throw new Error("Expected the unread document");
+		expect(await document.response.json()).toEqual({ title: "Song" });
+		waiting.reject(new Error("aborted"));
+		expect(await pending).toMatchObject({ type: "aborted" });
 	});
 
 	test("returns authorized document redirects to the browser navigation owner", async () => {
