@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { getPublicSuffix } from "tough-cookie";
 import { normalizeHostname } from "../../../../shared/url.js";
 import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
 import { readLimitedResponseBody } from "../../../utils/responseBody.js";
@@ -58,37 +59,70 @@ export function createDynamicRouteBudget(
 
 export type DynamicRouteBudget = ReturnType<typeof createDynamicRouteBudget>;
 
-export type DynamicSubrequestAdmission = {
-	acquire(url: string, signal?: AbortSignal): Promise<WorkLease>;
-	waitForDispatch(url: string, signal?: AbortSignal): Promise<void>;
-};
+/** The turn of one subrequest. It takes up a place until it is disposed. */
+export interface SubrequestTurn extends Disposable {
+	/** Settles when the request, or its next redirect, may leave for `url`. */
+	leaveFor(url: string, signal?: AbortSignal): Promise<void>;
+}
 
-export function createDynamicSubrequestAdmission(
-	maxConcurrent: number = DYNAMIC_RENDERER_CONSTANTS.NETWORK_BUDGET.MAX_CONCURRENT_SUBREQUESTS,
-	minimumDelayMs: number = DYNAMIC_RENDERER_CONSTANTS.NETWORK_BUDGET.MIN_SUBREQUEST_DELAY_MS,
-): DynamicSubrequestAdmission {
-	const permits = new WorkPermitPool(maxConcurrent);
+const { MAX_CONCURRENT_SUBREQUESTS, MAX_CONCURRENT_SUBREQUESTS_PER_SITE, MIN_SUBREQUEST_DELAY_MS } =
+	DYNAMIC_RENDERER_CONSTANTS.NETWORK_BUDGET;
+
+/**
+ * Paces what a page asks for. Each site, with all its hosts, answers a few requests at a time, so
+ * sites that never answer hold up themselves and not the rest of the page.
+ */
+export function createDynamicSubrequestAdmission({
+	perPage = MAX_CONCURRENT_SUBREQUESTS,
+	perSite = MAX_CONCURRENT_SUBREQUESTS_PER_SITE,
+	delayMs = MIN_SUBREQUEST_DELAY_MS,
+}: {
+	perPage?: number;
+	perSite?: number;
+	delayMs?: number;
+} = {}) {
+	const page = new WorkPermitPool(perPage);
+	const sites = new Map<string, WorkPermitPool>();
 	const nextAllowedAt = new Map<string, number>();
-	const waitForDispatch = async (url: string, signal?: AbortSignal) => {
-		const hostname = normalizeHostname(new URL(url).hostname);
+
+	const waitForHost = async (hostname: string, signal?: AbortSignal) => {
 		const now = Date.now();
-		const dispatchAt = Math.max(now, nextAllowedAt.get(hostname) ?? 0);
-		nextAllowedAt.set(hostname, dispatchAt + minimumDelayMs);
-		if (dispatchAt > now) {
-			await sleep(dispatchAt - now, undefined, signal ? { signal } : undefined);
-		}
+		const leavesAt = Math.max(now, nextAllowedAt.get(hostname) ?? 0);
+		nextAllowedAt.set(hostname, leavesAt + delayMs);
+		if (leavesAt > now) await sleep(leavesAt - now, undefined, signal ? { signal } : undefined);
 	};
+
 	return {
-		waitForDispatch,
-		async acquire(url, signal) {
-			const release = await permits.acquire(signal);
-			try {
-				await waitForDispatch(url, signal);
-				return release;
-			} catch (error) {
-				release();
-				throw error;
-			}
+		open(): SubrequestTurn {
+			let place: { site?: string; leave: WorkLease } = { leave() {} };
+			return {
+				async leaveFor(url, signal) {
+					const hostname = normalizeHostname(new URL(url).hostname);
+					// Addresses and names such as "localhost" have no registrable domain.
+					const site = getPublicSuffix(hostname, { ignoreError: true }) ?? hostname;
+					if (place.site !== site) {
+						// Always the site before the page. A redirect that kept its place in the page could
+						// wait for requests that have the site and wait for the page.
+						place.leave();
+						const pool = sites.get(site) ?? new WorkPermitPool(perSite);
+						sites.set(site, pool);
+						const leaveSite = await pool.acquire(signal);
+						place = { leave: leaveSite };
+						const leavePage = await page.acquire(signal);
+						place = {
+							site,
+							leave() {
+								leaveSite();
+								leavePage();
+							},
+						};
+					}
+					await waitForHost(hostname, signal);
+				},
+				[Symbol.dispose]: () => place.leave(),
+			};
 		},
 	};
 }
+
+export type DynamicSubrequestAdmission = ReturnType<typeof createDynamicSubrequestAdmission>;

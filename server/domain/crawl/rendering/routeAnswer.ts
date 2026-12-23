@@ -8,7 +8,6 @@ import { maxProcessableDocumentBytes } from "../../../processors/contentTypes.js
 import { onAbort } from "../../../utils/abort.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import { disposeResponseBody } from "../../../utils/responseBody.js";
-import type { WorkLease } from "../../../utils/WorkPermitPool.js";
 import type { DestinationAuthorizer, RawDocument } from "./contracts.js";
 import { declareOpenShadowRoots } from "./openShadowRoots.js";
 import type { DynamicRouteBudget, DynamicSubrequestAdmission } from "./pageBudget.js";
@@ -155,7 +154,7 @@ async function decideAnswer(
 	const loading = new AbortController();
 	using _unwanted = onAbort(context.lifetime, () => loading.abort());
 	const signal = AbortSignal.any([context.signal, loading.signal]);
-	let releaseSubrequest: WorkLease | undefined;
+	using turn = document ? undefined : subrequests.open();
 	let redirected = false;
 	const authorizeSubrequest: DestinationAuthorizer = async (url, signal) => {
 		// The request itself was charged and admitted above. Its redirects are extra requests.
@@ -163,94 +162,90 @@ async function decideAnswer(
 			if (!budget.chargeRequest()) {
 				throw new DynamicRouteBudgetError("Dynamic redirect request budget exhausted");
 			}
-			await subrequests.waitForDispatch(url, signal);
+			await turn?.leaveFor(url, signal);
 		}
 		redirected = true;
 	};
-	try {
-		if (!document) releaseSubrequest = await subrequests.acquire(requestUrl, signal);
-		const response = await httpClient.fetch({
-			url: requestUrl,
-			headers: createOutboundHeaders(request),
-			...requestMethod,
-			signal,
-			// Only the main frame follows a fulfilled 3xx; Chromium leaves a subframe that
-			// receives one without a document, so subframe redirects are followed here.
-			...(document
-				? {
-						redirect: "manual",
-						allowLocalhostOnInitialRequest: document.allowLocalhost,
-						authorize: document.authorize,
-						onRedirect: document.onRedirect,
-					}
-				: { authorize: authorizeSubrequest }),
-		});
-		const contentType = response.headers.get("content-type") ?? "";
-		const isBrowserRedirect =
-			document !== undefined &&
-			REDIRECT_STATUS_CODES.has(response.status) &&
-			response.headers.has("location");
-		if (!isBrowserRedirect) document?.onStatus(response.status);
-		const isDocument = request.resourceType() === "document";
-		const kind = isDocument ? documentKind(contentType) : null;
-		if (isDocument && !isBrowserRedirect) {
-			const isData = kind === "pdf" || kind === "json";
-			// A browser saves an attachment as a file, whatever it holds, and goes on to show the
-			// document it has. One that the crawl itself asked for is read like any other.
-			const isDownload = document?.leaving && response.ok && isAttachment(response.headers);
-			if (document && !isDownload && (!response.ok || isData)) {
-				if (signal.aborted) await disposeResponseBody(response);
-				signal.throwIfAborted();
-				return { type: "raw", url: requestUrl, response };
-			}
-			if (isDownload || isData || (response.ok && kind === null)) {
-				await disposeResponseBody(response);
-				return {
-					type: "aborted",
-					reason: "unsupported-content",
-					contentType,
-					statusCode: response.status,
-				};
-			}
+	await turn?.leaveFor(requestUrl, signal);
+	const response = await httpClient.fetch({
+		url: requestUrl,
+		headers: createOutboundHeaders(request),
+		...requestMethod,
+		signal,
+		// Only the main frame follows a fulfilled 3xx; Chromium leaves a subframe that
+		// receives one without a document, so subframe redirects are followed here.
+		...(document
+			? {
+					redirect: "manual",
+					allowLocalhostOnInitialRequest: document.allowLocalhost,
+					authorize: document.authorize,
+					onRedirect: document.onRedirect,
+				}
+			: { authorize: authorizeSubrequest }),
+	});
+	const contentType = response.headers.get("content-type") ?? "";
+	const isBrowserRedirect =
+		document !== undefined &&
+		REDIRECT_STATUS_CODES.has(response.status) &&
+		response.headers.has("location");
+	if (!isBrowserRedirect) document?.onStatus(response.status);
+	const isDocument = request.resourceType() === "document";
+	const kind = isDocument ? documentKind(contentType) : null;
+	if (isDocument && !isBrowserRedirect) {
+		const isData = kind === "pdf" || kind === "json";
+		// A browser saves an attachment as a file, whatever it holds, and goes on to show the
+		// document it has. One that the crawl itself asked for is read like any other.
+		const isDownload = document?.leaving && response.ok && isAttachment(response.headers);
+		if (document && !isDownload && (!response.ok || isData)) {
+			if (signal.aborted) await disposeResponseBody(response);
+			signal.throwIfAborted();
+			return { type: "raw", url: requestUrl, response };
 		}
-		if (isBrowserRedirect) {
-			return {
-				type: "fulfilled",
-				response: { status: response.status, headers: createRouteFulfillHeaders(response.headers) },
-			};
-		}
-		const body = await budget.readBody(
-			response,
-			isDocument ? maxProcessableDocumentBytes(kind) : Number.POSITIVE_INFINITY,
-			signal,
-		);
-		if (body.type === "rejected") {
+		if (isDownload || isData || (response.ok && kind === null)) {
+			await disposeResponseBody(response);
 			return {
 				type: "aborted",
-				reason: body.reason,
-				...(document ? { statusCode: response.status } : {}),
+				reason: "unsupported-content",
+				contentType,
+				statusCode: response.status,
 			};
 		}
-
+	}
+	if (isBrowserRedirect) {
 		return {
 			type: "fulfilled",
-			response: {
-				status: response.status,
-				headers: createRouteFulfillHeaders(response.headers),
-				body: document ? declareOpenShadowRoots(body.bytes) : body.bytes,
-			},
-			...(document
-				? {
-						documentResponse: {
-							url: requestUrl,
-							statusCode: response.status,
-							contentType,
-							xRobotsTag: response.headers.get("x-robots-tag"),
-						},
-					}
-				: {}),
+			response: { status: response.status, headers: createRouteFulfillHeaders(response.headers) },
 		};
-	} finally {
-		releaseSubrequest?.();
 	}
+	const body = await budget.readBody(
+		response,
+		isDocument ? maxProcessableDocumentBytes(kind) : Number.POSITIVE_INFINITY,
+		signal,
+	);
+	if (body.type === "rejected") {
+		return {
+			type: "aborted",
+			reason: body.reason,
+			...(document ? { statusCode: response.status } : {}),
+		};
+	}
+
+	return {
+		type: "fulfilled",
+		response: {
+			status: response.status,
+			headers: createRouteFulfillHeaders(response.headers),
+			body: document ? declareOpenShadowRoots(body.bytes) : body.bytes,
+		},
+		...(document
+			? {
+					documentResponse: {
+						url: requestUrl,
+						statusCode: response.status,
+						contentType,
+						xRobotsTag: response.headers.get("x-robots-tag"),
+					},
+				}
+			: {}),
+	};
 }

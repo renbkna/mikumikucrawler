@@ -110,7 +110,7 @@ const answerRoute = (
 		signal: new AbortController().signal,
 		lifetime: new AbortController().signal,
 		budget: createDynamicRouteBudget(),
-		subrequests: createDynamicSubrequestAdmission(4, 0),
+		subrequests: createDynamicSubrequestAdmission({ delayMs: 0 }),
 		document: route.request().resourceType() === "document" ? documentRoute() : undefined,
 		...overrides,
 	});
@@ -1033,22 +1033,63 @@ describe("dynamic renderer network contract", () => {
 		expect(calls.fulfill).not.toHaveBeenCalled();
 	});
 
-	test("bounds dynamic subrequest concurrency", async () => {
-		const admission = createDynamicSubrequestAdmission(2, 0);
-		const releaseFirst = await admission.acquire("https://one.example/a.js");
-		const releaseSecond = await admission.acquire("https://two.example/b.js");
-		let thirdAdmitted = false;
-		const third = admission.acquire("https://three.example/c.js").then((release) => {
-			thirdAdmitted = true;
-			return release;
+	/** Asks for all of `urls` at once and lists those that left, up to now. */
+	function askTogether(
+		admission: ReturnType<typeof createDynamicSubrequestAdmission>,
+		urls: string[],
+	) {
+		const left: string[] = [];
+		const turns = urls.map((url) => {
+			const turn = admission.open();
+			const leaving = turn.leaveFor(url).then(() => void left.push(url));
+			return { turn, leaving };
 		});
-		await Promise.resolve();
-		expect(thirdAdmitted).toBe(false);
-		releaseFirst();
-		const releaseThird = await third;
-		expect(thirdAdmitted).toBe(true);
-		releaseSecond();
-		releaseThird();
+		return { left, turns };
+	}
+
+	test("a site answers a few requests at a time, on all its hosts, and holds up no other", async () => {
+		const admission = createDynamicSubrequestAdmission({ perPage: 4, perSite: 2, delayMs: 0 });
+		const urls = [
+			"https://ads.example/1.js",
+			"https://eu.ads.example/2.js",
+			"https://us.ads.example/3.js",
+			"https://shop.co.uk/app.js",
+			"https://93.184.216.34/data.json",
+			"https://other.co.uk/late.js",
+		];
+		const { left, turns } = askTogether(admission, urls);
+		await eventLoopTurn();
+		// The third request waits for its site, and the last one for the page.
+		expect(left).toEqual([0, 1, 3, 4].map((index) => urls[index] ?? ""));
+		turns[0]?.turn[Symbol.dispose]();
+		await turns[5]?.leaving;
+		turns[1]?.turn[Symbol.dispose]();
+		await turns[2]?.leaving;
+	});
+
+	test("redirects count for the site they lead to and never lock each other out", async () => {
+		const admission = createDynamicSubrequestAdmission({ perPage: 2, perSite: 1, delayMs: 0 });
+		const { left, turns } = askTogether(admission, [
+			"https://short.example/1",
+			"https://links.example/2",
+			"https://shop.example/app.js",
+		]);
+		const [first, second, direct] = turns.map(({ turn }) => turn);
+		await eventLoopTurn();
+		expect(left).toEqual(["https://short.example/1", "https://links.example/2"]);
+
+		const redirected: string[] = [];
+		const follow = (turn: typeof first, name: string) =>
+			turn?.leaveFor("https://shop.example/").then(() => void redirected.push(name));
+		const following = Promise.all([follow(first, "first"), follow(second, "second")]);
+		await turns[2]?.leaving;
+		await eventLoopTurn();
+		expect(redirected).toEqual([]);
+		direct?.[Symbol.dispose]();
+		await eventLoopTurn();
+		expect(redirected).toEqual(["first"]);
+		first?.[Symbol.dispose]();
+		await following;
 	});
 
 	/** Runs `work` on a clock that jumps to the next timer whenever the work waits for one. */
@@ -1070,10 +1111,11 @@ describe("dynamic renderer network contract", () => {
 
 	test.serial("spaces requests to one host and leaves other hosts alone", () =>
 		onVirtualClock(async () => {
-			const admission = createDynamicSubrequestAdmission(4, 20);
+			const admission = createDynamicSubrequestAdmission({ delayMs: 20 });
 			const startedAt = Date.now();
 			const left = async (url: string) => {
-				(await admission.acquire(url))();
+				using turn = admission.open();
+				await turn.leaveFor(url);
 				return Date.now() - startedAt;
 			};
 			expect(
@@ -1088,7 +1130,7 @@ describe("dynamic renderer network contract", () => {
 	);
 
 	test.serial("applies same-host dispatch spacing to internal subrequest redirects", async () => {
-		const admission = createDynamicSubrequestAdmission(1, 20);
+		const admission = createDynamicSubrequestAdmission({ perSite: 1, delayMs: 20 });
 		const dispatchTimes: number[] = [];
 		const { route } = createRoute({
 			url: "https://same.example/start.js",
