@@ -1,26 +1,37 @@
-import { vi } from "bun:test";
+import { spyOn, vi } from "bun:test";
 import { setImmediate as eventLoopTurn } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
 import { type CrawlOptions, isActiveCrawlStatus } from "../../shared/contracts/index.js";
 import { crawlOptions, type SiteRoutes, startScenario } from "./crawlFixture.js";
 import { createInMemoryStorage } from "./storageFixture.js";
 
-/** Lets everything that does not wait for a timer finish, such as reading a response body. */
-async function settleRealWork(): Promise<void> {
-	for (let turn = 0; turn < 20; turn++) await eventLoopTurn();
+/** Documents are read by real threads, which no fake clock moves. This counts the unanswered ones. */
+function watchThreads() {
+	const reading = new Set<Worker>();
+	const send = Worker.prototype.postMessage;
+	const spy = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+		this: Worker,
+		...message
+	) {
+		const done = () => void reading.delete(this);
+		reading.add(this);
+		this.once("message", done);
+		this.once("exit", done);
+		send.apply(this, message);
+	});
+	return { reading, [Symbol.dispose]: () => spy.mockRestore() };
 }
 
 /**
  * Resumes a crawl with the given URLs in its queue on a clock that only moves when nothing else
  * is left to do. Minutes of polite waiting take milliseconds, and the times are exact.
- *
- * Answer with JSON where the content does not matter: HTML is read by real worker threads,
- * which this clock does not wait for.
  */
 export function startQueuedCrawl(
 	routes: SiteRoutes,
 	queued: readonly [string, ...string[]],
 	overrides: Partial<CrawlOptions> = {},
 ) {
+	const threads = watchThreads();
 	vi.useFakeTimers({ now: Date.UTC(2030, 0, 1) });
 	// The monotonic clock restarts at zero, which the caches take for "never expires".
 	vi.advanceTimersByTime(1);
@@ -57,6 +68,14 @@ export function startQueuedCrawl(
 	crawlRuns.transition(id, "paused", { stopReason: "Pause requested", eventSequence: 0 });
 	scenario.manager.resume(id);
 
+	/** Lets everything that does not wait for a timer finish, such as reading a response body. */
+	async function settleRealWork(): Promise<void> {
+		for (let quiet = 0; quiet < 20; quiet++) {
+			if (threads.reading.size > 0) quiet = 0;
+			await eventLoopTurn();
+		}
+	}
+
 	async function advanceUntil(done: () => boolean): Promise<void> {
 		await settleRealWork();
 		while (!done()) {
@@ -88,6 +107,7 @@ export function startQueuedCrawl(
 		pending: () => crawlQueue.listPending(id),
 		async [Symbol.asyncDispose]() {
 			vi.useRealTimers();
+			threads[Symbol.dispose]();
 			await scenario[Symbol.asyncDispose]();
 		},
 	};
