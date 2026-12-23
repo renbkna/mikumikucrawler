@@ -69,13 +69,17 @@ export function createSearchRepo(db: Database) {
 	const listPageIds = db.prepare<{ id: number }, [string]>(
 		"SELECT id FROM pages WHERE crawl_id = ? ORDER BY id",
 	);
-	const listIndexedPageIds = db.prepare<{ id: number }, [string, string]>(`
+	const indexedPageIds = `
 		SELECT p.id
 		FROM pages_fts
 		JOIN pages p ON p.id = pages_fts.rowid
 		WHERE p.crawl_id = ? AND pages_fts MATCH ?
-		ORDER BY rank
-	`);
+	`;
+	const listIndexedPageIds = db.prepare<{ id: number }, [string, string]>(indexedPageIds);
+	// Ranking counts every occurrence of a term, which takes longer than finding its pages.
+	const listIndexedPageIdsByRelevance = db.prepare<{ id: number }, [string, string]>(
+		`${indexedPageIds} ORDER BY rank`,
+	);
 	const getPage = db.prepare<PageRow, [number]>(`
 		SELECT id, url, domain,
 			SUBSTR(COALESCE(title, ''), 1, ${PAGE_TEXT_LIMITS.summaryTextCharacters}) AS title,
@@ -93,8 +97,7 @@ export function createSearchRepo(db: Database) {
 		FROM pages_fts WHERE rowid = ? AND pages_fts MATCH ?
 	`);
 
-	const indexedPageIds = (crawlId: string, query: string) =>
-		new Set(listIndexedPageIds.all(crawlId, query).map(({ id }) => id));
+	const pageIds = (rows: readonly { id: number }[]) => new Set(rows.map(({ id }) => id));
 
 	/** The indexed texts are in the order of the best snippet: the text of the page first, its URL last. */
 	function readPage(id: number) {
@@ -102,6 +105,22 @@ export function createSearchRepo(db: Database) {
 		if (!row) throw new Error(`Page ${id} disappeared during a search`);
 		const { content, fullDescription, fullTitle, ...page } = row;
 		return { page, texts: [content, fullDescription, fullTitle, page.url] };
+	}
+
+	/** Of the pages in which the index misses at least one term, those that have it in their text. */
+	function matchesInText(crawlId: string, ids: number[], terms: readonly SearchTerm[]): number[] {
+		if (ids.length === 0) return [];
+		const indexedByTerm = terms.map((term) => ({
+			term,
+			// A single term is the one that the index misses in all of them.
+			indexed: pageIds(terms.length > 1 ? listIndexedPageIds.all(crawlId, term.indexed) : []),
+		}));
+		return ids.filter((id) => {
+			const { texts } = readPage(id);
+			return indexedByTerm.every(
+				({ term, indexed }) => indexed.has(id) || findInTexts(texts, term),
+			);
+		});
 	}
 
 	return {
@@ -117,20 +136,9 @@ export function createSearchRepo(db: Database) {
 			const terms = parseTerms(text);
 			if (terms.length === 0) return { count: 0, results: [] };
 			const query = terms.map(({ indexed }) => indexed).join(" ");
-			const indexed = indexedPageIds(crawlId, query);
-			const indexedByTerm = terms.map((term) => ({
-				term,
-				ids: terms.length === 1 ? indexed : indexedPageIds(crawlId, term.indexed),
-			}));
-			const matchesInText = (id: number) => {
-				const { texts } = readPage(id);
-				return indexedByTerm.every(({ term, ids }) => ids.has(id) || findInTexts(texts, term));
-			};
-			const others = listPageIds
-				.all(crawlId)
-				.map(({ id }) => id)
-				.filter((id) => !indexed.has(id) && matchesInText(id));
-			const matches = [...indexed, ...others];
+			const indexed = pageIds(listIndexedPageIdsByRelevance.all(crawlId, query));
+			const others = [...pageIds(listPageIds.all(crawlId)).difference(indexed)];
+			const matches = [...indexed, ...matchesInText(crawlId, others, terms)];
 			const results = matches.slice(0, limit).map((id) => {
 				const { page, texts } = readPage(id);
 				let snippet: string | null = null;
