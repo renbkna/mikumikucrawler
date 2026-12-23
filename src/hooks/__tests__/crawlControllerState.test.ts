@@ -775,7 +775,6 @@ describe("crawl controller state", () => {
 				results: [root, child],
 			},
 		}).state;
-		expect(next.crawledPages[0]?.parentUrl).toBe(root.url);
 		expect(next.results).toEqual([root, child, failure]);
 		const repeated = reduce(next, {
 			type: "crawlRecoverySnapshotSynchronized",

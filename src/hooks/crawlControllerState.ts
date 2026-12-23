@@ -516,18 +516,13 @@ function synchronizeSnapshot(
 	if (state.activeCrawlId !== crawl.id) return state;
 
 	const synchronizedState = synchronizeCrawlSummary(state, crawl);
-	const parents = new Map(results.map((result) => [result.url, result.parentUrl]));
-	const recovered = pages.map((page) => {
-		const parentUrl = parents.get(page.url);
-		return parentUrl ? { ...page, parentUrl } : page;
-	});
 
 	// Durable snapshots contain summary projections. Existing live page
 	// payloads carry richer fields for the same persisted page identity and
 	// must not be downgraded when the snapshot fills gaps in live delivery.
 	return {
 		...synchronizedState,
-		crawledPages: mergeCrawledPages(synchronizedState.crawledPages, recovered),
+		crawledPages: mergeCrawledPages(synchronizedState.crawledPages, pages),
 		results: recoverResults(state.results, results),
 		storedPageCount: Math.max(synchronizedState.storedPageCount, pageCount),
 	};
