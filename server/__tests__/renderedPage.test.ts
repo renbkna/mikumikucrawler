@@ -173,3 +173,21 @@ test("a page that starts a download before it was read completely is saved compl
 	// Chromium never reports such a document as loaded. Waiting for that would take 10 s.
 	expect(result?.responseMs).toBeLessThan(5_000);
 });
+
+test.each([true, false])(
+	"answers folded into <details> are saved like any text (rendering %p)",
+	async (dynamic) => {
+		const questions = `<details name="help"><summary>When?</summary><p>Within two days.</p></details>
+			<details name="help"><summary>Where from?</summary><p>From the warehouse.</p>
+				<details><summary>Which one?</summary><p>The northern one.</p></details></details>`;
+		const { text, source } = await renderOnce(
+			{ "/": () => page("Parcels", `${questions}<p style="display:none">Withdrawn.</p>`) },
+			{ dynamic },
+		);
+		expect(text).toContain("Within two days.");
+		expect(text).toContain("From the warehouse.");
+		expect(text).toContain("The northern one.");
+		if (dynamic) expect(text).not.toContain("Withdrawn.");
+		expect(source).toContain(questions.split("\n")[0] ?? "");
+	},
+);

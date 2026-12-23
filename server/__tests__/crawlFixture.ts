@@ -115,7 +115,8 @@ export async function renderOnce(routes: SiteRoutes, overrides: Partial<CrawlOpt
 	await settled(storage, id, "completed", 25_000);
 	const [result] = storage.repos.crawlItems.listResults(id);
 	const [saved] = storage.repos.pages.iterateForExport(id);
-	return { result, text: saved?.content ?? null, requested };
+	const source = saved ? storage.repos.pages.getContentById(id, saved.id)?.content : null;
+	return { result, text: saved?.content ?? null, source, requested };
 }
 
 export function storedPaths(storage: Storage, crawlId: string): string[] {

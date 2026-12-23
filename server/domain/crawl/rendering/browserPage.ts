@@ -301,6 +301,12 @@ export async function extractRenderedSnapshot(
 					// computed styles hide text that a static parser cannot identify.
 					let analysisHtml: string | undefined;
 					if (document.body) {
+						// A closed <details> is a part to open, not a hidden one. Opening one of a group
+						// closes the others, so each leaves its group first. The source is already taken.
+						for (const details of document.body.querySelectorAll("details")) {
+							details.removeAttribute("name");
+							details.open = true;
+						}
 						const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
 						const hidden: number[] = [];
 						let index = 0;
