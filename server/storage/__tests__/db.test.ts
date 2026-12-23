@@ -512,7 +512,37 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 		expect(() => storage.repos.crawlQueue.reschedule(crawl.id, { ...initial, retries: 1 })).toThrow(
 			`Cannot reschedule non-pending crawl URL: ${initial.url}`,
 		);
+		expect(() =>
+			storage.repos.crawlQueue.shortenPath(crawl.id, { ...initial, parentUrl: initial.url }),
+		).toThrow(`Cannot shorten the path of non-pending crawl URL: ${initial.url}`);
 		expect(storage.repos.crawlQueue.listPending(crawl.id)).toEqual([]);
+	});
+
+	test("a shorter path changes nothing else about a saved page", () => {
+		const storage = createInMemoryStorage();
+		const { crawlQueue, crawlRuns } = storage.repos;
+		const { id, target } = crawlRuns.createRun("shorter", createCrawlOptionsFixture());
+		const item = {
+			url: `${target}page`,
+			domain: "example.com",
+			depth: 3,
+			parentUrl: `${target}detour`,
+			retries: 1,
+			availableAt: 7,
+			redirectUrl: `${target}moved`,
+		};
+		crawlQueue.enqueue(id, item);
+		crawlQueue.enqueue(id, { ...item, url: `${target}later` });
+		const createdAt = () =>
+			getTestDatabase(storage).query("SELECT created_at FROM crawl_queue_items").values();
+		getTestDatabase(storage).run("UPDATE crawl_queue_items SET created_at = '2026-01-01 00:00:00'");
+		const before = createdAt();
+		crawlQueue.shortenPath(id, { ...item, depth: 1, parentUrl: target });
+		expect(createdAt()).toEqual(before);
+		expect(crawlQueue.listPending(id).slice(1)).toEqual([
+			{ ...item, depth: 1, parentUrl: target },
+			{ ...item, url: `${target}later` },
+		]);
 	});
 
 	test("one durable hostname update protects active, pending and later admissions on restart", () => {
@@ -533,12 +563,13 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 			});
 			const persistence = {
 				enqueue: (item: QueueItem) => crawlQueue.enqueue(id, item),
+				shortenPath: (item: QueueItem) => crawlQueue.shortenPath(id, item),
 				reschedule: (item: QueueItem) => crawlQueue.reschedule(id, item),
 				clear: () => crawlQueue.clear(id),
 			};
 			const queue = new CrawlQueue(options, new CrawlState(options), hosts, persistence);
 			queue.restore(crawlQueue.listPending(id));
-			const item = { domain: "example.com", depth: 1 };
+			const item = { domain: "example.com", depth: 1, parentUrl: options.target };
 			queue.enqueueNormalized({ ...item, url: "https://example.com/b" });
 			queue.enqueueNormalized({ ...item, url: "https://other.example/c", domain: "other.example" });
 			crawlQueue.enqueue(id, {

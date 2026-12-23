@@ -29,6 +29,10 @@ export function createCrawlQueueRepo(db: Database) {
 			created_at = CURRENT_TIMESTAMP
 		WHERE crawl_id = ? AND url = ?
 	`);
+	// The time of creation stays, because it decides the order after a restart.
+	const updatePath = db.prepare<never, [number, string | null, string, string]>(
+		"UPDATE crawl_queue_items SET depth = ?, parent_url = ? WHERE crawl_id = ? AND url = ?",
+	);
 	const listItems = db.prepare<QueueItemRow, [string]>(`
 		SELECT q.url, q.depth, q.retries, q.parent_url, q.redirect_url, q.domain,
 			MAX(q.available_at, COALESCE(d.next_allowed_at, 0)) AS available_at
@@ -64,6 +68,12 @@ export function createCrawlQueueRepo(db: Database) {
 				...(row.redirect_url === null ? {} : { redirectUrl: row.redirect_url }),
 				...(row.parent_url === null ? {} : { parentUrl: row.parent_url }),
 			}));
+		},
+		shortenPath(crawlId: string, item: QueueItem): void {
+			const result = updatePath.run(item.depth, item.parentUrl ?? null, crawlId, item.url);
+			if (result.changes !== 1) {
+				throw new Error(`Cannot shorten the path of non-pending crawl URL: ${item.url}`);
+			}
 		},
 		reschedule(crawlId: string, item: QueueItem): void {
 			const result = updateItem.run(

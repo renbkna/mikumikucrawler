@@ -51,7 +51,7 @@ function crawlPage(services: {
 		options,
 		state,
 		hosts: new HostSchedule(0),
-		queue: { enqueueNormalized: () => true, tryScheduleRetry, postpone },
+		queue: { enqueueNormalized: () => true, shortenPath: () => {}, tryScheduleRetry, postpone },
 		robotsService: {
 			evaluateIdentity: async () => ({ type: "allowed" }),
 		},

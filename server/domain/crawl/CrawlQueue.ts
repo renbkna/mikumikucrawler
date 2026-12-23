@@ -15,11 +15,12 @@ export interface QueueItem {
 	readonly redirectUrl?: string;
 }
 
-/** A newly found page. It has no attempts behind it and may be requested at once. */
-export type QueueAdmission = Pick<QueueItem, "url" | "domain" | "depth" | "parentUrl">;
+/** A page as a link leads to it. */
+export type FoundPage = Required<Pick<QueueItem, "url" | "domain" | "depth" | "parentUrl">>;
 
 interface QueuePersistence {
 	enqueue(item: QueueItem): void;
+	shortenPath(item: QueueItem): void;
 	reschedule(item: QueueItem): void;
 	clear(): void;
 }
@@ -106,7 +107,8 @@ export class CrawlQueue {
 		}
 	}
 
-	enqueueNormalized(item: QueueAdmission): boolean {
+	/** Admits a new page. It has no attempts behind it and may be requested at once. */
+	enqueueNormalized(item: FoundPage): boolean {
 		if (this.discarded) return false;
 		if (!this.state.canAdmit(item.url, item.domain)) {
 			return false;
@@ -119,6 +121,18 @@ export class CrawlQueue {
 		this.pending.set(queueItem.url, queueItem);
 		this.onAdmission?.();
 		return true;
+	}
+
+	/**
+	 * Lets a page that still waits count from this path when it is shorter than the known one. The
+	 * page keeps its place. Once it is being requested, its path is settled.
+	 */
+	shortenPath({ url, depth, parentUrl }: FoundPage): void {
+		const waiting = this.pending.get(url);
+		if (!waiting || waiting === this.activeItems.get(url) || depth >= waiting.depth) return;
+		const shortened = Object.freeze({ ...waiting, depth, parentUrl });
+		this.persistence.shortenPath(shortened);
+		this.pending.set(url, shortened);
 	}
 
 	tryScheduleRetry(item: QueueItem, delayMs: number, redirectUrl: string | null = null): boolean {

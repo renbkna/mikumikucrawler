@@ -1,14 +1,14 @@
 import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import type { CrawlOptions } from "../../../shared/contracts/index.js";
 import type { DocumentLink } from "../../../shared/links.js";
-import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
+import type { CrawlQueue, FoundPage, QueueItem } from "./CrawlQueue.js";
 import type { CrawlState } from "./CrawlState.js";
 import type { HostSchedule } from "./HostSchedule.js";
 import type { RobotsPolicy, RobotsService } from "./RobotsService.js";
 import { admissibleLink, type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 export type CrawlAdmissionState = Pick<CrawlState, "remainingAdmissionCapacity" | "canAdmit">;
-export type CrawlAdmissionQueue = Pick<CrawlQueue, "enqueueNormalized">;
+export type CrawlAdmissionQueue = Pick<CrawlQueue, "enqueueNormalized" | "shortenPath">;
 export type RobotsPolicyEvaluator = Pick<RobotsService, "evaluateIdentity">;
 
 /**
@@ -84,6 +84,12 @@ export async function admitDiscoveredLinks(
 	const document = getCrawlUrlIdentity(documentUrl);
 	if ("error" in document) throw new Error(`Invalid effective document URL: ${document.error}`);
 
+	const found = (identity: CrawlUrlIdentity): FoundPage => ({
+		url: identity.canonicalUrl,
+		domain: identity.domainBudgetKey,
+		depth: parent.depth + 1,
+		parentUrl: parent.url,
+	});
 	const seen = new Set<string>();
 	const batch: CrawlUrlIdentity[] = [];
 	// Lookups may finish in any order. Keep all scheduling writes on the
@@ -100,28 +106,19 @@ export async function admitDiscoveredLinks(
 			if (policy?.type === "blocked" || policy?.type === "disallowed") continue;
 			if (!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)) continue;
 			if (policy) robots.applyTiming(identity, policy);
-			queue.enqueueNormalized({
-				url: identity.canonicalUrl,
-				domain: identity.domainBudgetKey,
-				depth: parent.depth + 1,
-				parentUrl: parent.url,
-			});
+			queue.enqueueNormalized(found(identity));
 		}
 		batch.length = 0;
 	}
 	for (const link of links) {
 		signal?.throwIfAborted();
-		const capacity = state.remainingAdmissionCapacity();
-		if (!capacity) break;
 		const identity = admissibleLink(link, options, document);
-		if (
-			!identity ||
-			seen.has(identity.canonicalUrl) ||
-			!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)
-		)
-			continue;
+		if (!identity || seen.has(identity.canonicalUrl)) continue;
 		seen.add(identity.canonicalUrl);
+		queue.shortenPath(found(identity));
+		if (!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)) continue;
 		batch.push(identity);
+		const capacity = state.remainingAdmissionCapacity();
 		if (batch.length >= Math.min(capacity, options.maxConcurrentRequests)) {
 			await admitBatch();
 			// Matching many links against long rules takes seconds, and known rules never wait for

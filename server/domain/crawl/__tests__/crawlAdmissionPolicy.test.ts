@@ -24,8 +24,10 @@ function fixture(overrides: Partial<CrawlOptions> = {}) {
 	const state = new CrawlState(options);
 	const hosts = new HostSchedule(options.crawlDelay);
 	const saved: QueueItem[] = [];
+	const shortened: QueueItem[] = [];
 	const queue = new CrawlQueue(options, state, hosts, {
 		enqueue: (item) => saved.push(item),
+		shortenPath: (item) => shortened.push(item),
 		reschedule: () => {},
 		clear: () => {},
 	});
@@ -36,7 +38,7 @@ function fixture(overrides: Partial<CrawlOptions> = {}) {
 	});
 	const robotsService = { evaluateIdentity };
 	const robots = new RobotsGate({ options, hosts, robotsService });
-	return { options, state, hosts, queue, robotsService, robots, saved };
+	return { options, state, hosts, queue, robotsService, robots, saved, shortened };
 }
 
 describe("crawl link admission", () => {
@@ -138,6 +140,32 @@ describe("crawl link admission", () => {
 		expect(context.robotsService.evaluateIdentity).toHaveBeenCalledTimes(1);
 		expect(context.hosts.getDelay("example.com")).toBe(1200);
 		expect(context.saved.map((item) => item.url)).toEqual(["http://example.com:8080/slow"]);
+	});
+
+	test("a waiting page takes the shorter path even when no further page fits the crawl", async () => {
+		const context = fixture({ crawlDepth: 4, maxPages: 2 });
+		const far = { ...queueItem("https://example.com/far"), depth: 3 };
+		await admitDiscoveredLinks(context, far, far.url, links("https://example.com/waiting"));
+		context.robotsService.evaluateIdentity.mockClear();
+		await admitDiscoveredLinks(context, parent, parent.url, [
+			{ url: "https://example.com/waiting", nofollow: true },
+		]);
+		expect(context.shortened).toEqual([]);
+		await admitDiscoveredLinks(
+			context,
+			parent,
+			parent.url,
+			links("https://example.com/waiting", "https://example.com/surplus"),
+		);
+		expect(context.shortened).toEqual([
+			expect.objectContaining({
+				url: "https://example.com/waiting",
+				depth: 1,
+				parentUrl: parent.url,
+			}),
+		]);
+		expect(context.robotsService.evaluateIdentity).not.toHaveBeenCalled();
+		expect(context.saved).toHaveLength(1);
 	});
 
 	test("parallel lookups cannot reorder or overfill the queue", async () => {

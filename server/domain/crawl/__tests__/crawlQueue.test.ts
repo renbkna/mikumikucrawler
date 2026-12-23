@@ -1,15 +1,9 @@
 import { describe, expect, mock, test } from "bun:test";
+import type { CrawlOptions } from "../../../../shared/contracts/index.js";
 import { createCrawlOptionsFixture } from "../../../__tests__/runtimeFixture.js";
 import { CrawlQueue, type QueueItem } from "../CrawlQueue.js";
 import { CrawlState } from "../CrawlState.js";
 import { HostSchedule } from "../HostSchedule.js";
-
-/** A newly found page of the crawled site. */
-const found = (path: string) => ({
-	url: `https://example.com/${path}`,
-	domain: "example.com",
-	depth: 1,
-});
 
 const options = createCrawlOptionsFixture({
 	target: "https://example.com",
@@ -18,18 +12,38 @@ const options = createCrawlOptionsFixture({
 	retryLimit: 1,
 });
 
+/** A newly found page of the crawled site. */
+const found = (path: string) => ({
+	url: `https://example.com/${path}`,
+	domain: "example.com",
+	depth: 1,
+	parentUrl: options.target,
+});
+
+/** A queue whose writes succeed and are forgotten, except for the given ones. */
+function createQueue(
+	settings: CrawlOptions,
+	{
+		state = new CrawlState(settings),
+		hosts = new HostSchedule(settings.crawlDelay),
+		...writes
+	}: { state?: CrawlState; hosts?: HostSchedule } & Partial<
+		ConstructorParameters<typeof CrawlQueue>[3]
+	> = {},
+) {
+	const forget = () => {};
+	return new CrawlQueue(settings, state, hosts, {
+		enqueue: forget,
+		shortenPath: forget,
+		reschedule: forget,
+		clear: forget,
+		...writes,
+	});
+}
+
 describe("CrawlQueue", () => {
 	test("rejects redirect history on unattempted or corrupted pending records", () => {
-		const queue = new CrawlQueue(
-			options,
-			new CrawlState(options),
-			new HostSchedule(options.crawlDelay),
-			{
-				enqueue() {},
-				reschedule() {},
-				clear() {},
-			},
-		);
+		const queue = createQueue(options);
 		const item = { url: "https://example.com/", domain: "example.com", depth: 0, availableAt: 0 };
 		for (const history of [
 			{ redirectUrl: "https://example.com/next", retries: 0 },
@@ -42,18 +56,12 @@ describe("CrawlQueue", () => {
 
 	test("queue ownership isolates restored records and publishes immutable work to adapters and workers", () => {
 		const saved: QueueItem[] = [];
-		const queue = new CrawlQueue(
-			options,
-			new CrawlState(options),
-			new HostSchedule(options.crawlDelay),
-			{
-				enqueue: (item) => saved.push(item),
-				reschedule: (item) => {
-					saved.push(item);
-				},
-				clear: () => {},
+		const queue = createQueue(options, {
+			enqueue: (item) => saved.push(item),
+			reschedule: (item) => {
+				saved.push(item);
 			},
-		);
+		});
 		const restored = {
 			url: "https://example.com/restored",
 			domain: "example.com",
@@ -83,23 +91,18 @@ describe("CrawlQueue", () => {
 	test("discard commits durable removal, closes admission, and retains active ownership", () => {
 		const durableUrls = new Set<string>();
 		let failClear = true;
-		const queue = new CrawlQueue(
-			options,
-			new CrawlState(options),
-			new HostSchedule(options.crawlDelay),
-			{
-				enqueue: (item) => {
-					durableUrls.add(item.url);
-				},
-				reschedule: (item) => {
-					durableUrls.add(item.url);
-				},
-				clear: () => {
-					if (failClear) throw new Error("clear failed");
-					durableUrls.clear();
-				},
+		const queue = createQueue(options, {
+			enqueue: (item) => {
+				durableUrls.add(item.url);
 			},
-		);
+			reschedule: (item) => {
+				durableUrls.add(item.url);
+			},
+			clear: () => {
+				if (failClear) throw new Error("clear failed");
+				durableUrls.clear();
+			},
+		});
 		for (const name of ["active", "pending"]) queue.enqueueNormalized(found(name));
 		const active = queue.nextReady().item;
 		if (!active) throw new Error("Expected active work");
@@ -130,11 +133,7 @@ describe("CrawlQueue", () => {
 			{ depth: 1, retries: 1, message: "queued retries" },
 		]) {
 			const state = new CrawlState({ ...options, crawlDepth: 2, retryLimit: 0 });
-			const queue = new CrawlQueue({ ...options, retryLimit: 0 }, state, new HostSchedule(0), {
-				enqueue: mock(() => undefined),
-				reschedule: mock(() => undefined),
-				clear: mock(() => undefined),
-			});
+			const queue = createQueue({ ...options, retryLimit: 0 }, { state });
 
 			expect(() =>
 				queue.restore([
@@ -153,11 +152,7 @@ describe("CrawlQueue", () => {
 
 	test("rejects restored external work with external links disabled", () => {
 		const state = new CrawlState(options);
-		const queue = new CrawlQueue(options, state, new HostSchedule(options.crawlDelay), {
-			enqueue: mock(() => undefined),
-			reschedule: mock(() => undefined),
-			clear: mock(() => undefined),
-		});
+		const queue = createQueue(options, { state });
 
 		expect(() =>
 			queue.restore([
@@ -175,12 +170,11 @@ describe("CrawlQueue", () => {
 
 	test("durable enqueue succeeds before queue and admission state become visible", () => {
 		const state = new CrawlState({ ...options, maxPagesPerDomain: 1 });
-		const queue = new CrawlQueue(options, state, new HostSchedule(options.crawlDelay), {
+		const queue = createQueue(options, {
+			state,
 			enqueue: () => {
 				throw new Error("queue persistence failed");
 			},
-			reschedule: mock(() => undefined),
-			clear: mock(() => undefined),
 		});
 
 		expect(() => queue.enqueueNormalized(found("persistence-failure"))).toThrow(
@@ -193,11 +187,7 @@ describe("CrawlQueue", () => {
 	test("a host with a request in line starts no page, and other hosts go on", () => {
 		const settings = { ...options, followExternalLinks: true };
 		const hosts = new HostSchedule(settings.crawlDelay);
-		const queue = new CrawlQueue(settings, new CrawlState(settings), hosts, {
-			enqueue: () => {},
-			reschedule: () => {},
-			clear: () => {},
-		});
+		const queue = createQueue(settings, { hosts });
 		queue.restore(
 			["https://example.com/a", "https://other.example/b"].map((url) => ({
 				url,
@@ -220,10 +210,8 @@ describe("CrawlQueue", () => {
 	test("an item that gave up its turn returns to its place with its retries and history", () => {
 		const reschedule = mock(() => undefined);
 		const settings = { ...options, crawlDelay: 0 };
-		const queue = new CrawlQueue(settings, new CrawlState(settings), new HostSchedule(0), {
-			enqueue: () => {},
+		const queue = createQueue(settings, {
 			reschedule,
-			clear: () => {},
 		});
 		const first = {
 			url: "https://example.com/a",
@@ -263,11 +251,7 @@ describe("CrawlQueue", () => {
 	test("one hostname lane spans schemes and ports without reordering delayed work", () => {
 		const settings = { ...options, followExternalLinks: true };
 		const state = new CrawlState(settings);
-		const queue = new CrawlQueue(settings, state, new HostSchedule(settings.crawlDelay), {
-			enqueue: () => {},
-			reschedule: () => {},
-			clear: () => {},
-		});
+		const queue = createQueue(settings, { state });
 		const urls = [
 			"http://example.com:8080/a",
 			"https://example.com/b",
@@ -293,16 +277,9 @@ describe("CrawlQueue", () => {
 	test("only the current attempt can schedule one bounded retry or release active ownership", () => {
 		const settings = { ...options, crawlDelay: 0 };
 		const reschedule = mock(() => undefined);
-		const queue = new CrawlQueue(
-			settings,
-			new CrawlState(settings),
-			new HostSchedule(settings.crawlDelay),
-			{
-				enqueue: () => {},
-				reschedule,
-				clear: () => {},
-			},
-		);
+		const queue = createQueue(settings, {
+			reschedule,
+		});
 		const item = found("retry");
 		expect(() => queue.tryScheduleRetry({ ...item, retries: 0, availableAt: 0 }, 0)).toThrow(
 			"current active attempt",
@@ -337,16 +314,9 @@ describe("CrawlQueue", () => {
 	test("zero retry capacity rejects even the first retry without persisting work", () => {
 		const settings = { ...options, retryLimit: 0, crawlDelay: 0 };
 		const reschedule = mock(() => undefined);
-		const queue = new CrawlQueue(
-			settings,
-			new CrawlState(settings),
-			new HostSchedule(settings.crawlDelay),
-			{
-				enqueue: () => {},
-				reschedule,
-				clear: () => {},
-			},
-		);
+		const queue = createQueue(settings, {
+			reschedule,
+		});
 		queue.enqueueNormalized(found("no-retries"));
 		const active = queue.nextReady().item;
 		if (!active) throw new Error("Expected active work");
@@ -359,16 +329,9 @@ describe("CrawlQueue", () => {
 	test("keeps a rescheduled item pending for the completion owner", () => {
 		const reschedule = mock(() => undefined);
 		const settings = { ...options, crawlDelay: 0, maxConcurrentRequests: 2 };
-		const queue = new CrawlQueue(
-			settings,
-			new CrawlState(settings),
-			new HostSchedule(settings.crawlDelay),
-			{
-				enqueue: mock(() => undefined),
-				reschedule,
-				clear: mock(() => undefined),
-			},
-		);
+		const queue = createQueue(settings, {
+			reschedule,
+		});
 		queue.enqueueNormalized(found("rate"));
 		const active = queue.nextReady().item;
 		if (!active) throw new Error("Expected active work");
@@ -388,18 +351,11 @@ describe("CrawlQueue", () => {
 
 	test("failed retry persistence cannot expose an in-memory retry", () => {
 		const settings = { ...options, crawlDelay: 0, maxConcurrentRequests: 2 };
-		const queue = new CrawlQueue(
-			settings,
-			new CrawlState(settings),
-			new HostSchedule(settings.crawlDelay),
-			{
-				enqueue: mock(() => undefined),
-				reschedule: () => {
-					throw new Error("retry persistence failed");
-				},
-				clear: mock(() => undefined),
+		const queue = createQueue(settings, {
+			reschedule: () => {
+				throw new Error("retry persistence failed");
 			},
-		);
+		});
 		queue.enqueueNormalized(found("retry-write-failure"));
 		const active = queue.nextReady(Date.now()).item;
 		if (!active) {
@@ -414,16 +370,7 @@ describe("CrawlQueue", () => {
 
 	test("does not dispatch a retried URL while the original item is active", () => {
 		const settings = { ...options, crawlDelay: 0, maxConcurrentRequests: 2 };
-		const queue = new CrawlQueue(
-			settings,
-			new CrawlState(settings),
-			new HostSchedule(settings.crawlDelay),
-			{
-				enqueue: mock(() => undefined),
-				reschedule: mock(() => undefined),
-				clear: mock(() => undefined),
-			},
-		);
+		const queue = createQueue(settings);
 
 		queue.enqueueNormalized(found("rate"));
 		const active = queue.nextReady(Date.now()).item;
@@ -456,11 +403,7 @@ test("a bad later checkpoint never admits an earlier item or consumes its budget
 	};
 	const next = { ...valid, url: "https://example.com/second" };
 	const state = new CrawlState(options);
-	const queue = new CrawlQueue(options, state, new HostSchedule(options.crawlDelay), {
-		enqueue() {},
-		reschedule() {},
-		clear() {},
-	});
+	const queue = createQueue(options, { state });
 	for (const change of [
 		{ depth: -1 },
 		{ depth: 1.5 },
@@ -482,4 +425,51 @@ test("a bad later checkpoint never admits an earlier item or consumes its budget
 	expect(queue.nextReady(0).item).toEqual(valid);
 	expect(queue.nextReady(1)).toEqual({ item: null, waitMs: 199 });
 	expect(queue.nextReady(200).item).toEqual(next);
+});
+
+test("only a shorter path to a waiting page counts, and the page keeps its place", () => {
+	const shortenPath = mock(() => {});
+	const settings = { ...options, crawlDepth: 5, crawlDelay: 0 };
+	const queue = createQueue(settings, { shortenPath });
+	const [first, second] = ["first", "second"].map((path) => ({
+		...found(path),
+		depth: 3,
+		retries: 1,
+		availableAt: 0,
+		redirectUrl: "https://example.com/moved",
+	}));
+	if (!first || !second) throw new Error("Missing fixture");
+	queue.restore([first, second]);
+	const via = (depth: number) => ({ depth, parentUrl: `https://example.com/at-${depth - 1}` });
+	for (const depth of [4, 3]) queue.shortenPath({ ...first, ...via(depth) });
+	queue.shortenPath({ ...found("unknown"), depth: 1 });
+	expect(shortenPath).not.toHaveBeenCalled();
+
+	queue.shortenPath({ ...first, ...via(2) });
+	const shortened = { ...first, ...via(2) };
+	expect(shortenPath).toHaveBeenCalledWith(shortened);
+	const active = queue.nextReady(0).item;
+	expect(active).toEqual(shortened);
+	if (!active) throw new Error("Expected active work");
+
+	// Its links are being read, so the path they count from is settled until it waits again.
+	queue.shortenPath({ ...first, ...via(1) });
+	expect(shortenPath).toHaveBeenCalledTimes(1);
+	queue.postpone(active);
+	queue.shortenPath({ ...first, ...via(1) });
+	queue.markDone(active);
+	expect(queue.nextReady(0).item).toEqual({ ...first, ...via(1) });
+	expect(queue.nextReady(0).item).toEqual(second);
+});
+
+test("a shorter path that cannot be saved is not used", () => {
+	const queue = createQueue(options, {
+		shortenPath: () => {
+			throw new Error("path write failed");
+		},
+	});
+	const waiting = { ...found("page"), depth: 2, retries: 0, availableAt: 0 };
+	queue.restore([waiting]);
+	expect(() => queue.shortenPath(found("page"))).toThrow("path write failed");
+	expect(queue.nextReady(0).item).toEqual(waiting);
 });
