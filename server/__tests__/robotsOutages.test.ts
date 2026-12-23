@@ -41,24 +41,30 @@ test.serial.each([429, 503])(
 	},
 );
 
-// README: "If rules are unavailable, the crawler logs why and continues."
-test.serial("a robots.txt that always asks to come back later cannot stall the crawl", async () => {
-	await using crawl = startQueuedCrawl(
-		{ "/robots.txt": refuse(503, 30), "/a": json, "/b": json },
-		[`${SITE}/a`, `${SITE}/b`],
-		{ crawlDelay: 200 },
-	);
-	expect(await crawl.finish()).toMatchObject({
-		status: "completed",
-		counters: { successCount: 2 },
-	});
-	expect(crawl.requests).toEqual([
-		[0, "/robots.txt"],
-		[30_000, "/robots.txt"],
-		[30_000, "/a"],
-		[30_200, "/b"],
-	]);
-});
+// docs/configuration.md: if robots.txt still fails after that delay, the crawl continues.
+test.serial.each([2, 30, 3600])(
+	"a robots.txt that always asks to come back in %i s delays the crawl once",
+	async (retryAfter) => {
+		const paths = Array.from({ length: 60 }, (_, n) => `/${n}`);
+		await using crawl = startQueuedCrawl(
+			{
+				"/robots.txt": refuse(503, retryAfter),
+				...Object.fromEntries(paths.map((path) => [path, json])),
+			},
+			[`${SITE}/0`, ...paths.slice(1).map((path) => `${SITE}${path}`)],
+			{ crawlDelay: 1000, maxPages: 60 },
+		);
+		expect(await crawl.finish()).toMatchObject({
+			status: "completed",
+			counters: { successCount: 60 },
+		});
+		const lookups = crawl.requests.filter(([, path]) => path === "/robots.txt");
+		expect(lookups.slice(0, 2).map(([at]) => at)).toEqual([0, retryAfter * 1000]);
+		expect(crawl.requests.filter(([, path]) => path !== "/robots.txt")).toEqual(
+			paths.map((path, n) => [(retryAfter + n) * 1000, path]),
+		);
+	},
+);
 
 test.serial("an outage of robots.txt does not open pages that its rules exclude", async () => {
 	let rules = () => new Response("User-agent: *\nDisallow: /private");

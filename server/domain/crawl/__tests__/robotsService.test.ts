@@ -136,6 +136,7 @@ describe("RobotsService", () => {
 			type: "unavailable",
 			delayKey: "example.com",
 			reason: "temporary outage",
+			outage: {},
 		});
 		expect(fetch).toHaveBeenCalledTimes(1);
 		await Bun.sleep(30);
@@ -322,40 +323,42 @@ Disallow: /same
 		).resolves.toBe("disallowed");
 	});
 
-	test.serial("a deadline stays the same moment for everyone who asks before it", async () => {
-		vi.useFakeTimers({ now: 1_000_000 });
-		try {
-			vi.advanceTimersByTime(1);
-			const now = Date.now();
-			const fetch = mock(
-				async () => new Response("", { status: 503, headers: { "retry-after": "30" } }),
-			);
-			const service = new RobotsService({ fetch }, silentLogger);
-			const unavailable = {
-				type: "unavailable",
-				delayKey: "example.com",
-				reason: "robots.txt returned HTTP 503",
-			} as const;
-			for (const nextAskMs of [10_000, 19_000, 1000]) {
-				expect(await evaluateUrl(service, "https://example.com/page")).toEqual({
-					...unavailable,
-					retryAt: now + 30_000,
+	test.serial.each([
+		["30", [1000, 4500, 25_000], [1, 1, 2, 3]],
+		["2", [1000, 1000, 1000], [1, 1, 2, 2]],
+	])(
+		"Retry-After: %s is one moment for all who ask soon, and never outlives that moment",
+		async (retryAfter, pauses, fetchesByThen) => {
+			vi.useFakeTimers({ now: 1_000_000 });
+			try {
+				vi.advanceTimersByTime(1);
+				let answeredAt = 0;
+				const fetch = mock(async () => {
+					answeredAt = Date.now();
+					return new Response("", { status: 503, headers: { "retry-after": retryAfter } });
 				});
-				vi.advanceTimersByTime(nextAskMs);
+				const service = new RobotsService({ fetch }, silentLogger);
+				for (const [n, fetches] of fetchesByThen.entries()) {
+					expect(await evaluateUrl(service, "https://example.com/page")).toEqual({
+						type: "unavailable",
+						delayKey: "example.com",
+						reason: "robots.txt returned HTTP 503",
+						outage: { retryAt: answeredAt + Number(retryAfter) * 1000 },
+					});
+					expect(fetch).toHaveBeenCalledTimes(fetches);
+					vi.advanceTimersByTime(pauses[n] ?? 0);
+				}
+			} finally {
+				vi.useRealTimers();
 			}
-			expect(fetch).toHaveBeenCalledTimes(1);
-			// The crawl waited, and robots.txt still fails: another deadline would stall it for good.
-			expect(await evaluateUrl(service, "https://example.com/page")).toEqual(unavailable);
-			expect(fetch).toHaveBeenCalledTimes(2);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
+		},
+	);
 
 	test.each([
 		["a missing field", 503, null],
 		["an invalid field", 429, "soon"],
 		["a date beyond the supported range", 503, "9".repeat(30)],
+		["no wait at all", 503, "0"],
 		["a status that has no such field", 500, "30"],
 	])("%s sets no deadline", async (_, status, retryAfter) => {
 		const headers = retryAfter === null ? {} : { "retry-after": retryAfter };
@@ -363,7 +366,7 @@ Disallow: /same
 			{ fetch: async () => new Response("", { status, headers }) },
 			silentLogger,
 		);
-		expect(await evaluateUrl(service, "https://example.com/page")).not.toHaveProperty("retryAt");
+		expect((await evaluateUrl(service, "https://example.com/page")).outage).toEqual({});
 	});
 
 	test.serial.each([
@@ -391,6 +394,8 @@ Disallow: /same
 					type: "allowed",
 					delayKey: "example.com",
 					...(crawlDelayMs === undefined ? {} : { crawlDelayMs }),
+					// Old rules still decide, but the crawl should know that they are old.
+					...(privatePage === "disallowed" ? { outage: {} } : {}),
 				});
 				expect(fetch).toHaveBeenCalledTimes(2);
 				// A site whose rules were never read stays open to the documented choice.

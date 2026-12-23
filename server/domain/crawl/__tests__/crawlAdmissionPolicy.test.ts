@@ -3,12 +3,13 @@ import type { CrawlOptions } from "../../../../shared/contracts/index.js";
 import { createCrawlOptionsFixture, queueItem } from "../../../__tests__/runtimeFixture.js";
 import {
 	admitDiscoveredLinks,
-	evaluateRobotsGate,
+	RobotsGate,
 	type RobotsPolicyEvaluator,
 } from "../CrawlAdmissionPolicy.js";
 import { CrawlQueue, type QueueItem } from "../CrawlQueue.js";
 import { CrawlState } from "../CrawlState.js";
 import { HostSchedule } from "../HostSchedule.js";
+import type { RobotsPolicy } from "../RobotsService.js";
 import { getCrawlUrlIdentity } from "../UrlPolicy.js";
 
 const parent = queueItem("https://example.com/start");
@@ -33,7 +34,9 @@ function fixture(overrides: Partial<CrawlOptions> = {}) {
 		if (identity.canonicalUrl.endsWith("/blocked")) return { type: "disallowed", delayKey };
 		return { type: "allowed", delayKey, crawlDelayMs: 1200 };
 	});
-	return { options, state, hosts, queue, robotsService: { evaluateIdentity }, saved };
+	const robotsService = { evaluateIdentity };
+	const robots = new RobotsGate({ options, hosts, robotsService });
+	return { options, state, hosts, queue, robotsService, robots, saved };
 }
 
 describe("crawl link admission", () => {
@@ -41,16 +44,16 @@ describe("crawl link admission", () => {
 		const identity = getCrawlUrlIdentity(parent.url);
 		if ("error" in identity) throw new Error(identity.error);
 		const context = fixture({ respectRobots: false });
-		await evaluateRobotsGate(context, identity);
+		await context.robots.evaluate(identity);
 		expect(context.robotsService.evaluateIdentity).not.toHaveBeenCalled();
 		context.options.respectRobots = true;
 		context.robotsService.evaluateIdentity.mockResolvedValueOnce({
 			type: "allowed",
 			delayKey: parent.domain,
 		});
-		await evaluateRobotsGate(context, identity);
+		await context.robots.evaluate(identity);
 		expect(context.hosts.getDelay(parent.domain)).toBe(context.options.crawlDelay);
-		await evaluateRobotsGate(context, identity);
+		await context.robots.evaluate(identity);
 		expect(context.hosts.getDelay(parent.domain)).toBe(1200);
 	});
 
@@ -200,11 +203,39 @@ describe("crawl link admission", () => {
 			type: "unavailable",
 			delayKey: parent.domain,
 			reason: "robots.txt returned HTTP 503",
-			retryAt,
+			outage: { retryAt },
 		});
-		await evaluateRobotsGate(context, identity);
+		await context.robots.evaluate(identity);
 		expect(context.hosts.closedUntil(parent.domain)).toBe(retryAt);
 		expect(context.hosts.getDelay(parent.domain)).toBe(context.options.crawlDelay);
+	});
+
+	test("a crawl waits once for a robots.txt that keeps failing, and again after it was read", async () => {
+		const context = fixture();
+		const now = Date.now();
+		const read = { type: "allowed", delayKey: parent.domain } as const;
+		const failing = (minutes: number) => ({
+			...read,
+			outage: { retryAt: now + minutes * 60_000 },
+		});
+		const site = getCrawlUrlIdentity(parent.url);
+		const otherPort = getCrawlUrlIdentity("https://example.com:8443/");
+		if ("error" in site || "error" in otherPort) throw new Error("Invalid fixture URL");
+		const closedMinutes = async (policy: RobotsPolicy, identity = site) => {
+			context.robotsService.evaluateIdentity.mockResolvedValueOnce(policy);
+			await context.robots.evaluate(identity);
+			return (context.hosts.closedUntil(parent.domain) - now) / 60_000;
+		};
+		expect(await closedMinutes(failing(1))).toBe(1);
+		expect(await closedMinutes(failing(2))).toBe(1);
+		// A failure without a deadline is still the same outage.
+		expect(await closedMinutes({ ...read, outage: {} })).toBe(1);
+		expect(await closedMinutes(failing(3))).toBe(1);
+		// Every origin has its own robots.txt, even on the same hostname.
+		expect(await closedMinutes(failing(4), otherPort)).toBe(4);
+		expect(await closedMinutes(failing(5))).toBe(4);
+		await closedMinutes(read);
+		expect(await closedMinutes(failing(6))).toBe(6);
 	});
 
 	test("checking many links against known rules lets timers run in between", async () => {

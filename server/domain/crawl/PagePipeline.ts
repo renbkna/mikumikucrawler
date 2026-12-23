@@ -20,7 +20,7 @@ import {
 	admitDiscoveredLinks,
 	type CrawlAdmissionQueue,
 	type CrawlAdmissionState,
-	evaluateRobotsGate,
+	RobotsGate,
 	type RobotsPolicyEvaluator,
 } from "./CrawlAdmissionPolicy.js";
 import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
@@ -114,8 +114,10 @@ function requireCrawlUrlIdentity(url: string): CrawlUrlIdentity {
 
 export class PagePipeline {
 	private readonly itemTimeoutMs: number;
+	private readonly robots: RobotsGate;
 
 	constructor(private readonly deps: PagePipelineDependencies) {
+		this.robots = new RobotsGate(deps);
 		this.itemTimeoutMs = deps.itemTimeoutMs ?? CRAWL_QUEUE_CONSTANTS.ITEM_PROCESSING_TIMEOUT_MS;
 	}
 
@@ -194,7 +196,7 @@ export class PagePipeline {
 		url: string,
 		signal: AbortSignal,
 	): Promise<void> {
-		const robots = await evaluateRobotsGate(this.deps, destination, signal);
+		const robots = await this.robots.evaluate(destination, signal);
 		signal.throwIfAborted();
 		if (robots.type === "blocked") {
 			throw new OutboundPolicyError("crawl-policy", robots.reason);
@@ -337,7 +339,7 @@ export class PagePipeline {
 		}
 
 		const identity = requireCrawlUrlIdentity(item.url);
-		const robots = await evaluateRobotsGate(this.deps, identity, signal, {
+		const robots = await this.robots.evaluate(identity, signal, {
 			allowLocalhostOnInitialRequest: item.url === this.deps.localSeedUrl,
 		});
 		signal.throwIfAborted();
@@ -476,7 +478,7 @@ export class PagePipeline {
 
 			if (!nofollow && html) {
 				await admitDiscoveredLinks(
-					this.deps,
+					{ options, state, queue, robots: this.robots },
 					item,
 					fetchResult.effectiveUrl,
 					processedContent.links,

@@ -22,13 +22,18 @@ type RobotsDecision =
 	| { type: "unavailable"; reason: string }
 	| { type: "blocked"; reason: string };
 
-export type RobotsPolicy = RobotsDecision & {
-	delayKey: string;
+interface RobotsOutage {
 	/** Epoch milliseconds before which the server asked for no further requests. */
 	retryAt?: number;
+}
+
+export type RobotsPolicy = RobotsDecision & {
+	delayKey: string;
+	/** robots.txt could not be read just now, so the decision rests on older rules or on none. */
+	outage?: RobotsOutage;
 };
 
-type UnavailableRules = { type: "unavailable"; reason: string; retryAt?: number };
+type UnavailableRules = { type: "unavailable"; reason: string; outage: RobotsOutage };
 
 type RobotsRulesResult =
 	| { type: "rules"; rules: RobotsResult }
@@ -52,7 +57,6 @@ export class RobotsService {
 		noDeleteOnStaleGet: true,
 	});
 	private readonly inFlightRules = new Map<string, Promise<RobotsRulesResult>>();
-	// A failure stays readable after its lifetime, to tell whether its deadline was already kept.
 	private readonly unavailableCache: LRUCache<string, UnavailableRules>;
 	// Only distinct cache misses occupy network slots, across all crawls.
 	private readonly loads = new WorkPermitPool(CRAWL_OPTION_BOUNDS.maxConcurrentRequests.max);
@@ -61,12 +65,11 @@ export class RobotsService {
 	constructor(
 		private readonly httpClient: HttpClient,
 		private readonly logger: Logger,
-		private readonly unavailableTtlMs = ROBOTS_UNAVAILABLE_CACHE_TTL_MS,
+		unavailableTtlMs = ROBOTS_UNAVAILABLE_CACHE_TTL_MS,
 	) {
 		this.unavailableCache = new LRUCache({
 			max: MEMORY_CONSTANTS.ROBOTS_CACHE_MAX_SIZE,
 			ttl: unavailableTtlMs,
-			noDeleteOnStaleGet: true,
 		});
 	}
 
@@ -96,6 +99,7 @@ export class RobotsService {
 					return {
 						type: "unavailable",
 						reason: `robots.txt exceeds ${REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES} bytes`,
+						outage: {},
 					};
 				}
 				const text = new TextDecoder().decode(body.bytes);
@@ -114,11 +118,12 @@ export class RobotsService {
 			const retryAfterMs = isRateLimitedStatus(response.status)
 				? parseRetryAfter(response.headers.get("retry-after"))
 				: undefined;
-			const retryAt = retryAfterMs === undefined ? Infinity : Date.now() + retryAfterMs;
+			// Zero asks for no wait, like a missing field.
+			const retryAt = Date.now() + (retryAfterMs || Infinity);
 			return {
 				type: "unavailable",
 				reason: `robots.txt returned HTTP ${response.status}`,
-				...(retryAt > LATEST_RETRY_AT ? {} : { retryAt }),
+				outage: retryAt > LATEST_RETRY_AT ? {} : { retryAt },
 			};
 		} catch (error) {
 			if (this.lifecycleController.signal.aborted) {
@@ -128,7 +133,7 @@ export class RobotsService {
 			if (isOutboundPolicyError(error)) {
 				return { type: "blocked", reason };
 			}
-			return { type: "unavailable", reason };
+			return { type: "unavailable", reason, outage: {} };
 		}
 	}
 
@@ -139,29 +144,6 @@ export class RobotsService {
 		const cached = this.cache.get(originKey, { allowStale });
 		if (cached === undefined) return undefined;
 		return cached === false ? { type: "no-rules" } : { type: "rules", rules: cached };
-	}
-
-	/**
-	 * Remembers a failed lookup. A server's deadline counts once in a row: if robots.txt still
-	 * fails after the crawl waited for it, pages go on without rules instead of never.
-	 */
-	private rememberUnavailable(requestKey: string, failure: UnavailableRules): UnavailableRules {
-		const previous = this.unavailableCache.peek(requestKey, { allowStale: true })?.retryAt;
-		const waited =
-			previous !== undefined && Date.now() - previous < MEMORY_CONSTANTS.ROBOTS_CACHE_TTL_MS;
-		const { type, reason, retryAt } = failure;
-		this.logger.debug(`[Robots] Failed to read robots.txt for ${requestKey}: ${reason}`);
-		if (retryAt === undefined || waited) {
-			const result = { type, reason };
-			this.unavailableCache.set(requestKey, result);
-			return result;
-		}
-		// Pages start again exactly at the deadline and should find the entry expired by then.
-		const untilDeadlineMs = retryAt - Date.now() - 1;
-		this.unavailableCache.set(requestKey, failure, {
-			ttl: Math.max(untilDeadlineMs, this.unavailableTtlMs),
-		});
-		return failure;
 	}
 
 	private async fetchRulesForOrigin(
@@ -180,12 +162,15 @@ export class RobotsService {
 			const cached = this.cachedRules(originKey);
 			if (cached) return Promise.resolve(cached);
 			const unavailable = this.unavailableCache.get(requestKey);
-			if (unavailable) return Promise.resolve(unavailable);
+			// A server can ask to come back sooner than a failure is remembered.
+			if (unavailable && (unavailable.outage.retryAt ?? Infinity) > Date.now())
+				return Promise.resolve(unavailable);
 			return this.inFlightRules.get(requestKey);
 		};
 		const current = existing();
 		if (current !== undefined) return raceAbort(current, signal, robotsAbortError);
-		if (withoutRequest) return { type: "unavailable", reason: "the host takes no requests now" };
+		if (withoutRequest)
+			return { type: "unavailable", reason: "the host takes no requests now", outage: {} };
 		// Waiting belongs to this caller. Only an actual network load is
 		// shared across callers and outlives cancellation of one of them.
 		const admission = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
@@ -197,9 +182,15 @@ export class RobotsService {
 			if (other !== undefined) return raceAbort(other, signal, robotsAbortError);
 		}
 		const pending = this.loadRulesForOrigin(originKey, allowLocalhostOnInitialRequest)
-			.then((result) =>
-				result.type === "unavailable" ? this.rememberUnavailable(requestKey, result) : result,
-			)
+			.then((result) => {
+				if (result.type === "unavailable") {
+					this.logger.debug(
+						`[Robots] Failed to read robots.txt for ${originKey}: ${result.reason}`,
+					);
+					this.unavailableCache.set(requestKey, result);
+				}
+				return result;
+			})
 			.finally(() => {
 				this.inFlightRules.delete(requestKey);
 				release();
@@ -220,13 +211,15 @@ export class RobotsService {
 	): Promise<RobotsPolicy> {
 		const { originKey, canonicalUrl, domainBudgetKey } = identity;
 		const lookup = await this.fetchRulesForOrigin(originKey, signal, options);
-		const failure = lookup.type === "unavailable" ? lookup : undefined;
+		if (lookup.type !== "unavailable") {
+			return { ...applyRules(lookup, canonicalUrl), delayKey: domainBudgetKey };
+		}
 		// RFC 9309, 2.4: rules may be used beyond their lifetime while robots.txt cannot be read.
-		const known = failure && this.cachedRules(originKey, { allowStale: true });
+		const known = this.cachedRules(originKey, { allowStale: true });
 		return {
 			...applyRules(known ?? lookup, canonicalUrl),
 			delayKey: domainBudgetKey,
-			...(failure?.retryAt === undefined ? {} : { retryAt: failure.retryAt }),
+			outage: lookup.outage,
 		};
 	}
 }
