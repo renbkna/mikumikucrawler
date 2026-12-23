@@ -20,6 +20,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - A full disk or one failed write deleted the queue. Now the crawl is interrupted and can be resumed.
 - Resuming a crawl that was paused during an outage deleted its queue. Now it works through it.
 - If the answer to a launch or resume got lost, the crawl ran on without any control in the app. Now the app finds it again.
+- If a shorter path to a waiting page shows up, its links count from there, so pages within the crawl depth are no longer lost.
+- The server stops within about three seconds, also when a browser no longer reads its live stream.
 - A client that read a lot could no longer press Pause. Reads and commands have separate limits now.
 
 **Rendered pages**
@@ -39,6 +41,7 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 
 - Every request, redirects included, asks one owner right before it leaves (`HostSchedule.ts`). 2.0.0 could send several pages at once after a slow robots.txt, and redirects could starve until pages failed.
 - `Retry-After` on robots.txt is honoured. Known rules stay in force while robots.txt can't be read. A delay above 60 s counts as 60 s instead of none.
+- robots.txt is matched by the rules of its standard (RFC 9309). Links with an empty query or differently written special characters are recognised as excluded, and a file over 512 KiB counts with its first 512 KiB instead of being ignored. A hostile file can no longer fill the memory or stop the server for seconds.
 - Redirects to excluded places are skipped pages, not failures, so 20 of them no longer stop a healthy crawl.
 
 **Reading pages**
@@ -52,6 +55,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 
 **Under the hood**
 
+- The crawl's core has one owner per decision: page budgets, link rules, counters, how a run ends (`RunRecord.ts`), when a request may leave (`DocumentAdmission.ts`). Duplicate checks are gone.
+- One dependency less: `robots-parser`.
 - Gate: static checks run together, tests use one worker per core.
 - Crawls saved by 2.0.0 stay readable: databases the 2.0.0 code wrote are opened, searched, exported and resumed by tests.
 - Three user journeys run through the real server, database, event stream and browser (`userJourneys.browser.test.ts`).
@@ -67,9 +72,9 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Running, second agents: review of the rendering, text and memory-limit fixes, which are already in.
-3. Running, writers: the crawl's core (one owner per decision between pipeline, queue and storage; shutdown with a vanished client), robots.txt limits, web components in rendered pages.
-4. Then: one contract for fetched documents, measurements on a quiet machine, large test files split, docs.
+2. Running, second agents: review of the rendering, text, memory-limit, robots.txt and core changes, which are already in.
+3. Running, writers: web components in rendered pages; more user journeys through the real app, and large API test files split.
+4. Then: one contract for fetched documents, measurements on a quiet machine, remaining large test files split, docs.
 
 ## For the visuals session
 
@@ -116,7 +121,9 @@ I can't send you messages: that needs the owner's approval on their own device. 
 4. **Crawl delays above 60 s** are capped at 60 s, which is still faster than such a site asks for. Obeying any delay could make a crawl take days.
 5. **One new log line** in Activity: "Postponed: … asked to wait …". Please check the wording.
 6. **Rendered pages, four choices.** Pop-ups are refused. A page that redirects by script to an address your settings exclude is saved as it looked before. Cookie prompts inside embedded frames are left alone. Closing the terminal ends the server at once, and the next start recovers the crawl. I recommend all four.
-7. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
+7. **A server error on robots.txt** lets the crawl continue without rules, as the README says. The standard asks crawlers to stay away then. I kept your documented choice. Being stricter is one condition in `RobotsService.ts`.
+8. **Shorter paths.** When one shows up, "Found on" switches to the page of the shorter path, because the map draws a page below its source. I recommend keeping it.
+9. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
 
 ## Learned
 
