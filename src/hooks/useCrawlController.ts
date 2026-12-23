@@ -16,6 +16,7 @@ import {
 import type { ApiFailure, ApiResult } from "../api/result";
 import {
 	crawlProgress,
+	displayedRunPhase,
 	getCrawlCommandAvailability,
 	isActiveRunPhase,
 	isSavedMutation,
@@ -271,7 +272,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 		crawledPages: state.crawledPages,
 		storedPageCount: state.storedPageCount,
 		progress: crawlProgress(state),
-		runPhase: state.runPhase,
+		runPhase: displayedRunPhase(state),
 		logs: state.logs,
 		clearLogs,
 		searchQuery: state.searchQuery,

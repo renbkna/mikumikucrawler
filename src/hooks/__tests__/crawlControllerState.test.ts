@@ -14,6 +14,7 @@ import {
 	crawlControllerReducer,
 	crawlProgress,
 	createInitialCrawlControllerState,
+	displayedRunPhase,
 	getCrawlCommandAvailability,
 } from "../crawlControllerState";
 import { isStartOperationSettled } from "../useCrawlController";
@@ -102,6 +103,13 @@ function active(overrides: Partial<CrawlControllerState> = {}): CrawlControllerS
 
 function reduce(state: CrawlControllerState, action: CrawlControllerAction) {
 	return crawlControllerReducer(state, action);
+}
+
+function recovered(crawl: Partial<CrawlSummary>): CrawlControllerAction {
+	return {
+		type: "crawlRecoverySnapshotSynchronized",
+		snapshot: { crawl: summary(crawl), pages: [], results: [], pageCount: 0 },
+	};
 }
 
 describe("crawl controller state", () => {
@@ -228,7 +236,8 @@ describe("crawl controller state", () => {
 		for (const action of updates) {
 			const transition = reduce(state, action);
 			state = transition.state;
-			expect(state).toMatchObject({ pendingCommand: kind, runPhase: phase });
+			expect(state.pendingCommand).toBe(kind);
+			expect(displayedRunPhase(state)).toBe(phase);
 			expect(transition.effects).toEqual([]);
 			if (action.type === "sseEventReceived" && action.envelope.type === "crawl.page")
 				expect(state).toMatchObject({
@@ -385,9 +394,11 @@ describe("crawl controller state", () => {
 		expect(canStartCommand(active({ pendingCommand: "start" }), "forceStop")).toBe(false);
 
 		const started = reduce(active(), { type: "commandStarted", kind: "stop" }).state;
-		expect(started).toMatchObject({ pendingCommand: "stop", runPhase: "pausing" });
+		expect(started.pendingCommand).toBe("stop");
+		expect(displayedRunPhase(started)).toBe("pausing");
 		const escalated = reduce(started, { type: "commandStarted", kind: "forceStop" }).state;
-		expect(escalated).toMatchObject({ pendingCommand: "forceStop", runPhase: "stopping" });
+		expect(escalated.pendingCommand).toBe("forceStop");
+		expect(displayedRunPhase(escalated)).toBe("stopping");
 		expect(getCrawlCommandAvailability(escalated).canForceStop).toBe(false);
 	});
 
@@ -485,8 +496,29 @@ describe("crawl controller state", () => {
 		expect(recovered.queueStats).toBeNull();
 	});
 
+	test.each([
+		["stop", "starting", { canPause: true, canForceStop: true }],
+		["forceStop", "pausing", { canPause: false, canForceStop: true }],
+	] as const)(
+		"a failed %s returns to the %s phase that the server proved",
+		(kind, runPhase, controls) => {
+			const pending = reduce(active({ runPhase }), { type: "commandStarted", kind }).state;
+			const failed = reduce(pending, { type: "commandFailed", kind, error: "offline" }).state;
+			expect(displayedRunPhase(failed)).toBe(runPhase);
+			expect(getCrawlCommandAvailability(failed)).toMatchObject(controls);
+		},
+	);
+
+	test("a force stop from another tab replaces the pause this tab was showing", () => {
+		const pausing = reduce(active(), recovered({ status: "pausing", eventSequence: 1 })).state;
+		expect(displayedRunPhase(pausing)).toBe("pausing");
+		const stopping = reduce(pausing, recovered({ status: "stopping", eventSequence: 1 })).state;
+		expect(displayedRunPhase(stopping)).toBe("stopping");
+		expect(getCrawlCommandAvailability(stopping).canForceStop).toBe(false);
+	});
+
 	test("a stale stop recovery cannot settle a newer run", () => {
-		const state = active({ lastSequence: 10, pendingCommand: "stop", runPhase: "pausing" });
+		const state = active({ lastSequence: 10, pendingCommand: "stop" });
 		const { state: next, effects } = reduce(state, {
 			type: "commandFailed",
 			kind: "stop",
@@ -503,7 +535,7 @@ describe("crawl controller state", () => {
 	});
 
 	test("clears command identity on matching completion and reports matching failures", () => {
-		const pending = active({ pendingCommand: "stop", runPhase: "pausing" });
+		const pending = active({ pendingCommand: "stop" });
 		expect(reduce(pending, { type: "commandSucceeded", kind: "start" }).state).toBe(pending);
 
 		const failed = reduce(pending, {
@@ -540,7 +572,7 @@ describe("crawl controller state", () => {
 	);
 
 	test("uses durable state after an ambiguous force-stop failure", () => {
-		const stopping = active({ pendingCommand: "forceStop", runPhase: "stopping" });
+		const stopping = active({ pendingCommand: "forceStop" });
 		const recovered = reduce(stopping, {
 			type: "commandFailed",
 			kind: "forceStop",
@@ -560,7 +592,7 @@ describe("crawl controller state", () => {
 	});
 
 	test("treats a durably recovered pause outcome as command success", () => {
-		const recovered = reduce(active({ pendingCommand: "stop", runPhase: "pausing" }), {
+		const recovered = reduce(active({ pendingCommand: "stop" }), {
 			type: "commandFailed",
 			kind: "stop",
 			error: "request connection closed",

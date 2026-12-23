@@ -50,6 +50,7 @@ export interface CrawlControllerState {
 	activeCrawlOptions: CrawlOptions | null;
 	activeCrawlId: string | null;
 	connectionState: ConnectionState;
+	/** The last phase a snapshot or event proved. `displayedRunPhase` adds a stop that is still pending. */
 	runPhase: RunPhase;
 	stats: CrawlCounters;
 	results: CrawlResult[];
@@ -156,9 +157,29 @@ export function isTerminalRunPhase(runPhase: RunPhase): boolean {
 	return runPhase !== "idle" && isTerminalCrawlStatus(runPhase);
 }
 
-/** A locally requested pause or stop outranks non-settling evidence that the crawl is still active. */
-function keepWindingDownPhase(current: RunPhase, next: RunPhase): RunPhase {
-	return current === "pausing" || current === "stopping" ? current : next;
+const ACTIVE_PHASE_ORDER: Record<ActiveRunPhase, number> = {
+	starting: 0,
+	running: 1,
+	pausing: 2,
+	stopping: 3,
+};
+
+/** A run only moves forward, so evidence of an earlier active phase never takes a later one back. */
+function advancePhase(current: RunPhase, next: ActiveRunPhase): RunPhase {
+	return isActiveRunPhase(current) && ACTIVE_PHASE_ORDER[current] > ACTIVE_PHASE_ORDER[next]
+		? current
+		: next;
+}
+
+/** Shows a requested pause or stop at once, before the server confirms it. */
+export function displayedRunPhase({
+	runPhase,
+	pendingCommand,
+}: Pick<CrawlControllerState, "runPhase" | "pendingCommand">): RunPhase {
+	if (!isActiveRunPhase(runPhase)) return runPhase;
+	if (pendingCommand === "stop") return advancePhase(runPhase, "pausing");
+	if (pendingCommand === "forceStop") return advancePhase(runPhase, "stopping");
+	return runPhase;
 }
 
 // A snapshot or settlement has counters but no queue sample. Never count the same
@@ -181,19 +202,19 @@ function synchronizeCrawlSummary(
 ): CrawlControllerState {
 	if (isTerminalRunPhase(state.runPhase)) return state;
 	if (crawl.eventSequence < state.lastSequence) return state;
-	const snapshotSettled = !isActiveCrawlStatus(crawl.status);
+	const runPhase = runPhaseFromCrawlStatus(crawl.status);
+	const snapshotSettled = !isActiveRunPhase(runPhase);
 
 	const stats = snapshotSettled
 		? crawl.counters
 		: reconcileMonotonicStats(state.stats, crawl.counters);
-	const runPhase = runPhaseFromCrawlStatus(crawl.status);
 	return {
 		...state,
 		activeCrawlOptions: crawl.options,
 		stopReason: crawl.stopReason,
 		queueStats: retainedQueueStats(state, stats, runPhase),
 		stats,
-		runPhase: snapshotSettled ? runPhase : keepWindingDownPhase(state.runPhase, runPhase),
+		runPhase: snapshotSettled ? runPhase : advancePhase(state.runPhase, runPhase),
 		connectionState: snapshotSettled ? "disconnected" : state.connectionState,
 		pendingCommand: snapshotSettled ? afterSettlement(state.pendingCommand) : state.pendingCommand,
 		lastSequence: crawl.eventSequence,
@@ -390,7 +411,7 @@ function applySseEvent(
 				state: appendLog(
 					{
 						...nextStateBase,
-						runPhase: keepWindingDownPhase(nextStateBase.runPhase, "running"),
+						runPhase: advancePhase(state.runPhase, "running"),
 						stopReason: null,
 					},
 					resume
@@ -436,7 +457,7 @@ function applySseEvent(
 					: state.results,
 				stopReason: envelope.payload.stopReason,
 				stats: nextStats,
-				runPhase: keepWindingDownPhase(nextStateBase.runPhase, "running"),
+				runPhase: advancePhase(state.runPhase, "running"),
 			});
 		}
 		case "crawl.completed":
@@ -537,12 +558,6 @@ function reduceState(
 				resumableSessions: isSavedMutation(action.kind)
 					? { ...state.resumableSessions, isLoading: false, error: null }
 					: state.resumableSessions,
-				runPhase:
-					action.kind === "forceStop"
-						? "stopping"
-						: action.kind === "stop"
-							? "pausing"
-							: state.runPhase,
 			};
 		case "commandSucceeded":
 			return state.pendingCommand === action.kind ? { ...state, pendingCommand: null } : state;
@@ -621,14 +636,6 @@ function applyCommandFailed(
 				? { ...state.resumableSessions, error: action.error }
 				: recoveredState.resumableSessions,
 			pendingCommand: null,
-			runPhase:
-				recoveredCrawl !== undefined
-					? runPhaseFromCrawlStatus(recoveredCrawl.status)
-					: (action.kind === "stop" || action.kind === "forceStop") &&
-							state.activeCrawlId &&
-							!isTerminalRunPhase(state.runPhase)
-						? "running"
-						: recoveredState.runPhase,
 		},
 		effects: recoveredCommandAccepted
 			? []
