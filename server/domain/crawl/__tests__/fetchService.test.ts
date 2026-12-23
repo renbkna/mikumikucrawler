@@ -3,6 +3,7 @@ import { silentLogger, successfulHtmlHttpClient } from "../../../__tests__/runti
 import { config } from "../../../config/env.js";
 import { PDF_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
 import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
+import { WorkPermitPool } from "../../../utils/WorkPermitPool.js";
 import { FetchService, type FetchServiceDependencies } from "../FetchService.js";
 import { unrestrictedNavigation } from "../rendering/contracts.js";
 
@@ -18,6 +19,7 @@ function createFetchService(deps: Partial<FetchServiceDependencies>): FetchServi
 		httpClient: successfulHtmlHttpClient,
 		dynamicRenderer: disabledRenderer,
 		logger: silentLogger,
+		acquirePdfWork: new WorkPermitPool(1).acquire,
 		...deps,
 	});
 }
@@ -991,7 +993,7 @@ describe("fetch service contract", () => {
 	test("the document deadline cancels a stalled response body", async () => {
 		const deadlines = { renderMs: 5, documentMs: 5 };
 		let canceled = false;
-		const stalledBody = new FetchService({
+		const stalledBody = createFetchService({
 			httpClient: {
 				fetch: async () =>
 					new Response(
@@ -1004,8 +1006,6 @@ describe("fetch service contract", () => {
 						{ headers: { "content-type": "text/html" } },
 					),
 			},
-			dynamicRenderer: disabledRenderer,
-			logger: silentLogger,
 			deadlines,
 		});
 		await expect(stalledBody.fetch("https://example.com/stalled")).resolves.toEqual({

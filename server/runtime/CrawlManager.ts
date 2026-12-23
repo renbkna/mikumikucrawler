@@ -13,6 +13,7 @@ import {
 } from "../../shared/contracts/index.js";
 import type { Logger } from "../config/logging.js";
 import { CRAWL_QUEUE_CONSTANTS } from "../constants.js";
+import { DynamicRenderer } from "../domain/crawl/DynamicRenderer.js";
 import { RobotsService } from "../domain/crawl/RobotsService.js";
 import { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
 import type { HttpClient } from "../outbound/HttpClient.js";
@@ -181,16 +182,23 @@ export class CrawlManager {
 			// Subscribers exist only while a runtime publishes; a settled crawl is read from snapshots.
 			this.deps.eventStream.closeCrawl(crawlId);
 		};
-		const runtime = new CrawlRuntime(crawl, {
+		const transport = {
 			logger: this.deps.logger,
+			httpClient: this.deps.httpClient,
+			...(this.deps.allowLocalhostSeed ? { localSeedUrl: options.target } : {}),
+		};
+		const runtime = new CrawlRuntime(crawl, {
+			...transport,
 			repos: this.deps.repos,
 			reserveStorage: (pagesScanned) => this.reserveStorage(crawlId, options, pagesScanned),
 			eventStream: this.deps.eventStream,
-			httpClient: this.deps.httpClient,
 			robotsService: this.robotsService,
-			browserHost: this.browserHost,
+			dynamicRenderer: new DynamicRenderer({
+				...transport,
+				enabled: options.dynamic,
+				host: this.browserHost,
+			}),
 			acquirePdfWork: this.pdfWorkBudget.acquire,
-			allowLocalhostSeed: this.deps.allowLocalhostSeed ?? false,
 			onSettled: releaseOwnership,
 		});
 		this.runtimes.set(crawlId, runtime);

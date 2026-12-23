@@ -13,6 +13,7 @@ describe("SSE boundary", () => {
 	function createResponse(stream: EventStream, crawlId: string) {
 		const app = new Elysia().get("/events", () =>
 			createCrawlEventStream({
+				clientKey: "tab",
 				crawlId,
 				eventStream: stream,
 				connection: { [Symbol.dispose]() {} },

@@ -143,7 +143,8 @@ export interface FetchServiceDependencies {
 	logger: Logger;
 	/** The seed URL granted the localhost capability on its first request, if any. */
 	localSeedUrl?: string;
-	acquirePdfWork?: AcquireWork;
+	/** Limits how many PDFs are held in memory at once. */
+	acquirePdfWork: AcquireWork;
 	/** Per-acquisition deadlines; default to the crawler's render and document timeouts. */
 	deadlines?: { renderMs: number; documentMs: number };
 }
@@ -274,11 +275,10 @@ export class FetchService {
 
 		let releasePdfWork: WorkLease | undefined;
 		try {
-			const { acquirePdfWork } = this.deps;
-			if (kind === "pdf" && acquirePdfWork) {
+			if (kind === "pdf") {
 				// A body can take 50 MB, so it stays on the wire until its turn. Servers that give up on
 				// a reader who pauses, often after a minute, break it off and cost the page a retry.
-				releasePdfWork = await queued(() => acquirePdfWork(documentSignal));
+				releasePdfWork = await queued(() => this.deps.acquirePdfWork(documentSignal));
 			}
 		} catch (error) {
 			await disposeResponseBody(response);

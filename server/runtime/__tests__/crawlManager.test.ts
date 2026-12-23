@@ -10,10 +10,12 @@ import {
 } from "../../__tests__/runtimeFixture.js";
 import { createInMemoryStorage, getTestDatabase } from "../../__tests__/storageFixture.js";
 import { CRAWL_QUEUE_CONSTANTS } from "../../constants.js";
+import { DynamicRenderer } from "../../domain/crawl/DynamicRenderer.js";
 import { RobotsService } from "../../domain/crawl/RobotsService.js";
 import type { CrawlRenderer } from "../../domain/crawl/rendering/contracts.js";
 import type { HttpClient } from "../../outbound/HttpClient.js";
 import type { Storage } from "../../storage/db.js";
+import { WorkPermitPool } from "../../utils/WorkPermitPool.js";
 import {
 	CrawlManager,
 	CrawlRuntimeCapacityError,
@@ -70,7 +72,7 @@ function runtimeFor(
 	crawlId: string,
 	eventStream: EventStream,
 	httpClient: HttpClient,
-	overrides: { dynamicRenderer?: CrawlRenderer; allowLocalhostSeed?: boolean } = {},
+	overrides: { dynamicRenderer?: CrawlRenderer; localSeedUrl?: string } = {},
 ): CrawlRuntime {
 	const crawl = storage.repos.crawlRuns.getById(crawlId);
 	if (!crawl) throw new Error(`Missing test crawl ${crawlId}`);
@@ -82,6 +84,8 @@ function runtimeFor(
 		eventStream,
 		httpClient,
 		robotsService: new RobotsService(httpClient, silentLogger),
+		dynamicRenderer: new DynamicRenderer({ enabled: false, logger: silentLogger, httpClient }),
+		acquirePdfWork: new WorkPermitPool(1).acquire,
 		onSettled: () => storage.budget.release(crawlId),
 		...overrides,
 	});
@@ -225,7 +229,7 @@ describe("crawl manager contract", () => {
 		};
 		storage.repos.crawlRuns.createRun(crawlId, options);
 		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient, {
-			allowLocalhostSeed: true,
+			localSeedUrl: options.target,
 		});
 
 		await runtime.start();

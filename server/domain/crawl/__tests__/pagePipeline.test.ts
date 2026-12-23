@@ -6,6 +6,7 @@ import {
 	silentLogger,
 } from "../../../__tests__/runtimeFixture.js";
 import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
+import { WorkPermitPool } from "../../../utils/WorkPermitPool.js";
 import type { RobotsPolicyEvaluator } from "../CrawlAdmissionPolicy.js";
 import { CrawlState } from "../CrawlState.js";
 import { FetchService } from "../FetchService.js";
@@ -160,6 +161,7 @@ describe("page pipeline contract", () => {
 			const dispatched: string[] = [];
 			const fetchService = new FetchService({
 				logger: silentLogger,
+				acquirePdfWork: new WorkPermitPool(1).acquire,
 				dynamicRenderer: {
 					isEnabled: () => false,
 					render: async () => {

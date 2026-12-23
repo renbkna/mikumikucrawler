@@ -12,12 +12,10 @@ import type { Logger } from "../config/logging.js";
 import { DOMAIN_DELAY_CONSTANTS } from "../constants.js";
 import { CrawlQueue, type QueueItem } from "../domain/crawl/CrawlQueue.js";
 import { CrawlState, endsAtOnce, type StopRequest } from "../domain/crawl/CrawlState.js";
-import { DynamicRenderer } from "../domain/crawl/DynamicRenderer.js";
 import { FetchService } from "../domain/crawl/FetchService.js";
 import { HostSchedule } from "../domain/crawl/HostSchedule.js";
 import { PagePipeline, type PageProcessResult } from "../domain/crawl/PagePipeline.js";
 import type { RobotsService } from "../domain/crawl/RobotsService.js";
-import type { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
 import type { CrawlRenderer } from "../domain/crawl/rendering/contracts.js";
 import type { HttpClient } from "../outbound/HttpClient.js";
 import type { StorageRepos } from "../storage/db.js";
@@ -34,10 +32,12 @@ interface CrawlRuntimeDependencies {
 	eventStream: EventStream;
 	httpClient: HttpClient;
 	robotsService: RobotsService;
-	dynamicRenderer?: CrawlRenderer;
-	browserHost?: BrowserHost;
-	acquirePdfWork?: AcquireWork;
-	allowLocalhostSeed?: boolean;
+	/** Renders for this crawl alone, in the browser that all crawls share. */
+	dynamicRenderer: CrawlRenderer;
+	/** Limits how many PDFs all crawls together hold in memory. */
+	acquirePdfWork: AcquireWork;
+	/** The seed URL granted the localhost capability on its first request, if any. */
+	localSeedUrl?: string;
 	onSettled: () => void;
 }
 
@@ -57,7 +57,6 @@ type RunEnd =
 export class CrawlRuntime {
 	private readonly state: CrawlState;
 	private readonly queue: CrawlQueue;
-	private readonly dynamicRenderer: CrawlRenderer;
 	private readonly pipeline: PagePipeline;
 	private readonly activeTasks = new Set<Promise<void>>();
 	private wakeScheduler: (() => void) | undefined;
@@ -87,15 +86,7 @@ export class CrawlRuntime {
 			onChanged: (record) => this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
 			onLineCleared: () => this.wakeScheduler?.(),
 		});
-		const seed = deps.allowLocalhostSeed ? { localSeedUrl: options.target } : {};
-		const transport = { logger: deps.logger, httpClient: deps.httpClient, ...seed };
-		this.dynamicRenderer =
-			deps.dynamicRenderer ??
-			new DynamicRenderer({
-				enabled: options.dynamic,
-				...(deps.browserHost ? { host: deps.browserHost } : {}),
-				...transport,
-			});
+		const seed = deps.localSeedUrl === undefined ? {} : { localSeedUrl: deps.localSeedUrl };
 		const eventSink = {
 			log: (message: string, level: CrawlLogLevel = "info") =>
 				this.publish("crawl.log", {
@@ -105,9 +96,11 @@ export class CrawlRuntime {
 		};
 		const fetchService = new FetchService({
 			onAcquisition: (mode, url) => eventSink.log(`[${mode}] ${url}`),
-			...transport,
-			dynamicRenderer: this.dynamicRenderer,
-			...(deps.acquirePdfWork === undefined ? {} : { acquirePdfWork: deps.acquirePdfWork }),
+			logger: deps.logger,
+			httpClient: deps.httpClient,
+			dynamicRenderer: deps.dynamicRenderer,
+			acquirePdfWork: deps.acquirePdfWork,
+			...seed,
 		});
 		this.queue = new CrawlQueue(
 			options,
@@ -262,14 +255,14 @@ export class CrawlRuntime {
 				this.persistActiveStatus("stopping");
 			}
 			this.queue.discard();
-			await this.dynamicRenderer.close();
+			await this.deps.dynamicRenderer.close();
 		}
 		await this.waitUntilSettled();
 	}
 
 	async interrupt(reason: string): Promise<void> {
 		this.stop({ intent: "interrupt", reason });
-		await this.dynamicRenderer.close();
+		await this.deps.dynamicRenderer.close();
 	}
 
 	private launchWork(item: QueueItem): void {
@@ -368,7 +361,7 @@ export class CrawlRuntime {
 		await this.seedInitialQueue();
 		signal.throwIfAborted();
 		if (this.queue.pendingCount > 0) {
-			const warning = await raceAbort(this.dynamicRenderer.initialize(signal), signal);
+			const warning = await raceAbort(this.deps.dynamicRenderer.initialize(signal), signal);
 			signal.throwIfAborted();
 			if (warning) this.publish("crawl.log", { message: warning, level: "warn" });
 		}
@@ -380,7 +373,7 @@ export class CrawlRuntime {
 			target: this.initial.options.target,
 			resume: this.resume,
 			// A renderer that never had work to start stays available; only a failed start disables it.
-			dynamicRendering: this.dynamicRenderer.isEnabled(),
+			dynamicRendering: this.deps.dynamicRenderer.isEnabled(),
 		});
 		this.emitProgress();
 	}
@@ -423,7 +416,7 @@ export class CrawlRuntime {
 			await this.initializeRuntime();
 
 			await this.dispatch();
-			await this.dynamicRenderer.close();
+			await this.deps.dynamicRenderer.close();
 			if (this.finalizeRequestedLifecycle()) return;
 
 			this.settle({ status: "completed", reason: null });
@@ -434,7 +427,7 @@ export class CrawlRuntime {
 			const endRequested = this.lifecycleController.signal.aborted;
 			this.lifecycleController.abort(toError(error));
 			await Promise.allSettled(this.activeTasks);
-			await this.dynamicRenderer.close();
+			await this.deps.dynamicRenderer.close();
 			if (endRequested && this.finalizeRequestedLifecycle()) return;
 			this.settle({ status: "failed", reason: getErrorMessage(error) });
 		} finally {

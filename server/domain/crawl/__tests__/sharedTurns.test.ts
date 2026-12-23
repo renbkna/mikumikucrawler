@@ -58,6 +58,7 @@ function crawlPage(services: {
 		eventSink: { log: () => {} },
 		logger: silentLogger,
 		fetchService: new FetchService({
+			acquirePdfWork: new WorkPermitPool(1).acquire,
 			...deps,
 			logger: silentLogger,
 			httpClient: {

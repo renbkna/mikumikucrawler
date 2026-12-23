@@ -11,7 +11,7 @@ type CrawlSsePayload = SSEPayload<CrawlEventEnvelope, CrawlEventEnvelope["type"]
 export function createCrawlEventStream(options: {
 	crawlId: string;
 	eventStream: EventStream;
-	clientKey?: string;
+	clientKey: string;
 	/** Held open between events and released when the stream ends. */
 	connection: Disposable;
 }) {
