@@ -1,4 +1,4 @@
-import type { BrowserContextOptions, Frame, Page, Request, WebSocketRoute } from "playwright";
+import type { BrowserContextOptions, Frame, Page, Request } from "playwright";
 import type { Logger } from "../../../config/logging.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import type { MainDocument, MainNavigation } from "./mainDocument.js";
@@ -20,17 +20,11 @@ export function createDynamicBrowserLaunchArgs(): string[] {
 		"--disable-background-networking",
 		"--disable-quic",
 		// Every response comes from the pinned client, so Chromium needs no network of its own.
-		// Without this it connects ahead of navigations and preconnect hints, before any
-		// destination policy runs, to private addresses and through a configured proxy alike.
+		// Without this it opens WebSockets, and connects ahead of navigations and preconnect hints,
+		// before any destination policy runs, to private addresses and through a configured proxy
+		// alike. Playwright's routes don't see the WebSockets that a worker opens.
 		"--host-resolver-rules=MAP * ~NOTFOUND",
 	];
-}
-
-async function abortWebSocketRoute(route: WebSocketRoute): Promise<void> {
-	await route.close({
-		code: 1008,
-		reason: "WebSockets are not allowed during crawling",
-	});
 }
 
 /**
@@ -124,5 +118,4 @@ export async function configurePinnedBrowserPage(
 	await routeRedirectedDocuments(page, (route) =>
 		settle(route, answerDocument(route, main.navigation)),
 	);
-	await context.routeWebSocket("**/*", abortWebSocketRoute);
 }

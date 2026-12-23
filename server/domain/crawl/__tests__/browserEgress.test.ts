@@ -19,7 +19,7 @@ async function listenPrivately() {
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	return {
 		connections,
-		origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+		host: `127.0.0.1:${(server.address() as AddressInfo).port}`,
 		[Symbol.asyncDispose]: () =>
 			new Promise<void>((resolve) => {
 				server.close(() => resolve());
@@ -29,6 +29,7 @@ async function listenPrivately() {
 
 test("a hostile page cannot make Chromium itself connect to a private address", async () => {
 	await using service = await listenPrivately();
+	const origin = `http://${service.host}`;
 	const refused: string[] = [];
 	const renderer = new DynamicRenderer({
 		enabled: true,
@@ -36,10 +37,10 @@ test("a hostile page cannot make Chromium itself connect to a private address", 
 		host: new BrowserHost(silentLogger),
 		httpClient: {
 			fetch: async ({ url }) => {
-				if (!url.startsWith(service.origin))
+				if (!url.startsWith(origin))
 					return htmlDocumentResponse(
-						`<link rel="preconnect" href="${service.origin}"><main>Readable page text</main>
-						 <script>location.href = "${service.origin}/admin"</script>`,
+						`<link rel="preconnect" href="${origin}"><main>Readable page text</main>
+						 <script>location.href = "${origin}/admin"</script>`,
 					);
 				refused.push(url);
 				throw new OutboundPolicyError("Private address");
@@ -53,6 +54,53 @@ test("a hostile page cannot make Chromium itself connect to a private address", 
 		await renderer.close();
 	}
 	// The request reached the pinned client's policy, and nothing reached the network.
-	expect(refused).toEqual([`${service.origin}/admin`]);
+	expect(refused).toEqual([`${origin}/admin`]);
+	expect(service.connections).toEqual([]);
+});
+
+test("a page and its workers find every WebSocket unreachable, and none leaves Chromium", async () => {
+	await using service = await listenPrivately();
+	const urls = ["ws", "wss"].flatMap((protocol) => [
+		`${protocol}://${service.host}/`,
+		`${protocol}://${service.host.replace("127.0.0.1", "localhost")}/`,
+	]);
+	/** What each socket reports until it is closed. */
+	const connect = `(urls) => Promise.all(urls.map((url) => new Promise((resolve) => {
+		const events = [];
+		const socket = new WebSocket(url);
+		socket.onopen = () => events.push("open");
+		socket.onerror = () => events.push("error");
+		socket.onclose = ({ code }) => resolve([...events, code].join(" "));
+	})))`;
+	const renderer = new DynamicRenderer({
+		enabled: true,
+		logger: silentLogger,
+		host: new BrowserHost(silentLogger),
+		httpClient: {
+			fetch: async () =>
+				htmlDocumentResponse(`<main></main><script>
+					const urls = ${JSON.stringify(urls)};
+					const source = 'onmessage = async ({ data }) => postMessage(await (' + ${JSON.stringify(connect)} + ')(data))';
+					const worker = new Worker(URL.createObjectURL(new Blob([source])));
+					const inWorker = new Promise((resolve) => { worker.onmessage = ({ data }) => resolve(data); });
+					worker.postMessage(urls);
+					Promise.all([(${connect})(urls), inWorker]).then((seen) => {
+						document.querySelector("main").textContent = seen.flat().join(", ");
+					});
+				</script>`),
+		},
+	});
+	try {
+		expect(await renderer.initialize()).toBeUndefined();
+		const attempt = await renderer.render("https://hostile.test/", unrestrictedNavigation);
+		// 1006 is what a page gets for any server that can't be reached.
+		expect(attempt).toMatchObject({
+			result: {
+				content: expect.stringContaining(`<main>${Array(8).fill("error 1006").join(", ")}</main>`),
+			},
+		});
+	} finally {
+		await renderer.close();
+	}
 	expect(service.connections).toEqual([]);
 });

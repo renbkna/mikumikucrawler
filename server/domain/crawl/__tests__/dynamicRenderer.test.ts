@@ -1,7 +1,7 @@
 import { describe, expect, type Mock, mock, spyOn, test, vi } from "bun:test";
 import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
-import type { Browser, BrowserContext, Frame, Page, Route, WebSocketRoute } from "playwright";
+import type { Browser, BrowserContext, Frame, Page, Route } from "playwright";
 import { silentLogger } from "../../../__tests__/runtimeFixture.js";
 import { config } from "../../../config/env.js";
 import { DYNAMIC_RENDERER_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
@@ -45,7 +45,6 @@ function simulatedPage<Fakes extends object>(fakes: Fakes = {} as Fakes) {
 	const mainFrame = { page: () => page } as unknown as Frame;
 	const context = {
 		addInitScript: async () => {},
-		routeWebSocket: async () => {},
 		route: async (_pattern: string, next: (route: Route) => Promise<void>) => {
 			handle = next;
 		},
@@ -360,18 +359,8 @@ describe("dynamic renderer network contract", () => {
 	test("blocks direct page networking and routes the remaining browser context", async () => {
 		const addInitScript = mock(async (_script: () => void) => {});
 		const route = mock(async () => undefined);
-		const routeWebSocket = mock(async (_pattern, handler) => {
-			const ws = {
-				close: mock(async () => undefined),
-			} as unknown as WebSocketRoute;
-			await handler(ws);
-			expect(ws.close).toHaveBeenCalledWith({
-				code: 1008,
-				reason: "WebSockets are not allowed during crawling",
-			});
-		});
 		const browser = simulatedPage();
-		Object.assign(browser.context, { addInitScript, route, routeWebSocket });
+		Object.assign(browser.context, { addInitScript, route });
 		await routedPage({ fetch: async () => new Response("unused") }, {}, { browser });
 		const realm = {
 			Element: class {},
@@ -390,7 +379,6 @@ describe("dynamic renderer network contract", () => {
 			});
 		}
 		expect(route).toHaveBeenCalledWith("**/*", expect.any(Function));
-		expect(routeWebSocket).toHaveBeenCalledWith("**/*", expect.any(Function));
 	});
 
 	test("grants localhost capability only to the first document of the page", async () => {
