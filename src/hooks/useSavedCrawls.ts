@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { type CrawlRecoverySnapshot, isResumableCrawlStatus } from "../../shared/contracts";
 import {
 	deleteCrawl,
@@ -6,7 +6,7 @@ import {
 	listResumableCrawls,
 	resumeCrawl as resumeCrawlRequest,
 } from "../api/crawls";
-import { canStartCommand, isActiveRunPhase, isSavedMutation } from "./crawlControllerState";
+import { isActiveRunPhase, isSavedMutation } from "./crawlControllerState";
 import type { useCrawlCommands } from "./useCrawlCommands";
 
 export async function drainQueuedRefreshes(
@@ -37,27 +37,8 @@ export function useSavedCrawls(
 		job.queued = false;
 		job.controller.abort();
 	}, []);
-	// Resumes that may have been accepted although no answer and no snapshot arrived. The
-	// server no longer lists such a crawl as resumable, so only this shows that it runs.
+	// Resumes that the server may have accepted although this tab got no answer and no snapshot.
 	const unansweredResumes = useRef(new Set<string>());
-	/** Reads what became of a resume. Null if the crawl did not start or that is still unknown. */
-	const recoverResume = useCallback(async (sessionId: string, signal: AbortSignal) => {
-		const recovery = await getCrawlRecoverySnapshot(sessionId, signal);
-		if (recovery.ok || recovery.status === 404) unansweredResumes.current.delete(sessionId);
-		else unansweredResumes.current.add(sessionId);
-		return recovery.ok && !isResumableCrawlStatus(recovery.data.crawl.status) ? recovery : null;
-	}, []);
-	const showUnansweredResume = useEffectEvent(async (signal: AbortSignal) => {
-		for (const sessionId of Array.from(unansweredResumes.current)) {
-			// Another run or command owns the monitor. This resume waits for a later refresh.
-			if (!canStartCommand(stateRef.current, "resume")) return;
-			const recovery = await recoverResume(sessionId, signal);
-			if (signal.aborted) return;
-			if (!recovery) continue;
-			if (canStartCommand(stateRef.current, "resume")) onResumeSnapshot(recovery.data, "accepted");
-			else unansweredResumes.current.add(sessionId);
-		}
-	});
 	// A list read never blocks a user command. Mutations retire a read before it can restore a stale row.
 	const refreshResumableSessions = useCallback(async () => {
 		if (isSavedMutation(stateRef.current.pendingCommand)) return;
@@ -71,14 +52,19 @@ export function useSavedCrawls(
 		try {
 			await drainQueuedRefreshes(job, async () => {
 				dispatch({ type: "resumableSessionsLoading" });
-				await showUnansweredResume(signal);
 				const result = await listResumableCrawls(signal);
 				if (signal.aborted || refreshJob.current !== job) return;
-				dispatch(
-					result.ok
-						? { type: "resumableSessionsLoaded", sessions: result.data }
-						: { type: "resumableSessionsFailed", error: result.error },
+				if (!result.ok) {
+					dispatch({ type: "resumableSessionsFailed", error: result.error });
+					return;
+				}
+				// The server does not list a crawl that runs. Without an answer to its resume, the row
+				// is the only way to it, so the row stays.
+				const unlisted = stateRef.current.resumableSessions.items.filter(
+					({ id }) =>
+						unansweredResumes.current.has(id) && !result.data.some((listed) => listed.id === id),
 				);
+				dispatch({ type: "resumableSessionsLoaded", sessions: [...unlisted, ...result.data] });
 			});
 		} finally {
 			if (refreshJob.current === job) refreshJob.current = null;
@@ -108,7 +94,12 @@ export function useSavedCrawls(
 					// "Already running" can be the answer to this tab's own unanswered resume.
 					const alreadyResumed = status === 409 && unansweredResumes.current.has(sessionId);
 					if (!rejected || alreadyResumed) {
-						return (await recoverResume(sessionId, signal)) ?? result;
+						const recovery = await getCrawlRecoverySnapshot(sessionId, signal);
+						if (recovery.ok || recovery.status === 404) unansweredResumes.current.delete(sessionId);
+						else unansweredResumes.current.add(sessionId);
+						return recovery.ok && !isResumableCrawlStatus(recovery.data.crawl.status)
+							? recovery
+							: result;
 					}
 					// An explicit rejection cannot establish a new selection. Another client
 					// may have changed the currently displayed run, so refresh it in place.
@@ -128,7 +119,7 @@ export function useSavedCrawls(
 			});
 			return outcome?.ok === true;
 		},
-		[onResumeSnapshot, cancelResumableRefresh, executeCommand, dispatch, stateRef, recoverResume],
+		[onResumeSnapshot, cancelResumableRefresh, executeCommand, dispatch, stateRef],
 	);
 
 	const deleteResumableSession = useCallback(

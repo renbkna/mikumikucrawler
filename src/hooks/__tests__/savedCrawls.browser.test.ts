@@ -102,3 +102,30 @@ test("resume cancels a stale list refresh", async () => {
 		expect(await page.evaluate("c.resumableSessions")).toEqual([]);
 	});
 });
+
+test.each([
+	["accepts it", "loseResume=false", true],
+	["shows that the crawl never started", "", false],
+] as const)(
+	"a crawl whose resume got no answer stays listed until the server %s",
+	async (_, answer, resumed) => {
+		await withController(async (page) => {
+			const listed = (sessions: string) =>
+				page.evaluate<number>(
+					`window.savedList=${sessions};c.refreshResumableSessions().then(()=>new Promise(requestAnimationFrame)).then(()=>c.resumableSessions.length)`,
+				);
+			await pauseExample(page);
+			expect(
+				await page.evaluate("window.loseResume=window.failSnapshot=true;c.resumeCrawl(run.id)"),
+			).toBe(false);
+			expect(await listed("[]")).toBe(1);
+
+			expect(await page.evaluate(`failSnapshot=false;${answer};c.resumeCrawl(run.id)`)).toBe(
+				resumed,
+			);
+			// The list is the server's again: a crawl that another tab takes away disappears.
+			expect(await listed("[{...run,status:'paused'}]")).toBe(1);
+			expect(await listed("[]")).toBe(0);
+		});
+	},
+);

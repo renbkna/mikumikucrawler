@@ -139,7 +139,7 @@ export async function pauseExample(page: Page) {
 	);
 }
 
-type Scenario = ReturnType<typeof startScenario>;
+export type Scenario = ReturnType<typeof startScenario>;
 
 /** Runs the controller with its own API client against the real application, which crawls `routes`. */
 export async function withServedController(

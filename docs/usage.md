@@ -44,8 +44,8 @@ if the launch response gets lost, retry with the same settings to reuse the craw
 if you edit the settings first, the app checks the earlier ID. if the earlier crawl
 is still active, the monitor opens it and keeps your edits for the next launch.
 
-if the answer to a resume gets lost, open **Saved crawls** again. if the crawl
-already runs, the monitor opens it.
+if the answer to a resume gets lost, the crawl stays in **Saved crawls**. resume it
+again. if it already runs, the monitor opens it.
 
 after a disconnect, `GET /api/crawls/:id/snapshot` returns the crawl state,
 saved page summaries and URL results. stop and resume return the same snapshot format.

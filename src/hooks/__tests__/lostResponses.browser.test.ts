@@ -3,6 +3,7 @@ import type { Page } from "playwright";
 import { crawlOptions, page as sitePage } from "../../../server/__tests__/crawlFixture.js";
 import {
 	pauseExample,
+	type Scenario,
 	startExample,
 	withController,
 	withServedController,
@@ -53,10 +54,29 @@ test("a resumed crawl is shown running when only the answer was lost", async () 
 	});
 });
 
+/** Resumes a saved crawl and loses the connection right after the server accepted it. */
+async function loseResume(page: Page, { manager, storage }: Scenario): Promise<string> {
+	const id = crypto.randomUUID();
+	storage.repos.crawlRuns.createRun(id, crawlOptions());
+	storage.repos.crawlRuns.transition(id, "paused", {
+		stopReason: "Pause requested",
+		eventSequence: 0,
+	});
+	await page.evaluate(`window.id = ${JSON.stringify(id)}; c.refreshResumableSessions()`);
+	await page.waitForFunction("c.resumableSessions.length === 1");
+	await loseNextResponse(page, "**/resume");
+	await page.route("**/snapshot", (route) => route.abort("connectionreset"), { times: 1 });
+	expect(await page.evaluate("c.resumeCrawl(id)")).toBe(false);
+	expect(manager.hasLiveRuntime(id)).toBe(true);
+	return id;
+}
+
+const savedIds = "c.resumableSessions.map(({ id }) => id)";
+
 test.each([
-	["pressing Resume again", "c.resumeCrawl(id)"],
-	["opening the saved crawls", "c.refreshResumableSessions()"],
-])("%s shows a crawl that was resumed right before the connection went away", async (_, action) => {
+	["right away", ""],
+	["after opening Saved crawls again", "c.refreshResumableSessions()"],
+])("pressing Resume %s opens the crawl whose resume lost its answer", async (_, before) => {
 	const finish = Promise.withResolvers<void>();
 	const routes = {
 		"/": async () => {
@@ -64,29 +84,55 @@ test.each([
 			return sitePage("Home", "Saved page");
 		},
 	};
-	await withServedController(routes, async (page, { manager, storage }) => {
-		const id = crypto.randomUUID();
-		storage.repos.crawlRuns.createRun(id, crawlOptions());
-		storage.repos.crawlRuns.transition(id, "paused", {
-			stopReason: "Pause requested",
-			eventSequence: 0,
-		});
-		await page.evaluate(`window.id = ${JSON.stringify(id)}; c.refreshResumableSessions()`);
-		await page.waitForFunction("c.resumableSessions.length === 1");
-		await loseNextResponse(page, "**/resume");
-		await page.route("**/snapshot", (route) => route.abort("connectionreset"), { times: 1 });
+	await withServedController(routes, async (page, scenario) => {
 		try {
-			expect(await page.evaluate("c.resumeCrawl(id)")).toBe(false);
-			expect(manager.hasLiveRuntime(id)).toBe(true);
-			expect(await page.evaluate("[c.activeCrawlId, c.resumableSessions.length]")).toEqual([
-				null,
-				1,
-			]);
+			const id = await loseResume(page, scenario);
+			await page.evaluate(before);
+			expect(await page.evaluate(`[c.activeCrawlId, ${savedIds}]`)).toEqual([null, [id]]);
 
-			await page.evaluate(action);
+			expect(await page.evaluate("c.resumeCrawl(id)")).toBe(true);
 			await page.waitForFunction("c.activeCrawlId === id && c.runPhase === 'running'");
 			expect(await page.evaluate("[c.canPause, c.resumableSessionsError]")).toEqual([true, null]);
 			await page.waitForFunction("c.connectionState === 'connected'");
+		} finally {
+			finish.resolve();
+		}
+	});
+});
+
+test("a finished crawl stays on screen while an earlier resume has no answer", async () => {
+	const finish = Promise.withResolvers<void>();
+	const routes = {
+		"/": async () => {
+			await finish.promise;
+			return sitePage("Home", "Saved page");
+		},
+		"/other": () => sitePage("Other", "Second crawl"),
+	};
+	await withServedController(routes, async (page, scenario) => {
+		try {
+			const lost = await loseResume(page, scenario);
+			const options = crawlOptions();
+			const target = new URL("/other", options.target).href;
+			await page.evaluate(`c.setCrawlOptions(${JSON.stringify({ ...options, target })})`);
+			await page.waitForFunction("c.target.endsWith('/other')");
+			expect(await page.evaluate("c.startCrawl()")).toBe("started");
+			const shown = await page.evaluate("c.activeCrawlId");
+			expect(shown).not.toBe(lost);
+			await page.waitForFunction("c.runPhase === 'completed' && c.crawledPages.length === 1");
+
+			// The end of a crawl reloads the saved list, and so does opening it.
+			await page.evaluate("c.refreshResumableSessions()");
+			await page.waitForFunction("!c.resumableSessionsLoading");
+			expect(await page.evaluate(`[c.activeCrawlId, c.runPhase, ${savedIds}]`)).toEqual([
+				shown,
+				"completed",
+				[lost],
+			]);
+
+			expect(await page.evaluate("c.resumeCrawl(id)")).toBe(true);
+			await page.waitForFunction("c.activeCrawlId === id && c.runPhase === 'running'");
+			expect(await page.evaluate("c.resumableSessions")).toEqual([]);
 		} finally {
 			finish.resolve();
 		}
