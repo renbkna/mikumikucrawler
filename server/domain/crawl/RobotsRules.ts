@@ -100,6 +100,7 @@ interface Octets {
 interface Pattern extends Octets {
 	/** What has to follow the head in this order, with anything in between. */
 	parts: readonly string[];
+	hasEscapedSlash: boolean;
 }
 
 /** Patterns by the text before their first "*", which a path has to begin with. */
@@ -119,10 +120,11 @@ class PatternSet {
 			const spelled = Buffer.from(spell(pattern), "latin1").toString("latin1");
 			const plain = spelled.replace(RESERVED_ESCAPES_AND_SLASH, decode).length;
 			const escaped = spelled.replace(RESERVED, "%XX").length;
+			const hasEscapedSlash = spelled.includes("%2F");
 			const add = ([head = "", ...rest]: string[]) => {
 				const parts = rest.filter(Boolean);
 				const patternsAtHead = this.byHead.get(head) ?? [];
-				patternsAtHead.push({ parts, plain, escaped });
+				patternsAtHead.push({ parts, hasEscapedSlash, plain, escaped });
 				this.byHead.set(head, patternsAtHead);
 				bytes += BYTES_PER_PATTERN + BYTES_PER_PART * parts.length + spelled.length;
 			};
@@ -141,15 +143,17 @@ class PatternSet {
 	/** The most octets that a matching pattern has, in either count. */
 	longestMatch(spelledPath: string): Octets {
 		const closed = spelledPath + END;
+		const takesEscapedSlash = /%2F|^[^?]*\?.*\//.test(spelledPath);
 		const longest: Octets = { plain: 0, escaped: 0 };
 		for (const path of new Set([closed, closed.replace(this.escapes, decode)])) {
 			for (const length of this.headLengths) {
 				if (length > path.length) break;
-				for (const { parts, plain, escaped } of this.byHead.get(path.slice(0, length)) ?? []) {
-					if (plain <= longest.plain && escaped <= longest.escaped) continue;
-					if (!containsInOrder(path, length, parts)) continue;
-					longest.plain = Math.max(longest.plain, plain);
-					longest.escaped = Math.max(longest.escaped, escaped);
+				for (const pattern of this.byHead.get(path.slice(0, length)) ?? []) {
+					if (pattern.plain <= longest.plain && pattern.escaped <= longest.escaped) continue;
+					if (pattern.hasEscapedSlash && !takesEscapedSlash) continue;
+					if (!containsInOrder(path, length, pattern.parts)) continue;
+					longest.plain = Math.max(longest.plain, pattern.plain);
+					longest.escaped = Math.max(longest.escaped, pattern.escaped);
 				}
 			}
 		}
@@ -175,7 +179,9 @@ const END = "\n";
  * RFC 9309 escapes reserved characters before it compares, so "," and "%2C" are the same to a rule.
  * Its examples leave out the characters that divide a URL: "Disallow: /*?" means queries and not a
  * page such as /who%3F. They are clear about "/" and "%2F" only inside a query, where both are the
- * same. Elsewhere the crawler stays out: "/" excludes both spellings and allows only its own.
+ * same. Elsewhere the crawler stays out: "/" excludes both spellings and allows only its own. But a
+ * rule with "%2F" is only for links that hold an escaped slash, or any slash in their query:
+ * "Disallow: /*%2F" would otherwise close every folder of a site.
  */
 const RESERVED_ESCAPES = /%(?:2[14789ABC]|3[AB]|40|5[BD])/g;
 const RESERVED_ESCAPES_AND_SLASH = /%(?:2[14789ABCF]|3[AB]|40|5[BD])/g;

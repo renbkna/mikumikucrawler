@@ -223,6 +223,12 @@ describe("RFC 9309, 2.2: matching", () => {
 		[["Disallow: /a$b"], ["/a$b", "/a%24b"], ["/a"]],
 		// An empty query is part of the URL that is requested.
 		[["Disallow: /*?"], ["/list?", "/list?a=1"], ["/list", "/who%3F"]],
+		// An escaped slash is not one that divides a path. In a query both are the same.
+		[
+			["Disallow: /*%2F"],
+			["/en/a%2Fb", "/go?to=%2Fhome", "/go?to=/home"],
+			["/", "/en/page", "/en/page?a=1"],
+		],
 		// "%" alone is no escape, so it covers every URL that holds one.
 		[["Disallow: /*%"], ["/a%2Cb", "/%E3%83%84"], ["/a,b"]],
 		// The rest of a line after "#" is a comment.
