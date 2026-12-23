@@ -1,14 +1,17 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { crawlOptions, SITE, settled, startScenario } from "./crawlFixture.js";
 
+// Chromium alone can pass Bun's 5 s default on a loaded machine.
+setDefaultTimeout(30_000);
+
 /** Crawls one page. Returns what the crawl saved, and those of the words that find the page. */
-async function crawlPage(html: string, words: string[] = []) {
+async function crawlPage(html: string, words: string[] = [], dynamic = false) {
 	await using site = startScenario({
 		"/": () => new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }),
 	});
 	const id = crypto.randomUUID();
-	site.manager.create(id, crawlOptions({ target: `${SITE}/`, respectRobots: false }));
-	await settled(site.storage, id, "completed");
+	site.manager.create(id, crawlOptions({ target: `${SITE}/`, dynamic, respectRobots: false }));
+	await settled(site.storage, id, "completed", 25_000);
 	return {
 		saved: [...site.storage.repos.pages.iterateForExport(id)],
 		found: words.filter((word) => site.storage.repos.search.search(id, word, 10).count === 1),
@@ -30,5 +33,24 @@ test("a word with invisible line break marks is saved and found as readers spell
 			content: "Aktuell Die Bundesregierung tagt. Open docs/setup.md or readme.",
 		},
 	]);
+	expect(found).toEqual(words);
+});
+
+// Browsers read such a page to its end. They stop nesting at 512 levels and go on beside them.
+test.each([
+	["a static", false],
+	["a rendered", true],
+])("%s crawl saves a guestbook that never closes its font tags", async (_, dynamic) => {
+	const entries = Array.from(
+		{ length: 600 },
+		(_, index) => `<font color="#${1000 + index}">Greetings from visitor${index}<br>`,
+	);
+	const words = ["visitor0", "visitor599"];
+	const { saved, found } = await crawlPage(
+		`<title>Guestbook</title>${entries.join("\n")}`,
+		words,
+		dynamic,
+	);
+	expect(saved).toMatchObject([{ title: "Guestbook" }]);
 	expect(found).toEqual(words);
 });

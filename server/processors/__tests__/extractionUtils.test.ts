@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import * as cheerio from "cheerio";
 import { PAGE_TEXT_LIMITS } from "../../../shared/contracts/index.js";
 import {
-	cleanText,
 	extractMainContent,
 	extractMediaCount,
 	extractMetadata,
@@ -16,12 +15,12 @@ describe("page extraction", () => {
 			<body>
 				<nav>navigation noise</nav>
 				<article>short article</article>
-				<main>the focused and substantially useful page content</main>
+				<main>the focused
+					and <b> substantially\t</b> useful&nbsp; page content </main>
 			</body>
 		`);
 
 		expect(extractMainContent($)).toBe("the focused and substantially useful page content");
-		expect(cleanText("  one\n two\tthree ")).toBe("one two three");
 	});
 
 	test("preserves inline words and separates lists, cells and paragraph text without changing source", () => {
@@ -56,11 +55,6 @@ describe("page extraction", () => {
 		);
 		expect(extractMainContent($)).toBe("pick me!");
 	});
-	test("bounds hostile DOM depth before recursive library work", () => {
-		const $ = cheerio.load(`<body>${"<div>".repeat(129)}x${"</div>".repeat(129)}</body>`);
-		expect(() => extractMainContent($)).toThrow("DOM exceeds depth 128");
-	});
-
 	test("counts unique supported media through the document base", () => {
 		const $ = cheerio.load(`
 			<head><base href="https://cdn.example/assets/"></head>
@@ -258,6 +252,13 @@ test("a title is one line as in the browser, and a blank description yields to O
 	});
 });
 
+test("a heading that names the page reads as it is shown", () => {
+	const $ = cheerio.load(
+		"<h1><svg><title>Logo</title></svg>Hatsune<br>Miku<span hidden>39</span></h1>",
+	);
+	expect(extractMetadata($).title).toBe("Hatsune Miku");
+});
+
 test("a title that the parser moves to the body names the page and stays out of its text", () => {
 	const $ = cheerio.load('<img src="logo.png"><title>Shop</title><h1>Shoes</h1>');
 	expect($("body title").text()).toBe("Shop");
@@ -291,14 +292,17 @@ test("candidate length outranks focus, and focus breaks exact ties only", () => 
 	).toBe("focus");
 });
 
-test("the parser counts text nodes at the depth limit, even inside skipped sections", () => {
-	const nested = (depth: number) =>
-		cheerio.load(`${"<div>".repeat(depth)}text${"</div>".repeat(depth)}`);
-	expect(extractMainContent(nested(127))).toBe("text");
-	expect(() => extractMainContent(nested(128))).toThrow("depth");
+test("a body inside a hidden document has no text", () => {
 	expect(
 		extractMainContent(cheerio.load('<html style="display:none"><body>hidden</body></html>')),
 	).toBe("");
+});
+
+test("a page class on the body does not outrank the article inside", () => {
+	const $ = cheerio.load(
+		'<body class="content">Buy tickets now<main>The concert is on Friday</main></body>',
+	);
+	expect(extractMainContent($)).toBe("The concert is on Friday");
 });
 
 test("the node budget includes the body and skipped descendants", () => {

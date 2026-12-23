@@ -113,13 +113,20 @@ describe("ContentProcessor dispatch contract", () => {
 		expect(result.mediaCount).toBe(0);
 	});
 
-	test("rejects an over-depth DOM before any sibling extraction runs", async () => {
-		const html = `<body>${"<div>".repeat(129)}<a href="/hidden">hidden</a>${"</div>".repeat(129)}</body>`;
+	test.each(["b", "font", "span", "div"])(
+		"a page that never closes its <%s> tags is read to the end",
+		async (tag) => {
+			const songs = Array.from({ length: 8000 }, (_, index) => `song${index}`);
+			const html = `<h1>Songs</h1>${songs.map((song) => `<${tag} class=${song}> ${song}`).join("")} <img src="/cover.png"><a href="/next">next</a>`;
 
-		const message = await processFailure(html, "https://example.com/deep", "text/html");
+			const result = await processOk(html, "https://example.com/deep", "text/html");
 
-		expect(message).toContain("DOM exceeds depth 128");
-	});
+			expect(result.mainContent).toBe(`Songs ${songs.join(" ")} next`);
+			expect(result.links).toEqual([{ url: "https://example.com/next", nofollow: false }]);
+			expect(result.mediaCount).toBe(1);
+			expect(result.metadata.title).toStartWith("Songs");
+		},
+	);
 
 	test("XHTML → uses the HTML extraction pipeline", async () => {
 		const html = `<html><body><main>XHTML content</main><a href="/next">Next</a></body></html>`;
