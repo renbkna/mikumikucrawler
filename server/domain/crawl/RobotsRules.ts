@@ -25,7 +25,9 @@ export class RobotsRules {
 		const path = spell(url.slice(url.indexOf("/", url.indexOf("//") + 2)));
 		// RFC 9309, 2.2.2: robots.txt itself is always allowed.
 		if (path === "/robots.txt") return false;
-		return this.disallowed.longestMatch(path) > this.allowed.longestMatch(path);
+		const allowed = this.allowed.longestMatch(path);
+		const disallowed = this.disallowed.longestMatch(path);
+		return disallowed.plain > allowed.plain || disallowed.escaped > allowed.escaped;
 	}
 }
 
@@ -84,11 +86,20 @@ const BYTES_PER_FILE = 1024;
 const BYTES_PER_PATTERN = 256;
 const BYTES_PER_PART = 40;
 
-interface Pattern {
+/**
+ * In RFC 9309 the matching pattern with the most octets decides. "@" and "%40" are the same there, so
+ * they have to count the same. The RFC escapes reserved characters before it compares, which makes
+ * that three octets. Google's crawler counts the usual "@" as one. If the two counts name different
+ * rules, the crawler stays out.
+ */
+interface Octets {
+	plain: number;
+	escaped: number;
+}
+
+interface Pattern extends Octets {
 	/** What has to follow the head in this order, with anything in between. */
 	parts: readonly string[];
-	/** Its length. In RFC 9309 the longest pattern that matches decides. */
-	octets: number;
 }
 
 /** Patterns by the text before their first "*", which a path has to begin with. */
@@ -103,22 +114,21 @@ class PatternSet {
 		private readonly escapes: RegExp,
 	) {
 		let bytes = 0;
-		const add = ([head = "", ...parts]: string[], octets: number) => {
-			const patternsAtHead = this.byHead.get(head) ?? [];
-			patternsAtHead.push({ parts: parts.filter(Boolean), octets });
-			this.byHead.set(head, patternsAtHead);
-			bytes += BYTES_PER_PATTERN + BYTES_PER_PART * parts.length + octets;
-		};
 		for (const pattern of patterns) {
 			// A copy, because a slice would keep the whole file in memory.
 			const spelled = Buffer.from(spell(pattern), "latin1").toString("latin1");
+			const plain = spelled.replace(RESERVED_ESCAPES_AND_SLASH, decode).length;
+			const escaped = spelled.replace(RESERVED, "%XX").length;
+			const add = ([head = "", ...parts]: string[]) => {
+				const patternsAtHead = this.byHead.get(head) ?? [];
+				patternsAtHead.push({ parts: parts.filter(Boolean), plain, escaped });
+				this.byHead.set(head, patternsAtHead);
+				bytes += BYTES_PER_PATTERN + BYTES_PER_PART * parts.length + spelled.length;
+			};
 			const pieces = spelled.replace(/\$$/, END).split("*");
-			add(pieces, spelled.length);
+			add(pieces);
 			if (spelled.search(escapes) !== -1) {
-				add(
-					pieces.map((piece) => piece.replace(escapes, decode)),
-					spelled.length,
-				);
+				add(pieces.map((piece) => piece.replace(escapes, decode)));
 			}
 		}
 		this.bytes = bytes;
@@ -127,19 +137,19 @@ class PatternSet {
 		).sort((a, b) => a - b);
 	}
 
-	/** The octets of the longest pattern that matches, or zero. */
-	longestMatch(spelledPath: string): number {
-		const decoded = spelledPath.replace(this.escapes, decode);
-		const longest = this.longestIn(spelledPath + END);
-		return decoded === spelledPath ? longest : Math.max(longest, this.longestIn(decoded + END));
-	}
-
-	private longestIn(path: string): number {
-		let longest = 0;
-		for (const length of this.headLengths) {
-			if (length > path.length) break;
-			for (const { parts, octets } of this.byHead.get(path.slice(0, length)) ?? []) {
-				if (octets > longest && containsInOrder(path, length, parts)) longest = octets;
+	/** The most octets that a matching pattern has, in either count. */
+	longestMatch(spelledPath: string): Octets {
+		const closed = spelledPath + END;
+		const longest: Octets = { plain: 0, escaped: 0 };
+		for (const path of new Set([closed, closed.replace(this.escapes, decode)])) {
+			for (const length of this.headLengths) {
+				if (length > path.length) break;
+				for (const { parts, plain, escaped } of this.byHead.get(path.slice(0, length)) ?? []) {
+					if (plain <= longest.plain && escaped <= longest.escaped) continue;
+					if (!containsInOrder(path, length, parts)) continue;
+					longest.plain = Math.max(longest.plain, plain);
+					longest.escaped = Math.max(longest.escaped, escaped);
+				}
 			}
 		}
 		return longest;
@@ -168,6 +178,8 @@ const END = "\n";
  */
 const RESERVED_ESCAPES = /%(?:2[14789ABC]|3[AB]|40|5[BD])/g;
 const RESERVED_ESCAPES_AND_SLASH = /%(?:2[14789ABCF]|3[AB]|40|5[BD])/g;
+/** The same characters as a pattern writes them plainly. There "*" and a final "$" mean more. */
+const RESERVED = /[!'()+,:;@[\]]|\$(?!$)/g;
 
 const decode = (encoded: string) => String.fromCharCode(Number.parseInt(encoded.slice(1), 16));
 

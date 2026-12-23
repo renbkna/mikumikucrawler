@@ -231,11 +231,40 @@ describe("RFC 9309, 2.2: matching", () => {
 			["/a", "/b"],
 			["/", "/d"],
 		],
+		// The spelling of a rule does not make it longer, whichever way the other one is written.
+		[["Allow: /user/%40", "Disallow: /user/@me"], ["/user/@me/a", "/user/%40me"], ["/user/@you"]],
+		[["Allow: /user/@m", "Disallow: /user/%40"], ["/user/@you"], ["/user/@me/a", "/user/%40me"]],
+		// Beside a wildcard it can matter whether "@" counts as one octet or as "%40": then stay out.
+		[["Allow: /@", "Disallow: /*?"], ["/@me?tab=1"], ["/@me"]],
+		[["Allow: /en/", "Disallow: /*%5B"], ["/en/?f%5B0%5D=1", "/en/?f[0]=1"], ["/en/?f=1"]],
+		[["Allow: /en/", "Disallow: /*%2F"], ["/en/?to=%2Fhome"], []],
 		// robots.txt itself is always allowed.
 		[["Disallow: /"], ["/robots.txt.bak", "/robots.txt?a"], ["/robots.txt"]],
 	])("%p", (rules, exclusions, others) => {
 		expect(excluded(forAll(...rules), [...exclusions, ...others])).toEqual(exclusions);
 	});
+
+	test.each(Array.from("!$'()*+,:;@[]"))(
+		"of two rules with %s the longer one decides, escaped or not",
+		(character) => {
+			const escaped = `%${character.charCodeAt(0).toString(16).toUpperCase()}`;
+			const plain = character === "*" ? escaped : character;
+			for (const [one, other] of [
+				[plain, escaped],
+				[escaped, plain],
+			]) {
+				const paths = [`/a${character}b`, `/a${escaped}b`, `/a${character}bc`, `/a${escaped}bc`];
+				const [short, long] = [`/a${one}b`, `/a${other}bc`];
+				expect(excluded(forAll(`Allow: ${short}`, `Disallow: ${long}`), paths)).toEqual(
+					paths.slice(2),
+				);
+				expect(excluded(forAll(`Disallow: ${short}`, `Allow: ${long}`), paths)).toEqual(
+					paths.slice(0, 2),
+				);
+				expect(excluded(forAll(`Disallow: ${short}`, `Allow: /a${other}b`), paths)).toEqual([]);
+			}
+		},
+	);
 
 	test("an exclusion covers a slash and its escape, a permission only the one it names", () => {
 		const paths = ["/a/b", "/a%2Fb", "/a:b", "/a%3Ab"];
@@ -243,6 +272,9 @@ describe("RFC 9309, 2.2: matching", () => {
 		expect(excluded(forAll("Disallow: /", "Allow: /a/b", "Allow: /a:b"), paths)).toEqual([
 			"/a%2Fb",
 		]);
+		expect(
+			excluded(forAll("Disallow: /go?", "Allow: /go?to=/a"), ["/go?to=/a", "/go?to=%2Fa"]),
+		).toEqual(["/go?to=%2Fa"]);
 		// A page about "?page=" on the login form is not the listing that the site opens.
 		expect(
 			excluded(forAll("Disallow: /*?", "Allow: /*?page="), [
