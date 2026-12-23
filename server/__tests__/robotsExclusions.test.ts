@@ -32,3 +32,11 @@ test.serial.each([
 ])("a rule for %s excludes %s", async (rule, path, other) => {
 	expect(await requestedLinks([`Disallow: ${rule}`], [path, other])).toEqual([other]);
 });
+
+// RFC 9309, 2.5: a crawler may stop reading after 500 KiB, but has to apply what it read.
+test.serial("a robots.txt of 600 KB is not a licence to visit everything", async () => {
+	const comment = `# ${"-".repeat(600_000)}`;
+	expect(await requestedLinks(["Disallow: /private", comment], ["/private", "/open"])).toEqual([
+		"/open",
+	]);
+});

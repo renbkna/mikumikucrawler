@@ -71,6 +71,7 @@ shorten a server deadline.
 if robots.txt still fails after that delay, the crawl continues with the last
 rules the server remembers from that site, or without rules. it remembers up to
 100 sites, fewer when their files are very long, and forgets them on a restart.
+of a robots.txt larger than 512 KiB, the lines in the first 512 KiB apply.
 
 a page that redirects to where robots.txt, the external links setting or a full
 hostname budget does not let the crawl go counts as skipped, like a direct link there.

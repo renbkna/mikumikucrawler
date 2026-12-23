@@ -385,7 +385,6 @@ Disallow: /same
 	test.serial.each([
 		["HTTP 503", () => new Response("", { status: 503 }), "disallowed", 2000],
 		["HTTP 403", () => new Response("", { status: 403 }), "disallowed", 2000],
-		["a file that is too large", () => new Response("x".repeat(600_000)), "disallowed", 2000],
 		["a network error", () => Promise.reject(new Error("offline")), "disallowed", 2000],
 		["HTTP 404", () => new Response("", { status: 404 }), "allowed", undefined],
 		["new rules", () => new Response("User-agent: *\nCrawl-delay: 5"), "allowed", 5000],
@@ -530,38 +529,34 @@ Disallow: /same
 		await service.close();
 	});
 
-	test("rejects declared and streamed oversized robots bodies", async () => {
-		let streamedCanceled = false;
-		const responses = [
-			new Response("unused", {
-				headers: { "content-length": String(REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES + 1) },
-			}),
-			new Response(
-				new ReadableStream<Uint8Array>({
-					start(controller) {
-						controller.enqueue(new Uint8Array(REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES));
-						controller.enqueue(new Uint8Array(1));
-					},
-					cancel() {
-						streamedCanceled = true;
-					},
-				}),
-			),
-		];
-		const service = new RobotsService(
-			{ fetch: mock(async () => responses.shift() ?? new Response()) },
-			silentLogger,
-		);
-
-		await expect(evaluateUrl(service, "https://one.example/page")).resolves.toMatchObject({
-			type: "unavailable",
-			reason: expect.stringContaining("exceeds"),
-		});
-		await expect(evaluateUrl(service, "https://two.example/page")).resolves.toMatchObject({
-			type: "unavailable",
-		});
-		expect(streamedCanceled).toBe(true);
-	});
+	test.each(["declared", "streamed"])(
+		"the complete lines in the first 512 KiB of a longer file count, its size being %s",
+		async (size) => {
+			const limit = REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES;
+			const start = "User-agent: *\nDisallow: /private\n#";
+			const cut = "\nDisallow: /";
+			// The limit falls between "Disallow: /" and the rest of that line.
+			const text = `${start.padEnd(limit - cut.length, "#")}${cut}later\nDisallow: /last\n`;
+			let canceled = false;
+			const response =
+				size === "declared"
+					? new Response(text, { headers: { "content-length": String(text.length) } })
+					: new Response(
+							new ReadableStream<Uint8Array>({
+								pull: (controller) => controller.enqueue(new TextEncoder().encode(text)),
+								cancel() {
+									canceled = true;
+								},
+							}),
+						);
+			const service = new RobotsService({ fetch: async () => response }, silentLogger);
+			const decide = async (path: string) =>
+				(await evaluateUrl(service, `https://example.com${path}`)).type;
+			expect(await decide("/private")).toBe("disallowed");
+			for (const path of ["/", "/later", "/last"]) expect(await decide(path)).toBe("allowed");
+			expect(canceled).toBe(size === "streamed");
+		},
+	);
 
 	test("a site that asks for more than the slowest pace gets the slowest pace", async () => {
 		for (const value of ["61", "120", "1e306", "1e999"]) {

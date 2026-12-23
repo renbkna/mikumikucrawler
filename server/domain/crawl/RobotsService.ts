@@ -6,7 +6,7 @@ import { DOMAIN_DELAY_CONSTANTS, MEMORY_CONSTANTS, REQUEST_CONSTANTS } from "../
 import { type HttpClient, isOutboundPolicyError } from "../../outbound/HttpClient.js";
 import { abortError, raceAbort } from "../../utils/abort.js";
 import { getErrorMessage } from "../../utils/helpers.js";
-import { disposeResponseBody, readLimitedResponseBody } from "../../utils/responseBody.js";
+import { disposeResponseBody, readResponseLines } from "../../utils/responseBody.js";
 import { WorkPermitPool } from "../../utils/WorkPermitPool.js";
 import { isRateLimitedStatus, shouldTreatRobotsResponseAsNoRules } from "./httpStatusPolicy.js";
 import { RobotsRules } from "./RobotsRules.js";
@@ -91,19 +91,13 @@ export class RobotsService {
 				...(allowLocalhostOnInitialRequest ? { allowLocalhostOnInitialRequest: true } : {}),
 			});
 			if (response.ok) {
-				const body = await readLimitedResponseBody(
+				// RFC 9309, 2.5: a file may be longer than what is parsed, and what is parsed counts.
+				const text = await readResponseLines(
 					response,
 					REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES,
 					timeoutSignal,
 				);
-				if (body.type === "tooLarge") {
-					return {
-						type: "unavailable",
-						reason: `robots.txt exceeds ${REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES} bytes`,
-						outage: {},
-					};
-				}
-				const rules = readRules(new TextDecoder().decode(body.bytes));
+				const rules = readRules(text);
 				this.cache.set(originKey, rules);
 				return { type: "rules", rules };
 			}

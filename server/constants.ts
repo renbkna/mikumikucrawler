@@ -43,7 +43,7 @@ export const MEMORY_CONSTANTS = {
 export const REQUEST_CONSTANTS = {
 	/** Timeout for robots.txt fetch in ms (5 seconds) */
 	ROBOTS_FETCH_TIMEOUT_MS: 5000,
-	/** Maximum robots.txt body size to buffer (512 KiB). */
+	/** How much of a robots.txt is read (512 KiB). RFC 9309 asks for at least 500. */
 	MAX_ROBOTS_RESPONSE_BYTES: 512 * 1024,
 	/** Maximum decoded HTML/JSON document size admitted to processing (2 MiB). */
 	MAX_TEXT_DOCUMENT_BYTES: 2 * 1024 * 1024,
