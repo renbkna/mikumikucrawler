@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { API_PATHS } from "../../shared/contracts/index.js";
 import { createApp } from "../app.js";
+import { createListenerTransport } from "../config/rateLimit.js";
 import { crawlOptions, SITE, settled, startScenario } from "./crawlFixture.js";
 import { cjkFont, drawingPdf, pdfDocument } from "./pdfFixture.js";
 import { silentLogger } from "./runtimeFixture.js";
@@ -23,7 +24,7 @@ test("force stop interrupts a heavy PDF, and the API answers while it is read", 
 		storage: site.storage,
 		eventStream: site.eventStream,
 		crawlManager: site.manager,
-		transport: { peerAddress: () => undefined, keepOpen: () => {} },
+		transport: createListenerTransport(() => undefined),
 	});
 	const id = crypto.randomUUID();
 	site.manager.create(id, crawlOptions({ target: `${SITE}/sheet.pdf`, respectRobots: false }));
