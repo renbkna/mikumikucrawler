@@ -4,8 +4,7 @@ import type { Logger } from "../config/logging.js";
 import type { ContentProcessingResult, ProcessedContent } from "../types.js";
 import { getErrorMessage } from "../utils/helpers.js";
 import { analyzeContent } from "./analysisUtils.js";
-import { processHtml } from "./htmlPool.js";
-import { processPdfContent } from "./PdfContentHandler.js";
+import { extractDocument } from "./extractionPool.js";
 
 export async function processContent(
 	content: string | Buffer,
@@ -20,14 +19,13 @@ export async function processContent(
 		let processed: ProcessedContent | null = null;
 		const kind = documentKind(contentType);
 		if (kind === "html") {
-			processed = await processHtml(
-				{ source: typeof content === "string" ? content : content.toString(), url, countMedia },
-				signal,
-			);
+			const source = typeof content === "string" ? content : content.toString();
+			processed = await extractDocument({ kind, source, url, countMedia }, signal);
 		} else if (kind === "json") {
 			processed = processJson(content);
 		} else if (kind === "pdf") {
-			processed = await processPdfContent(content, logger, signal);
+			const bytes = typeof content === "string" ? Buffer.from(content) : content;
+			processed = await extractDocument({ kind, bytes }, signal);
 		}
 		signal?.throwIfAborted();
 		if (!processed) throw new Error(`Unsupported content type for processing: ${contentType}`);

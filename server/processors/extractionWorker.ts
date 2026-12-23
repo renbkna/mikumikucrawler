@@ -1,0 +1,28 @@
+import { parentPort } from "node:worker_threads";
+import type { ContentProcessingResult, ProcessedContent } from "../types.js";
+import { getErrorMessage } from "../utils/helpers.js";
+import { extractHtml, type HtmlTask } from "./htmlExtraction.js";
+import { extractPdf } from "./pdfExtraction.js";
+
+/** One document for an extraction thread. */
+export type ExtractionTask = ({ kind: "html" } & HtmlTask) | { kind: "pdf"; bytes: Uint8Array };
+
+function extract(task: ExtractionTask): ProcessedContent | Promise<ProcessedContent> {
+	switch (task.kind) {
+		case "html":
+			return extractHtml(task);
+		case "pdf":
+			return extractPdf(task.bytes);
+	}
+}
+
+const parent = parentPort;
+if (!parent) throw new Error("Document extraction requires a worker port");
+parent.on("message", (task: ExtractionTask) => {
+	void Promise.try(extract, task)
+		.then(
+			(content): ContentProcessingResult => ({ type: "processed", content }),
+			(error): ContentProcessingResult => ({ type: "failed", message: getErrorMessage(error) }),
+		)
+		.then((result) => parent.postMessage(result));
+});

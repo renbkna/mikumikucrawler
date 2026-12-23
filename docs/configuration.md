@@ -29,8 +29,10 @@ limit is ten in local development and five in production, on Render and in
 other environments. static HTTP requests do not consume browser slots.
 page delays, robots rules and memory checks still apply.
 
-the browser closes after the last dynamic crawl. HTML extraction runs on up
-to two workers that retire after 15 idle seconds.
+the browser closes after the last dynamic crawl. text extraction runs on up to
+two workers for HTML and one for PDF, so a long document doesn't hold up the
+server. workers retire after 15 idle seconds. a PDF that takes longer than
+30 seconds to read fails.
 
 `MEMORY_THRESHOLD_MB` defaults to 600 MiB (350 on Render). before launching
 Chromium or opening a page, the server checks process RSS and, in Docker and
