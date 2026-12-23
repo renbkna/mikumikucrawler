@@ -30,6 +30,11 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - Leftover downloads stop once a page is saved. Collapsed `<details>` are searchable.
 - Ctrl+C saves a running crawl while Chromium is open. Closing the terminal ends the server.
 
+**Hostile and damaged documents**
+
+- HTML, JSON and PDF files are read in separate processes that end at 512 MiB. A hostile file fails alone and the server stays up. Before, a PDF of a few MB could take gigabytes in the server itself.
+- A small HTML page can't grow to gigabytes while it is parsed.
+
 **Politeness**
 
 - Every request, redirects included, asks one owner right before it leaves (`HostSchedule.ts`). 2.0.0 could send several pages at once after a slow robots.txt, and redirects could starve until pages failed.
@@ -41,6 +46,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - Redirects of rendered pages go through the crawler's own client, hop by hop, and the page behind them is rendered.
 - PDFs are read off the server's thread: a heavy one no longer freezes the API, and force stop ends it. Chinese and Japanese PDFs keep their text, and words with a font change stay whole.
 - Search finds words inside Japanese, Chinese and Thai sentences and English words typed halfway. Word counts work for those languages.
+- Pages nested deeper than 128 levels, such as old guestbooks with unclosed tags, are read instead of failing. So are pages whose server sends the Content-Type twice, and PDFs with stray bytes in front.
+- Text of server-rendered web components is saved. Hebrew and Arabic PDFs made by browsers keep their reading order. Words with invisible soft hyphens are found.
 - XHTML, late charset declarations, `<meta name="Description">` and older block elements are read correctly.
 
 **Under the hood**
@@ -60,9 +67,9 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Running: a second agent reviews the rendering fixes.
-3. Running: memory limits for hostile HTML and PDF files, and the smaller gaps in text extraction.
-4. Then: robots.txt limits, shutdown with a vanished client, the architecture plan (one owner per decision between fetch, pipeline, queue and storage), measurements on a quiet machine, large test files split, docs.
+2. Running, second agents: review of the rendering, text and memory-limit fixes, which are already in.
+3. Running, writers: the crawl's core (one owner per decision between pipeline, queue and storage; shutdown with a vanished client), robots.txt limits, web components in rendered pages.
+4. Then: one contract for fetched documents, measurements on a quiet machine, large test files split, docs.
 
 ## For the visuals session
 
