@@ -8,7 +8,10 @@ import type { RobotsPolicy, RobotsService } from "./RobotsService.js";
 import { admissibleLink, type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 export type CrawlAdmissionState = Pick<CrawlState, "remainingAdmissionCapacity" | "canAdmit">;
-export type CrawlAdmissionQueue = Pick<CrawlQueue, "depthOf" | "enqueueNormalized" | "shortenPath">;
+export type CrawlAdmissionQueue = Pick<
+	CrawlQueue,
+	"depthOf" | "enqueueNormalized" | "isShorterPath" | "shortenPath"
+>;
 export type RobotsPolicyEvaluator = Pick<RobotsService, "evaluateIdentity">;
 
 /**
@@ -109,11 +112,6 @@ async function admitLinks(
 		domain: identity.domainBudgetKey,
 		...path,
 	});
-	/** Whether the crawl can take the page. One that already waits may count from here instead. */
-	const isNew = (page: FoundPage) => {
-		queue.shortenPath(page);
-		return state.canAdmit(page.url, page.domain);
-	};
 	const seen = new Set<string>();
 	const batch: CrawlUrlIdentity[] = [];
 	// Lookups may finish in any order. Keep all scheduling writes on the
@@ -129,7 +127,9 @@ async function admitLinks(
 		for (const { identity, policy } of policies) {
 			if (policy?.type === "blocked" || policy?.type === "disallowed") continue;
 			const page = found(identity);
-			if (!isNew(page)) continue;
+			// Another page can have queued it during the lookups, maybe on a longer path.
+			queue.shortenPath(page);
+			if (!state.canAdmit(page.url, page.domain)) continue;
 			if (policy) robots.applyTiming(identity, policy);
 			queue.enqueueNormalized(page);
 		}
@@ -137,12 +137,16 @@ async function admitLinks(
 	}
 	for (const link of links) {
 		signal?.throwIfAborted();
+		const isShorter = queue.isShorterPath(link.url, path.depth);
+		const capacity = state.remainingAdmissionCapacity();
+		// Taking a URL apart costs far more than a lookup, and a full crawl passes over almost all.
+		if (!isShorter && !capacity) continue;
 		const identity = admissibleLink(link, options, document);
 		if (!identity || seen.has(identity.canonicalUrl)) continue;
 		seen.add(identity.canonicalUrl);
-		if (!isNew(found(identity))) continue;
+		if (isShorter) queue.shortenPath(found(identity));
+		if (!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)) continue;
 		batch.push(identity);
-		const capacity = state.remainingAdmissionCapacity();
 		if (batch.length >= Math.min(capacity, options.maxConcurrentRequests)) {
 			await admitBatch();
 			// Matching many links against long rules takes seconds, and known rules never wait for

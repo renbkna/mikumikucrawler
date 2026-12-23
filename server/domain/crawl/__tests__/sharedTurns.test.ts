@@ -54,6 +54,7 @@ function crawlPage(services: {
 		queue: {
 			depthOf: () => 0,
 			enqueueNormalized: () => true,
+			isShorterPath: () => false,
 			shortenPath: () => {},
 			tryScheduleRetry,
 			postpone,

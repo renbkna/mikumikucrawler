@@ -137,13 +137,16 @@ export class CrawlQueue {
 		return item.depth;
 	}
 
-	/**
-	 * Lets an unfinished page count from this path when it is shorter than the known one. The page
-	 * keeps its place.
-	 */
+	/** Whether an unfinished page is known only by a longer path than one of this depth. */
+	isShorterPath(url: string, depth: number): boolean {
+		const known = this.pending.get(url);
+		return known !== undefined && depth < known.depth;
+	}
+
+	/** Lets an unfinished page count from a shorter path. The page keeps its place. */
 	shortenPath({ url, depth, parentUrl }: FoundPage): void {
 		const known = this.pending.get(url);
-		if (!known || depth >= known.depth) return;
+		if (!known || !this.isShorterPath(url, depth)) return;
 		const shortened = Object.freeze({ ...known, depth, parentUrl });
 		this.persistence.shortenPath(shortened);
 		this.pending.set(url, shortened);
