@@ -105,7 +105,7 @@ test.serial("a pause does not wait until other PDFs were read", async () => {
 		answer: pdf,
 	});
 	await waitForOthers();
-	state.requestStop("Pause requested");
+	state.requestStop({ intent: "pause", reason: "Pause requested" });
 	expect(await result).toEqual({ outcome: "rescheduled" });
 	expect(postpone).toHaveBeenCalledTimes(1);
 	expect(tryScheduleRetry).not.toHaveBeenCalled();
@@ -116,7 +116,7 @@ test.serial("a PDF that arrives during a pause is read when nobody is in front o
 		dynamicRenderer: noRenderer,
 		acquirePdfWork: new WorkPermitPool(1).acquire,
 		answer: () => {
-			state.requestStop("Pause requested");
+			state.requestStop({ intent: "pause", reason: "Pause requested" });
 			return pdf();
 		},
 	});
@@ -187,7 +187,7 @@ test.serial("a pause does not wait until other pages leave the browser", async (
 		answer: () => Response.json({ rendered: false }),
 	});
 	await waitForOthers();
-	state.requestStop("Pause requested");
+	state.requestStop({ intent: "pause", reason: "Pause requested" });
 	expect(await result).toEqual({ outcome: "rescheduled" });
 	expect(postpone).toHaveBeenCalledTimes(1);
 	expect(tryScheduleRetry).not.toHaveBeenCalled();

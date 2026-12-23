@@ -81,6 +81,24 @@ test("a disk that fills up while a page is saved leaves a crawl that finishes on
 	expect(storedPaths(crawl.storage, crawl.id)).toEqual(allPaths);
 });
 
+test("a crawl that storage interrupted keeps that reason when the server shuts down", async () => {
+	const held = holdPageA();
+	await using crawl = startCrawl(held.routes);
+	await held.requested;
+	const shutdown = Promise.withResolvers<void>();
+	crawl.storage.repos.crawlItems.commitCompletedItem = () => {
+		// The shutdown arrives before the crawl has saved its end.
+		queueMicrotask(() => shutdown.resolve(crawl.manager.shutdownAll()));
+		throw new Error("disk I/O error");
+	};
+	held.answer();
+	await shutdown.promise;
+	expect(crawl.manager.get(crawl.id)).toMatchObject({
+		status: "interrupted",
+		stopReason: "Storage failed: disk I/O error",
+	});
+});
+
 test("a crawl that cannot save even its end is interrupted once storage works again", async () => {
 	const held = holdPageA();
 	await using crawl = startCrawl(held.routes);

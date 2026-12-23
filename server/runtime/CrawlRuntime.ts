@@ -11,7 +11,7 @@ import { isResumableCrawlStatus } from "../../shared/contracts/index.js";
 import type { Logger } from "../config/logging.js";
 import { DOMAIN_DELAY_CONSTANTS } from "../constants.js";
 import { CrawlQueue, type QueueItem } from "../domain/crawl/CrawlQueue.js";
-import { CrawlState } from "../domain/crawl/CrawlState.js";
+import { CrawlState, endsAtOnce, type StopRequest } from "../domain/crawl/CrawlState.js";
 import { DynamicRenderer } from "../domain/crawl/DynamicRenderer.js";
 import { FetchService } from "../domain/crawl/FetchService.js";
 import { HostSchedule } from "../domain/crawl/HostSchedule.js";
@@ -49,18 +49,10 @@ interface CrawlRuntimeDependencies {
  */
 type RuntimePhase = "initializing" | "crawling" | "settling" | "inactive";
 
-/**
- * How a stop request ends the run. A force stop discards pending work; an interrupt
- * (process shutdown or a storage failure) keeps it resumable. Once interrupted, a force
- * stop is ignored, and an interrupt after a force stop still ends the run as stopped.
- */
-type StopIntent = "pause" | "force-stop" | "interrupt";
-
 /** How a run ends for its subscribers. An interrupted run ends without an event. */
 type RunEnd =
 	| { status: "completed"; reason: null }
-	| { status: "paused"; reason: string | null }
-	| { status: "stopped" | "failed"; reason: string };
+	| { status: "paused" | "stopped" | "failed"; reason: string };
 
 export class CrawlRuntime {
 	private readonly state: CrawlState;
@@ -72,7 +64,6 @@ export class CrawlRuntime {
 	private readonly lifecycleController = new AbortController();
 	private runPromise: Promise<void> | null = null;
 	private phase: RuntimePhase = "initializing";
-	private stopIntent: StopIntent | null = null;
 	private activeTaskFailure: Error | undefined;
 	private sequence: number;
 	private readonly resume: boolean;
@@ -153,12 +144,7 @@ export class CrawlRuntime {
 			return operation();
 		} catch (error) {
 			if (!this.lifecycleController.signal.aborted) {
-				this.stopIntent = "interrupt";
-				this.state.requestStop(`Storage failed: ${getErrorMessage(error)}`, {
-					overrideReason: true,
-				});
-				this.lifecycleController.abort(this.stopSignalReason);
-				this.wakeScheduler?.();
+				this.stop({ intent: "interrupt", reason: `Storage failed: ${getErrorMessage(error)}` });
 			}
 			throw error;
 		}
@@ -186,15 +172,19 @@ export class CrawlRuntime {
 		this.deps.eventStream.publish(this.initial.id, this.sequence, type, payload);
 	}
 
-	private get stopSignalReason(): Error {
-		return new Error(this.state.stopReason ?? "Runtime stop requested");
+	/** Asks the run to end early and returns the request that decides how it ends. */
+	private stop(request: StopRequest): StopRequest {
+		const decided = this.state.requestStop(request);
+		if (endsAtOnce(decided)) this.lifecycleController.abort(new Error(decided.reason));
+		this.wakeScheduler?.();
+		return decided;
 	}
 
 	private persistActiveStatus(status: Exclude<ActiveCrawlStatus, "pending">): void {
-		const stopReason = status === "pausing" || status === "stopping" ? this.state.stopReason : null;
+		const ending = status === "pausing" || status === "stopping";
 		this.withStorage(() =>
 			this.deps.repos.crawlRuns.transition(this.initial.id, status, {
-				stopReason,
+				stopReason: ending ? (this.state.stop?.reason ?? null) : null,
 				eventSequence: this.sequence,
 			}),
 		);
@@ -259,44 +249,26 @@ export class CrawlRuntime {
 		return this.runPromise ?? Promise.resolve();
 	}
 
-	async requestPause(reason = "Pause requested"): Promise<void> {
-		if (this.stopIntent === "force-stop" || this.stopIntent === "interrupt") {
-			return this.waitUntilSettled();
-		}
+	async requestPause(): Promise<void> {
+		const { intent } = this.stop({ intent: "pause", reason: "Pause requested" });
+		if (intent === "pause" && this.phase === "crawling") this.persistActiveStatus("pausing");
+		await this.waitUntilSettled();
+	}
 
-		this.stopIntent = "pause";
-		this.state.requestStop(reason);
-		this.wakeScheduler?.();
-		if (this.phase === "crawling") {
-			this.persistActiveStatus("pausing");
+	async requestForceStop(): Promise<void> {
+		const { intent } = this.stop({ intent: "force-stop", reason: "Force stop requested" });
+		if (intent === "force-stop") {
+			if (this.phase === "crawling" || this.phase === "initializing") {
+				this.persistActiveStatus("stopping");
+			}
+			this.queue.discard();
+			await this.dynamicRenderer.close();
 		}
 		await this.waitUntilSettled();
 	}
 
-	async requestForceStop(reason = "Force stop requested"): Promise<void> {
-		if (this.stopIntent === "interrupt") {
-			return this.waitUntilSettled();
-		}
-
-		this.stopIntent = "force-stop";
-		this.state.requestStop(reason, { overrideReason: true });
-		this.lifecycleController.abort(this.stopSignalReason);
-		this.wakeScheduler?.();
-		if (this.phase === "crawling" || this.phase === "initializing") {
-			this.persistActiveStatus("stopping");
-		}
-		this.queue.discard();
-		await this.dynamicRenderer.close();
-		await this.waitUntilSettled();
-	}
-
-	async interrupt(reason = "Runtime interrupted"): Promise<void> {
-		const forceStopping = this.stopIntent === "force-stop";
-		if (!forceStopping) this.stopIntent = "interrupt";
-		this.state.requestStop(reason, { overrideReason: !forceStopping });
-		this.lifecycleController.abort(this.stopSignalReason);
-		this.wakeScheduler?.();
-
+	async interrupt(reason: string): Promise<void> {
+		this.stop({ intent: "interrupt", reason });
 		await this.dynamicRenderer.close();
 	}
 
@@ -328,10 +300,7 @@ export class CrawlRuntime {
 		while (true) {
 			if (this.activeTaskFailure) throw this.activeTaskFailure;
 			let waitMs = 0;
-			if (
-				!this.state.isStopRequested &&
-				this.queue.activeCount < this.initial.options.maxConcurrentRequests
-			) {
+			if (!this.state.stop && this.queue.activeCount < this.initial.options.maxConcurrentRequests) {
 				const ready = this.queue.nextReady();
 				if (ready.item) {
 					this.launchWork(ready.item);
@@ -406,7 +375,7 @@ export class CrawlRuntime {
 		// A fallback notification can synchronously initiate shutdown.
 		signal.throwIfAborted();
 		this.phase = "crawling";
-		this.persistActiveStatus(this.state.isStopRequested ? "pausing" : "running");
+		this.persistActiveStatus(this.state.stop ? "pausing" : "running");
 		this.publish("crawl.started", {
 			target: this.initial.options.target,
 			resume: this.resume,
@@ -420,36 +389,31 @@ export class CrawlRuntime {
 		return this.phase !== "inactive";
 	}
 
-	/** Settles a run that ended by request; false when nothing requested an early end. */
+	/** Settles a run that has to end early; false when it may complete. */
 	private finalizeRequestedLifecycle(): boolean {
 		if (this.phase === "inactive") return true;
-		// Subscribers can escalate a pause during either synchronous notification.
-		// Read the winning intent only after both notifications have returned.
-		if (this.stopIntent === "pause") {
-			this.publish("crawl.log", {
-				message: this.state.stopReason ?? "Crawl paused",
-				level: "info",
-			});
+		if (this.state.stop?.intent === "pause") {
+			this.publish("crawl.log", { message: this.state.stop.reason, level: "info" });
 			this.emitProgress();
 		}
-		switch (this.stopIntent) {
+		// A subscriber can turn the pause into another stop during either notification.
+		const { stop } = this.state;
+		switch (stop?.intent) {
+			case undefined:
+				return false;
+			case "pause":
+				this.settle({ status: "paused", reason: stop.reason });
+				return true;
+			case "policy":
 			case "force-stop":
-				this.settle({ status: "stopped", reason: this.state.stopReason ?? "Crawl stopped" });
+				this.settle({ status: "stopped", reason: stop.reason });
 				return true;
 			case "interrupt":
 				this.deps.repos.crawlRuns.transition(this.initial.id, "interrupted", {
-					stopReason: this.state.stopReason ?? "Process shutdown",
+					stopReason: stop.reason,
 					eventSequence: this.sequence,
 				});
 				this.phase = "inactive";
-				return true;
-			case "pause":
-				this.settle({ status: "paused", reason: this.state.stopReason });
-				return true;
-			case null:
-				// Only the circuit breaker stops a crawl without a request.
-				if (!this.state.isStopRequested) return false;
-				this.settle({ status: "stopped", reason: this.state.stopReason ?? "Crawl stopped" });
 				return true;
 		}
 	}

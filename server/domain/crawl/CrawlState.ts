@@ -12,6 +12,20 @@ import { getCrawlUrlIdentity, isCanonicalDomainBudgetKey } from "./UrlPolicy.js"
 
 const FAILURE_CIRCUIT_BREAKER_THRESHOLD = 20;
 
+/**
+ * How and why a run ends before its queue is empty. A `policy` stop is the crawl's own limit. It
+ * and a `pause` let active pages finish. A `force-stop` discards the queue, and an `interrupt`
+ * (process shutdown or a storage failure) keeps it.
+ */
+export interface StopRequest {
+	readonly intent: "policy" | "pause" | "force-stop" | "interrupt";
+	readonly reason: string;
+}
+
+export function endsAtOnce({ intent }: StopRequest): boolean {
+	return intent === "force-stop" || intent === "interrupt";
+}
+
 interface CrawlStateRestore {
 	/** Durable counters of a resumed crawl; a new crawl starts from zero. */
 	initialCounters?: CrawlCounters;
@@ -32,12 +46,8 @@ export class CrawlState {
 	private consecutiveFailures = 0;
 
 	private counters: CrawlCounters;
-	private requestedStopReason: string | null = null;
+	private requestedStop: StopRequest | null = null;
 	private readonly stopController = new AbortController();
-
-	get stopReason(): string | null {
-		return this.requestedStopReason;
-	}
 
 	private readonly startedAtMs: number;
 
@@ -59,8 +69,9 @@ export class CrawlState {
 		return this.stopController.signal;
 	}
 
-	get isStopRequested(): boolean {
-		return this.stopSignal.aborted;
+	/** The request that decides how the run ends, if it has to end early. */
+	get stop(): StopRequest | null {
+		return this.requestedStop;
 	}
 
 	remainingAdmissionCapacity(): number {
@@ -192,10 +203,15 @@ export class CrawlState {
 		this.restoreDomainAdmission(chargedDomain);
 	}
 
-	requestStop(reason: string, options: { overrideReason?: boolean } = {}): void {
-		this.requestedStopReason =
-			options.overrideReason || this.stopReason === null ? reason : this.stopReason;
+	/** Records a request to end the run early and returns the one that decides how it ends. */
+	requestStop(next: StopRequest): StopRequest {
+		let decided = this.requestedStop ?? next;
+		if (endsAtOnce(next) && !endsAtOnce(decided)) decided = next;
+		else if (next.intent === "pause" && decided.intent === "policy")
+			decided = { ...decided, intent: "pause" };
+		this.requestedStop = decided;
 		this.stopController.abort();
+		return decided;
 	}
 
 	/** A zero per-domain limit means domains are unbudgeted. */
@@ -263,9 +279,10 @@ export class CrawlState {
 	private observeOutcome(outcome: TerminalOutcome): void {
 		this.consecutiveFailures = outcome === "failure" ? this.consecutiveFailures + 1 : 0;
 		if (this.consecutiveFailures >= FAILURE_CIRCUIT_BREAKER_THRESHOLD) {
-			this.requestStop(
-				`Circuit breaker tripped after ${this.consecutiveFailures} consecutive failures`,
-			);
+			this.requestStop({
+				intent: "policy",
+				reason: `Circuit breaker tripped after ${this.consecutiveFailures} consecutive failures`,
+			});
 		}
 	}
 
@@ -287,7 +304,7 @@ export class CrawlState {
 		return {
 			counters: snapshot,
 			queue: queueStats,
-			stopReason: this.stopReason,
+			stopReason: this.stop?.reason ?? null,
 		};
 	}
 }

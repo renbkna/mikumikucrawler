@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "bun:test";
 import type { CrawlOptions } from "../../../../shared/contracts/index.js";
 import { createCrawlOptionsFixture } from "../../../__tests__/runtimeFixture.js";
-import { CrawlState } from "../CrawlState.js";
+import { CrawlState, type StopRequest } from "../CrawlState.js";
 import {
 	deriveTerminalCounters,
 	type TerminalCounterEffects,
@@ -159,11 +159,13 @@ describe("CrawlState", () => {
 			for (let i = 0; i < 19; i++) {
 				complete(state, `https://a.example/fail-${i}`, "failure");
 			}
-			expect(state.isStopRequested).toBe(false);
+			expect(state.stop).toBeNull();
 
 			complete(state, "https://a.example/fail-19", "failure");
-			expect(state.isStopRequested).toBe(true);
-			expect(state.stopReason).toContain("Circuit breaker");
+			expect(state.stop).toEqual({
+				intent: "policy",
+				reason: "Circuit breaker tripped after 20 consecutive failures",
+			});
 		});
 
 		test("a success resets the consecutive failure count", () => {
@@ -179,7 +181,7 @@ describe("CrawlState", () => {
 			for (let i = 0; i < 19; i++) {
 				complete(state, `https://a.example/fail-b-${i}`, "failure");
 			}
-			expect(state.isStopRequested).toBe(false);
+			expect(state.stop).toBeNull();
 		});
 
 		test("a skip resets the consecutive failure count", () => {
@@ -191,7 +193,7 @@ describe("CrawlState", () => {
 			complete(state, "https://a.example/skipped", "skip");
 			complete(state, "https://a.example/fail-after-skip", "failure");
 
-			expect(state.isStopRequested).toBe(false);
+			expect(state.stop).toBeNull();
 		});
 
 		test("failures from before a pause do not count towards the next stop", () => {
@@ -206,10 +208,10 @@ describe("CrawlState", () => {
 				})),
 			);
 			for (let i = 0; i < 19; i++) complete(state, `https://a.example/fail-${i}`, "failure");
-			expect(state.isStopRequested).toBe(false);
+			expect(state.stop).toBeNull();
 
 			complete(state, "https://a.example/fail-19", "failure");
-			expect(state.stopReason).toBe("Circuit breaker tripped after 20 consecutive failures");
+			expect(state.stop?.reason).toBe("Circuit breaker tripped after 20 consecutive failures");
 		});
 	});
 
@@ -244,7 +246,7 @@ describe("CrawlState", () => {
 				chargedDomain: "example.com",
 			}));
 			expect(() => state.restoreTerminals(failures)).toThrow("outcomes");
-			expect(state.isStopRequested).toBe(false);
+			expect(state.stop).toBeNull();
 			expect(state.canAdmit("https://example.com/0", "example.com")).toBe(true);
 			state.restoreTerminals([
 				...failures.slice(0, 19),
@@ -534,15 +536,41 @@ test("restoring the exact remaining capacity rejects repeated or terminal URLs b
 	expect(state.remainingAdmissionCapacity()).toBe(0);
 });
 
-test("the first requested stop owns its reason until explicit escalation", () => {
+const stopOf = (intent: StopRequest["intent"], reason: string = intent): StopRequest => ({
+	intent,
+	reason,
+});
+test.each([
+	// The crawl's own limit counts only while nobody asked for anything else.
+	["policy", "policy", stopOf("policy", "first")],
+	["pause", "policy", stopOf("pause", "first")],
+	["force-stop", "policy", stopOf("force-stop", "first")],
+	["interrupt", "policy", stopOf("interrupt", "first")],
+	// A pause keeps the queue of a crawl that hit its limit, but not the reason why it ends.
+	["policy", "pause", stopOf("pause", "first")],
+	["pause", "pause", stopOf("pause", "first")],
+	["force-stop", "pause", stopOf("force-stop", "first")],
+	["interrupt", "pause", stopOf("interrupt", "first")],
+	// The first request that ends the crawl at once decides whether its queue stays.
+	["policy", "force-stop", stopOf("force-stop", "second")],
+	["pause", "force-stop", stopOf("force-stop", "second")],
+	["force-stop", "force-stop", stopOf("force-stop", "first")],
+	["interrupt", "force-stop", stopOf("interrupt", "first")],
+	["policy", "interrupt", stopOf("interrupt", "second")],
+	["pause", "interrupt", stopOf("interrupt", "second")],
+	["force-stop", "interrupt", stopOf("force-stop", "first")],
+	["interrupt", "interrupt", stopOf("interrupt", "first")],
+] as const)("after %s, a request to %s leaves one decision", (first, second, decided) => {
 	const state = new CrawlState(makeOptions());
+	expect(state.stop).toBeNull();
 	expect(state.stopSignal.aborted).toBe(false);
-	state.requestStop("pause");
+	expect(state.requestStop(stopOf(first, "first"))).toEqual(stopOf(first, "first"));
 	expect(state.stopSignal.aborted).toBe(true);
-	state.requestStop("limit");
-	expect(state.stopReason).toBe("pause");
-	state.requestStop("force", { overrideReason: true });
-	expect(state.stopReason).toBe("force");
+	expect(state.requestStop(stopOf(second, "second"))).toEqual(decided);
+	expect(state.stop).toEqual(decided);
+	expect(state.buildProgress({ activeRequests: 0, queueLength: 0 }).stopReason).toBe(
+		decided.reason,
+	);
 });
 
 test("redirect reservations move from transient to durable capacity exactly once", () => {
