@@ -15,6 +15,18 @@ test("unpaired surrogates in rendered text don't lose the page", () => {
 	expect(links.map(({ url }) => url)).toEqual(["https://site.test/next"]);
 });
 
+// Only the HTML parser of a browser knows declared shadow roots.
+test("a template in XHTML declares no shadow root", () => {
+	const { mainContent, links } = extractHtml({
+		source: `<html xmlns="http://www.w3.org/1999/xhtml"><body><x-card><template shadowrootmode="open">
+<a href="/row">Row</a></template><p>Leek</p></x-card></body></html>`,
+		url: "https://site.test/",
+		contentType: "application/xhtml+xml",
+		countMedia: false,
+	});
+	expect({ mainContent, links }).toEqual({ mainContent: "Leek", links: [] });
+});
+
 describe("the size of a parsed page", () => {
 	const read = (source: string, contentType = "text/html") =>
 		extractHtml({ source, url: "https://site.test/", contentType, countMedia: false });

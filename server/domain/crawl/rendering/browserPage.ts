@@ -297,8 +297,10 @@ export async function extractRenderedSnapshot(
 					if (content.length * 3 > maxBytes && !charge(content, "markup"))
 						return "tooLarge" as const;
 
-					// Preserve the exact source. Only build a separate extraction copy when
-					// computed styles hide text that a static parser cannot identify.
+					// Preserve the exact source. Only build a separate extraction copy when a static
+					// parser would not see what the browser shows: computed styles hide text, or a
+					// template declares a shadow root that the browser did not attach.
+					const unusedRoots = "template[shadowrootmode]";
 					let analysisHtml: string | undefined;
 					if (document.body) {
 						// A closed <details> is a part to open, not a hidden one. Opening one of a group
@@ -323,7 +325,7 @@ export async function extractRenderedSnapshot(
 								hidden.push(index);
 							index++;
 						}
-						if (hidden.length) {
+						if (hidden.length || document.body.querySelector(unusedRoots)) {
 							const copy = root.cloneNode(true) as Element;
 							const body = copy.querySelector("body");
 							if (!body) throw new Error("Missing rendered body");
@@ -336,6 +338,7 @@ export async function extractRenderedSnapshot(
 								}
 								walker.currentNode.nodeValue = "";
 							}
+							for (const template of body.querySelectorAll(unusedRoots)) template.remove();
 							analysisHtml = copy.outerHTML;
 						}
 					}

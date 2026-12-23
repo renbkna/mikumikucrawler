@@ -41,8 +41,15 @@ test.each([
 	expect(extractMainContent(load(markup))).toBe(text);
 });
 
-test("a template with another mode stays unseen", () => {
-	expect(extractMainContent(load(`<x-a>${shadow("<p>Row</p>", "none")}Text</x-a>`))).toBe("Text");
+test.each([
+	["with another mode", `<x-a>${shadow("<p>Row</p>", "none")}Text</x-a>`],
+	["after the first one", `<x-a>${shadow("<slot></slot>")}${shadow("<p>Row</p>")}Text</x-a>`],
+	["in a list item", `<ul><li>${shadow("<p>Row</p>")}Text</li></ul>`],
+	["in a link", `<a href="/">${shadow("<p>Row</p>")}Text</a>`],
+	["in a button", `<button>${shadow("<p>Row</p>")}Text</button>`],
+	["in a table cell", `<table><tr><td>${shadow("<p>Row</p>")}Text</td></tr></table>`],
+])("a template %s stays unseen", (_, markup) => {
+	expect(extractMainContent(load(markup))).toBe("Text");
 });
 
 test("an article inside a shadow root is the main content of its page", () => {

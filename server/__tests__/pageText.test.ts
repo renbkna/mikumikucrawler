@@ -64,3 +64,14 @@ test("the text of a web component that the server rendered is found by search", 
 	expect(saved).toMatchObject([{ content: "Leek Three per bundle In stock" }]);
 	expect(found).toEqual(["leek", "stock"]);
 });
+
+// Browsers attach no shadow root for a template that a script writes into the page.
+test("a rendered page keeps its text beside a template that never became a shadow root", async () => {
+	const card = `<shop-card><template shadowrootmode="open"><p>Loading</p></template><p>Leek costs three euro</p></shop-card>`;
+	const { saved } = await crawlPage(
+		`<title>Shop</title><div id="shop"></div><script>shop.innerHTML = ${JSON.stringify(card).replaceAll("</", "<\\/")}</script>`,
+		[],
+		true,
+	);
+	expect(saved).toMatchObject([{ content: "Leek costs three euro" }]);
+});
