@@ -195,7 +195,8 @@ describe("ContentProcessor dispatch contract", () => {
 			const result = await processOk(page, "https://example.com/", contentType);
 			expect(result.links.map((link) => link.url)).toEqual(["https://example.com/chapter"]);
 			expect(result.mediaCount).toBe(1);
-			expect(result.metadata).toEqual({ title: "Songs", description: "", robots: "" });
+			expect(result.metadata).toEqual({ title: "Songs", description: "" });
+			expect(result.robots).toEqual({ noindex: false, nofollow: false });
 			expect(result.mainContent).toBe("Songs Chapter");
 		},
 	);

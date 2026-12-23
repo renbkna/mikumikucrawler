@@ -60,10 +60,9 @@ describe("page decision policy", () => {
 		});
 	});
 	test("merges meta robots and X-Robots-Tag directives", () => {
-		expect(mergeRobotsDirectives("noindex", "nofollow")).toEqual({
-			noindex: true,
-			nofollow: true,
-		});
+		const page = { noindex: true, nofollow: false };
+		expect(mergeRobotsDirectives(page, "nofollow")).toEqual({ noindex: true, nofollow: true });
+		expect(mergeRobotsDirectives(page, null)).toEqual(page);
 	});
 
 	test("does not classify short valid content as soft 404 without 404 signals", () => {

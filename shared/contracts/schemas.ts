@@ -113,12 +113,6 @@ export const PageContentResponseSchema = t.Object({
 	content: nullableText,
 });
 
-export const PageMetadataSchema = t.Object({
-	title: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
-	description: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
-	robots: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
-});
-
 export const CrawlPageDetailsSchema = t.Object({
 	wordCount: t.Optional(nonNegativeInteger()),
 	readingTime: t.Optional(t.Number({ minimum: 0 })),

@@ -106,7 +106,7 @@ describe("page extraction", () => {
 		expect(metadata).toEqual({
 			title: "🎵".repeat(Math.floor(PAGE_TEXT_LIMITS.metadataValueBytes / 4)),
 			description: "A page description",
-			robots: "noindex, nofollow",
+			robots: { noindex: true, nofollow: true },
 		});
 	});
 
@@ -114,28 +114,28 @@ describe("page extraction", () => {
 		{
 			name: "unions split mixed-case directives",
 			head: '<meta name="RoBoTs" content="NoIndex"><meta name="rObOtS" content="NoFoLlOw">',
-			expected: "noindex, nofollow",
+			expected: { noindex: true, nofollow: true },
 		},
 		{
 			name: "recognizes the none alias",
 			head: '<meta name="robots" content="NONE">',
-			expected: "noindex, nofollow",
+			expected: { noindex: true, nofollow: true },
 		},
 		{
 			name: "ignores bot-specific tags",
 			head: '<meta name="googlebot" content="noindex, nofollow">',
-			expected: "",
+			expected: { noindex: false, nofollow: false },
 		},
 		{
 			name: "finds directives after the metadata bound",
 			head: `<meta name="robots" content="${"x".repeat(PAGE_TEXT_LIMITS.metadataValueBytes)}, noindex">`,
-			expected: "noindex",
+			expected: { noindex: true, nofollow: false },
 		},
 	] as const;
 	for (const { name, head, expected } of robotsProjectionCases) {
 		test(name, () => {
 			const $ = cheerio.load(`<head>${head}</head>`);
-			expect(extractMetadata($).robots).toBe(expected);
+			expect(extractMetadata($).robots).toEqual(expected);
 		});
 	}
 });
@@ -221,7 +221,7 @@ test("metadata falls back from document fields to Open Graph to the first headin
 	expect(extractMetadata(cheerio.load(graph + heading))).toEqual({
 		title: "card",
 		description: "preview",
-		robots: "",
+		robots: { noindex: false, nofollow: false },
 	});
 	expect(
 		extractMetadata(
@@ -229,7 +229,7 @@ test("metadata falls back from document fields to Open Graph to the first headin
 				`<title> page </title><meta name="description" content=" full ">${graph}${heading}`,
 			),
 		),
-	).toEqual({ title: "page", description: "full", robots: "" });
+	).toMatchObject({ title: "page", description: "full" });
 });
 
 test.each([

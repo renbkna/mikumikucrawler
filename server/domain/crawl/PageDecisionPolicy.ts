@@ -2,11 +2,7 @@ import { documentKind } from "../../../shared/documentKind.js";
 import { withoutLineBreakMarks } from "../../../shared/text.js";
 import { config } from "../../config/env.js";
 import { SOFT_404_CONSTANTS } from "../../constants.js";
-
-export interface RobotsDirectives {
-	noindex: boolean;
-	nofollow: boolean;
-}
+import type { RobotsDirectives } from "../../types.js";
 
 // These prefixes introduce values, not crawler names. A crawler prefix
 // scopes the following comma-separated directives until another prefix.
@@ -43,15 +39,15 @@ export function parseRobotsDirectives(
 	return result;
 }
 
+/** What the page and its X-Robots-Tag header ask together. */
 export function mergeRobotsDirectives(
-	metaRobots: string | undefined,
+	page: RobotsDirectives,
 	header: string | null,
 ): RobotsDirectives {
-	const fromMeta = parseRobotsDirectives(metaRobots);
 	const fromHeader = parseRobotsDirectives(header, config.robotsProductToken);
 	return {
-		noindex: fromMeta.noindex || fromHeader.noindex,
-		nofollow: fromMeta.nofollow || fromHeader.nofollow,
+		noindex: page.noindex || fromHeader.noindex,
+		nofollow: page.nofollow || fromHeader.nofollow,
 	};
 }
 

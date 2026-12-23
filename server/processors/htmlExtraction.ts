@@ -56,11 +56,13 @@ function parse(source: string, contentType: string): CheerioAPI {
 export function extractHtml({ source, url, contentType, countMedia }: HtmlTask): ProcessedContent {
 	const $ = parse(source, contentType);
 	const mainContent = extractMainContent($);
+	const { robots, ...metadata } = extractMetadata($);
 	return {
 		mainContent,
 		analysis: analyzeContent(mainContent),
 		mediaCount: countMedia ? extractMediaCount($, url) : 0,
 		links: processLinks($, url),
-		metadata: extractMetadata($),
+		metadata,
+		robots,
 	};
 }

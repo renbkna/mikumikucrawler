@@ -9,7 +9,6 @@ import {
 	PAGE_TEXT_LIMITS,
 	type PageContentResponse,
 } from "../../../shared/contracts/index.js";
-import { truncateUtf8Text } from "../../../shared/text.js";
 
 interface PageSummaryRow {
 	id: number;
@@ -27,9 +26,7 @@ function readPageDetails(row: PageSummaryRow): CrawlPageDetails {
 	const details = {
 		...(row.wordCount !== null ? { wordCount: row.wordCount } : {}),
 		...(row.readingTime !== null ? { readingTime: row.readingTime } : {}),
-		...(row.language !== null
-			? { language: truncateUtf8Text(row.language, PAGE_TEXT_LIMITS.languageBytes) }
-			: {}),
+		...(row.language !== null ? { language: row.language } : {}),
 	};
 	if (!isCrawlPageDetails(details)) {
 		throw new Error("Stored page details violate the recovery contract");

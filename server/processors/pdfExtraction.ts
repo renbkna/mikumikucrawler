@@ -45,6 +45,7 @@ export async function readPdfDocument(
 		mainContent,
 		analysis: analyzeContent(mainContent),
 		metadata: { title: infoText(info.Title), description: infoText(info.Subject) },
+		robots: { noindex: false, nofollow: false },
 		mediaCount: 0,
 		links: [],
 	};

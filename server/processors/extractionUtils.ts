@@ -1,5 +1,5 @@
 import type { CheerioAPI } from "cheerio";
-import { PAGE_TEXT_LIMITS, type PageMetadata } from "../../shared/contracts/pageData.js";
+import { PAGE_TEXT_LIMITS } from "../../shared/contracts/pageData.js";
 import {
 	type DocumentLink,
 	documentLinks,
@@ -12,6 +12,7 @@ import { normalizeCanonicalHttpUrl } from "../../shared/url.js";
 import { config } from "../config/env.js";
 import type { Logger } from "../config/logging.js";
 import { parseRobotsDirectives } from "../domain/crawl/PageDecisionPolicy.js";
+import type { ProcessedContent, RobotsDirectives } from "../types.js";
 import { getErrorMessage } from "../utils/helpers.js";
 import { documentElements, type PageElement, readText, titleText } from "./documentTree.js";
 
@@ -197,10 +198,11 @@ export function processLinks(
 }
 
 /** The only source of an HTML page's title, description and robots rules, however it was fetched. */
-export function extractMetadata($: CheerioAPI): PageMetadata {
+export function extractMetadata(
+	$: CheerioAPI,
+): ProcessedContent["metadata"] & { robots: RobotsDirectives } {
 	const robotsNames = ["robots", config.robotsProductToken.toLowerCase()];
-	let noindex = false;
-	let nofollow = false;
+	const robots: RobotsDirectives = { noindex: false, nofollow: false };
 	// Of each kind, the first element counts, even when it is empty.
 	const first = new Map<string, string>();
 	const keep = (kind: string, value = "") => {
@@ -222,8 +224,8 @@ export function extractMetadata($: CheerioAPI): PageMetadata {
 		if (kind === "description") keep(kind, content);
 		if (!robotsNames.includes(kind)) continue;
 		const directives = parseRobotsDirectives(content);
-		noindex ||= directives.noindex;
-		nofollow ||= directives.nofollow;
+		robots.noindex ||= directives.noindex;
+		robots.nofollow ||= directives.nofollow;
 	}
 	return {
 		title:
@@ -232,6 +234,6 @@ export function extractMetadata($: CheerioAPI): PageMetadata {
 			cleanTitle(first.get("h1")),
 		description:
 			metadataText(first.get("description")) || metadataText(first.get("og:description")),
-		robots: [noindex && "noindex", nofollow && "nofollow"].filter(Boolean).join(", "),
+		robots,
 	};
 }

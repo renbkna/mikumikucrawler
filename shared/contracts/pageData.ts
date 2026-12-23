@@ -6,7 +6,6 @@ import type {
 	CrawlPageSummarySchema,
 	CrawlPagesResponseSchema,
 	PageContentResponseSchema,
-	PageMetadataSchema,
 	QueueStatsSchema,
 } from "./schemas.js";
 
@@ -19,7 +18,6 @@ export const PAGE_TEXT_LIMITS = {
 } as const;
 
 export type PageContentResponse = Static<typeof PageContentResponseSchema>;
-export type PageMetadata = Static<typeof PageMetadataSchema>;
 export type QueueStats = Static<typeof QueueStatsSchema>;
 export type CrawlPageData = Static<typeof CrawlPageDataSchema>;
 export type CrawlPageDetails = Static<typeof CrawlPageDetailsSchema>;

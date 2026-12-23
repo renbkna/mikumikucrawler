@@ -16,7 +16,8 @@ export function extractJson(source: string): ProcessedContent {
 	return {
 		mainContent,
 		analysis: analyzeContent(mainContent),
-		metadata: {},
+		metadata: { title: "", description: "" },
+		robots: { noindex: false, nofollow: false },
 		mediaCount: 0,
 		links: [],
 	};

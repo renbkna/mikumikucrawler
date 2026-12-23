@@ -1,4 +1,3 @@
-import type { PageMetadata } from "../shared/contracts/pageData.js";
 import type { DocumentLink } from "../shared/links.js";
 
 export interface ContentAnalysis {
@@ -8,9 +7,17 @@ export interface ContentAnalysis {
 	language: string;
 }
 
+/** What a page or its server asks of crawlers. */
+export interface RobotsDirectives {
+	noindex: boolean;
+	nofollow: boolean;
+}
+
 export interface ProcessedContent {
 	mainContent: string;
-	metadata: PageMetadata;
+	/** Empty where the document says nothing, and within the limits of the crawl contract. */
+	metadata: { title: string; description: string };
+	robots: RobotsDirectives;
 	analysis: ContentAnalysis;
 	mediaCount: number;
 	links: DocumentLink[];

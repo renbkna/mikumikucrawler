@@ -23,7 +23,12 @@ import {
 import type { FetchService } from "./FetchService.js";
 import type { HostSchedule } from "./HostSchedule.js";
 import { recordableStatus } from "./httpStatusPolicy.js";
-import { hasUsablePageContent, isClientErrorShell, isSoft404 } from "./PageDecisionPolicy.js";
+import {
+	hasUsablePageContent,
+	isClientErrorShell,
+	isSoft404,
+	mergeRobotsDirectives,
+} from "./PageDecisionPolicy.js";
 import { buildPageResult, type PageEventContent } from "./PageResultBuilder.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
@@ -265,29 +270,27 @@ export class PagePipeline {
 				return terminal("failure", "Content processing failed");
 			}
 			const processedContent = processed.content;
-			const readable = hasUsablePageContent(fetchResult.contentType, processedContent.mainContent);
-			const discoveredLinkCount = processedContent.links.length;
+			const { mainContent, links } = processedContent;
+			const { title } = processedContent.metadata;
+			const readable = hasUsablePageContent(fetchResult.contentType, mainContent);
+			const discoveredLinkCount = links.length;
 			if (!readable && !discoveredLinkCount) {
 				return terminal("failure", "No usable page content");
 			}
 
-			const pageResult = buildPageResult(options, item, fetchResult, processedContent);
-
 			const html = documentKind(fetchResult.contentType) === "html";
-			if (html && isClientErrorShell(pageResult.pageData.title, pageResult.pageData.mainContent)) {
+			if (html && isClientErrorShell(title, mainContent)) {
 				return terminal("failure", "Client error shell detected");
 			}
 
-			const { noindex, nofollow } = pageResult.robotsDirectives;
+			const { noindex, nofollow } = mergeRobotsDirectives(
+				processedContent.robots,
+				fetchResult.xRobotsTag,
+			);
 			if (
 				html &&
 				!noindex &&
-				isSoft404(
-					pageResult.pageData.title,
-					pageResult.pageData.mainContent,
-					fetchResult.contentLength,
-					discoveredLinkCount,
-				)
+				isSoft404(title, mainContent, fetchResult.contentLength, discoveredLinkCount)
 			) {
 				return terminal("skip", "Soft 404 skipped");
 			}
@@ -297,7 +300,7 @@ export class PagePipeline {
 					{ options, state, queue, robots: this.robots },
 					item,
 					fetchResult.effectiveUrl,
-					processedContent.links,
+					links,
 					signal,
 				);
 				signal.throwIfAborted();
@@ -311,8 +314,7 @@ export class PagePipeline {
 			return {
 				outcome: "success",
 				chargedDomain: attempt.chargedDomain,
-				page: pageResult.pageData,
-				eventPayload: pageResult.eventPayload,
+				...buildPageResult(options, item, fetchResult, processedContent),
 			};
 		} finally {
 			releasePdfWork?.();

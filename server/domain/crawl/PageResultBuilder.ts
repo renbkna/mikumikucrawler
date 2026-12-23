@@ -1,73 +1,38 @@
-import {
-	type CrawlOptions,
-	type CrawlPageData,
-	PAGE_TEXT_LIMITS,
-} from "../../../shared/contracts/index.js";
-import { truncateUtf8Text } from "../../../shared/text.js";
+import type { CrawlOptions, CrawlPageData } from "../../../shared/contracts/index.js";
 import type { ProcessedContent } from "../../types.js";
 import type { QueueItem } from "./CrawlQueue.js";
 import type { CompletedPageData } from "./completion.js";
 import type { FetchResult } from "./FetchService.js";
-import { mergeRobotsDirectives } from "./PageDecisionPolicy.js";
 
 type SuccessfulFetchResult = Extract<FetchResult, { type: "success" }>;
 
 /** The event of a page without its parent. Only the saved page knows the path that counted. */
 export type PageEventContent = Omit<CrawlPageData, "parentUrl">;
 
-export interface BuiltPageResult {
-	robotsDirectives: ReturnType<typeof mergeRobotsDirectives>;
-	pageData: CompletedPageData;
-	eventPayload: PageEventContent;
-}
-
-/**
- * Brings what a document says about itself within the limits of the crawl contract. The page row
- * and the live event take these values over as they are, and their readers check them.
- */
+/** The row and the live event of a page. Both take its values as they are; their readers check them. */
 export function buildPageResult(
 	options: Pick<CrawlOptions, "contentOnly">,
 	item: QueueItem,
 	fetchResult: SuccessfulFetchResult,
 	processedContent: ProcessedContent,
-): BuiltPageResult {
-	const metadata = {
-		title: truncateUtf8Text(
-			processedContent.metadata.title ?? "",
-			PAGE_TEXT_LIMITS.metadataValueBytes,
-		),
-		description: truncateUtf8Text(
-			processedContent.metadata.description ?? "",
-			PAGE_TEXT_LIMITS.metadataValueBytes,
-		),
-		contentType: fetchResult.contentType,
-	};
-	const { wordCount, readingTime, language } = processedContent.analysis;
-	const details = {
-		wordCount,
-		readingTime,
-		language: truncateUtf8Text(language, PAGE_TEXT_LIMITS.languageBytes),
-	};
+): { page: CompletedPageData; eventPayload: PageEventContent } {
+	const metadata = { ...processedContent.metadata, contentType: fetchResult.contentType };
 	const eventPayload: PageEventContent = {
 		url: item.url,
 		...metadata,
 		domain: item.domain,
-		details,
+		details: processedContent.analysis,
 	};
 
 	return {
-		robotsDirectives: mergeRobotsDirectives(
-			processedContent.metadata.robots,
-			fetchResult.xRobotsTag,
-		),
-		pageData: {
+		page: {
 			effectiveUrl: fetchResult.effectiveUrl,
 			...metadata,
 			contentLength: fetchResult.contentLength,
 			content:
 				options.contentOnly || typeof fetchResult.content !== "string" ? null : fetchResult.content,
 			mainContent: processedContent.mainContent,
-			...details,
+			...processedContent.analysis,
 			mediaCount: processedContent.mediaCount,
 			discoveredLinkCount: processedContent.links.length,
 		},

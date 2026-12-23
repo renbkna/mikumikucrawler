@@ -1,13 +1,10 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
-import {
-	isCrawlPageDetails,
-	PAGE_TEXT_LIMITS,
-	parseCrawlEventEnvelope,
-} from "../../../../shared/contracts/index.js";
+import { isCrawlPageDetails, parseCrawlEventEnvelope } from "../../../../shared/contracts/index.js";
 import { MAX_URL_LENGTH } from "../../../../shared/url.js";
 import { SITE } from "../../../__tests__/crawlFixture.js";
 import { queueItem } from "../../../__tests__/runtimeFixture.js";
 import { analyzeContent } from "../../../processors/analysisUtils.js";
+import { metadataText } from "../../../processors/extractionUtils.js";
 import type { ProcessedContent } from "../../../types.js";
 import type { CompletedPageData } from "../completion.js";
 import type { FetchResult } from "../FetchService.js";
@@ -30,6 +27,7 @@ function processed(overrides: Partial<ProcessedContent> = {}): ProcessedContent 
 	return {
 		mainContent: "Processed body",
 		metadata: { title: "Metadata title", description: "Metadata description" },
+		robots: { noindex: false, nofollow: false },
 		analysis: { wordCount: 2, readingTime: 1, language: "en" },
 		mediaCount: 1,
 		links: [],
@@ -38,20 +36,14 @@ function processed(overrides: Partial<ProcessedContent> = {}): ProcessedContent 
 }
 
 describe("page result projection", () => {
-	test("binary input retains extracted text without inventing metadata", () => {
+	test("binary input retains extracted text without its source", () => {
 		const result = buildPageResult(
 			options,
 			item,
 			{ ...fetchResult, contentType: "application/pdf", content: Buffer.from("%PDF") },
-			processed({ metadata: {} }),
+			processed(),
 		);
-		expect(result.pageData).toMatchObject({
-			content: null,
-			mainContent: "Processed body",
-			title: "",
-			description: "",
-		});
-		expect(result.eventPayload).toMatchObject({ title: "", description: "" });
+		expect(result.page).toMatchObject({ content: null, mainContent: "Processed body" });
 	});
 
 	const longest = (text: string) => `${SITE}/${text.repeat(2000)}`.slice(0, MAX_URL_LENGTH);
@@ -66,7 +58,10 @@ describe("page result projection", () => {
 			options,
 			{ ...item, url: longest("u") },
 			{ ...fetchResult, contentType: `text/html; charset=${"c".repeat(5000)}` },
-			processed({ metadata: { title, description }, analysis: analyzeContent(text) }),
+			processed({
+				metadata: { title: metadataText(title), description: metadataText(description) },
+				analysis: analyzeContent(text),
+			}),
 		);
 		const event = {
 			type: "crawl.page",
@@ -84,47 +79,24 @@ describe("page result projection", () => {
 		[{ contentOnly: false }, "<main>Body</main>", 1],
 	] as const)("applies storage options %o", (override, expectedContent, expectedMedia) => {
 		const result = buildPageResult({ ...options, ...override }, item, fetchResult, processed());
-		expect(result.pageData.content).toBe(expectedContent);
-		expect(result.pageData.mediaCount).toBe(expectedMedia);
+		expect(result.page.content).toBe(expectedContent);
+		expect(result.page.mediaCount).toBe(expectedMedia);
 	});
 
-	test("publishes the bounded consumer-backed page projection", () => {
-		const result = buildPageResult(
-			options,
-			item,
-			fetchResult,
-			processed({
-				analysis: { wordCount: 2, readingTime: 1, language: "x".repeat(100) },
-			}),
-		);
+	test("publishes the consumer-backed page projection", () => {
+		const links = [{ url: "https://example.com/next", nofollow: false }];
+		const result = buildPageResult(options, item, fetchResult, processed({ links }));
 
 		expect(result.eventPayload).toMatchObject({
 			url: item.url,
 			title: "Metadata title",
 			description: "Metadata description",
-			details: { wordCount: 2, readingTime: 1 },
+			details: { wordCount: 2, readingTime: 1, language: "en" },
 		});
-		expect(
-			new TextEncoder().encode(result.eventPayload.details.language ?? "").byteLength,
-		).toBeLessThanOrEqual(PAGE_TEXT_LIMITS.languageBytes);
+		expect(result.page.discoveredLinkCount).toBe(1);
 		expectTypeOf(result.eventPayload).toEqualTypeOf<PageEventContent>();
-		expectTypeOf(result.pageData).toEqualTypeOf<CompletedPageData>();
+		expectTypeOf(result.page).toEqualTypeOf<CompletedPageData>();
 		expect(result.eventPayload).not.toHaveProperty("id");
-		expect(result.pageData).not.toHaveProperty("crawlId");
-	});
-
-	test("preserves page-level nofollow for link admission", () => {
-		const result = buildPageResult(
-			options,
-			item,
-			fetchResult,
-			processed({
-				metadata: { robots: "nofollow" },
-				links: [{ url: "https://example.com/blocked", nofollow: false }],
-			}),
-		);
-
-		expect(result.robotsDirectives.nofollow).toBe(true);
-		expect(result.pageData.discoveredLinkCount).toBe(1);
+		expect(result.page).not.toHaveProperty("crawlId");
 	});
 });
