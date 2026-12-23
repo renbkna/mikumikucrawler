@@ -14,6 +14,7 @@ import {
 } from "../../../shared/contracts/index.js";
 import { bytesToKilobytes } from "../../../shared/text.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "../../domain/crawl/UrlPolicy.js";
+import type { DurableStorageBudget } from "../DurableStorageBudget.js";
 import { canonicalizeStorageDateTime } from "../dateTime.js";
 import { sqlTextList } from "../sql.js";
 import type { createCrawlQueueRepo } from "./crawlQueueRepo.js";
@@ -151,12 +152,12 @@ function listBound(value: string, bound: "from" | "to"): Date {
 export function createCrawlRunRepo(
 	db: Database,
 	queue: Pick<ReturnType<typeof createCrawlQueueRepo>, "enqueue" | "clear">,
+	budget: Pick<DurableStorageBudget, "deleteRun">,
 ) {
 	const insertRun = db.prepare<never, [string, string, string]>(
 		"INSERT INTO crawl_runs (id, status, options_json) VALUES (?, ?, ?)",
 	);
 	const getRun = db.prepare<CrawlRunRow, [string]>("SELECT * FROM crawl_runs WHERE id = ? LIMIT 1");
-	const deleteRun = db.prepare<never, [string]>("DELETE FROM crawl_runs WHERE id = ?");
 	const clearDomainState = db.prepare<never, [string]>(
 		"DELETE FROM crawl_domain_state WHERE crawl_id = ?",
 	);
@@ -249,7 +250,7 @@ export function createCrawlRunRepo(
 			return requireById(id);
 		},
 		deleteRun(id: string): void {
-			deleteRun.run(id);
+			budget.deleteRun(id);
 		},
 		getById,
 		list(options: ListOptions): CrawlSummary[] {

@@ -121,22 +121,22 @@ export function createStorage(
 	prepareDatabasePath(databasePath);
 	const db = openCurrentDatabase(databasePath);
 	try {
+		const budget = new DurableStorageBudget(db, {
+			maxBytes: options.maxBytes ?? config.maxStorageBytes,
+			...(options.pageReservationBytes === undefined
+				? {}
+				: { pageReservationBytes: options.pageReservationBytes }),
+		});
 		const crawlQueue = createCrawlQueueRepo(db);
-		const pages = createPageRepo(db);
 		let closed = false;
 		return {
-			budget: new DurableStorageBudget(db, {
-				maxBytes: options.maxBytes ?? config.maxStorageBytes,
-				...(options.pageReservationBytes === undefined
-					? {}
-					: { pageReservationBytes: options.pageReservationBytes }),
-			}),
+			budget,
 			repos: {
-				crawlRuns: createCrawlRunRepo(db, crawlQueue),
+				crawlRuns: createCrawlRunRepo(db, crawlQueue, budget),
 				crawlQueue,
 				crawlItems: createCrawlItemPersistence(db),
 				crawlDomainState: createCrawlDomainStateRepo(db),
-				pages,
+				pages: createPageRepo(db),
 				search: createSearchRepo(db),
 			},
 			close(): void {

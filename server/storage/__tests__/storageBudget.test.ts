@@ -2,9 +2,14 @@ import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { persistPageFixture } from "../../__tests__/pageFixture.js";
 import { createCrawlOptionsFixture } from "../../__tests__/runtimeFixture.js";
-import { createInMemoryStorage, getTestDatabase } from "../../__tests__/storageFixture.js";
+import {
+	createDatabaseFile,
+	createInMemoryStorage,
+	createStorageFixture,
+	getTestDatabase,
+} from "../../__tests__/storageFixture.js";
 import { DurableStorageBudget, DurableStorageCapacityError } from "../DurableStorageBudget.js";
-import type { Storage } from "../db.js";
+import type { CreateStorageOptions, Storage } from "../db.js";
 
 const PAGE_BYTES = 4096;
 let storage: Storage;
@@ -42,6 +47,17 @@ function filledBudget(used = 2 / 3) {
 				pagesScanned: 0,
 			}),
 	};
+}
+
+/** Saves more pages than fit in any limit used here. */
+function fillUp() {
+	const { target } = storage.repos.crawlRuns.createRun("filling", createCrawlOptionsFixture());
+	for (let n = 0; n < 500; n++)
+		persistPageFixture(storage, {
+			crawlId: "filling",
+			url: `${target}${n}`,
+			mainContent: "x".repeat(PAGE_BYTES),
+		});
 }
 
 const finds = (id: string) => storage.repos.search.search(id, id, 1).count === 1;
@@ -139,6 +155,43 @@ test("making room skips a run whose runtime still settles and undoes a failed ad
 
 	budget.reserve("next", { maxPages: 1, pagesScanned: 0 });
 	expect(savedRuns()).toEqual(["settling"]);
+});
+
+test("a database above a lowered limit can be emptied by hand, and then the limit holds", () => {
+	using file = createDatabaseFile();
+	const restart = (options: CreateStorageOptions) => {
+		storage.close();
+		storage = createStorageFixture(file.path, options);
+	};
+	restart({});
+	const ids = ["first", "second", "third"];
+	for (const id of ids) saveRun(id, "completed");
+	restart({ maxBytes: Math.ceil(storage.budget.usage().usedBytes / 2) });
+
+	for (const [index, id] of ids.entries()) {
+		storage.repos.crawlRuns.deleteRun(id);
+		expect(ids.filter(finds)).toEqual(ids.slice(index + 1));
+	}
+	expect(fillUp).toThrow("database or disk is full");
+});
+
+test("a database above a lowered limit makes room for the next crawl", () => {
+	for (const id of ["first", "second", "third"]) saveRun(id, "completed");
+	const { budget, reserve } = filledBudget(2);
+	reserve(0.7);
+	const { maxBytes, reservedBytes, usedBytes } = budget.usage();
+	expect(usedBytes + reservedBytes).toBeLessThanOrEqual(maxBytes);
+});
+
+test("a refused crawl does not leave a full database with a higher limit", () => {
+	saveRun("paused", "paused");
+	for (const id of ["first", "second"]) saveRun(id, "completed");
+	const { budget, reserve } = filledBudget(1);
+	expect(() => reserve(0.9)).toThrow(DurableStorageCapacityError);
+	expect(savedRuns()).toEqual(["first", "paused", "second"]);
+
+	expect(fillUp).toThrow("database or disk is full");
+	expect(budget.usage().usedBytes).toBeLessThanOrEqual(budget.usage().maxBytes);
 });
 
 test("concurrent reservations replace their own allowance and keep prior capacity on rollback", () => {

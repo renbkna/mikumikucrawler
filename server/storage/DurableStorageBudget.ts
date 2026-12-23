@@ -3,6 +3,8 @@ import { TERMINAL_CRAWL_STATUS_VALUES } from "../../shared/contracts/index.js";
 import { sqlTextList } from "./sql.js";
 
 const DEFAULT_DURABLE_PAGE_RESERVATION_BYTES = 8 * 1024 * 1024;
+/** The most pages SQLite can address. */
+const NO_PAGE_LIMIT = 0xffff_fffe;
 
 export class DurableStorageCapacityError extends Error {
 	constructor(
@@ -39,12 +41,13 @@ function readPageMetric(
 	return value;
 }
 
-/** Owns process-wide durable capacity reservations and terminal-run retention. */
+/** Owns the size of the database: its limit, the room promised to crawls, and what is deleted for it. */
 export class DurableStorageBudget {
 	private readonly reservations = new Map<string, number>();
 	private readonly maxBytes: number;
 	private readonly pageReservationBytes: number;
 	private readonly pageSize: number;
+	private readonly pageLimit: number;
 
 	constructor(
 		private readonly db: Database,
@@ -62,10 +65,13 @@ export class DurableStorageBudget {
 		this.maxBytes = options.maxBytes;
 		this.pageReservationBytes = pageReservationBytes;
 		this.pageSize = readPageMetric(db, "page_size");
-		const currentPageCount = readPageMetric(db, "page_count");
-		const configuredPageLimit = Math.max(Math.floor(this.maxBytes / this.pageSize), 1);
-		const hardPageLimit = Math.max(configuredPageLimit, currentPageCount);
-		db.query(`PRAGMA max_page_count = ${hardPageLimit}`).get();
+		this.pageLimit = Math.max(Math.floor(this.maxBytes / this.pageSize), 1);
+		this.limitPages(this.pageLimit);
+	}
+
+	/** SQLite takes the present size of the database instead if that is larger. */
+	private limitPages(pages: number): void {
+		this.db.run(`PRAGMA max_page_count = ${pages}`);
 	}
 
 	private reservedBytes(excludingCrawlId?: string): number {
@@ -117,12 +123,17 @@ export class DurableStorageBudget {
 		// Earlier removals can have left enough space in the search index. Look there before a saved
 		// crawl is removed for good. The rewrite changes no content, so it outlives a refusal.
 		if (shortfall() > 0) this.compactSearchIndex();
-		this.db.transaction(() => {
-			while (shortfall() > 0 && this.deleteOldestFinishedRun(crawlId));
-			if (shortfall() > 0) this.compactSearchIndex();
-			if (shortfall() > 0) throw capacityError();
-			establish();
-		})();
+		try {
+			this.db.transaction(() => {
+				while (shortfall() > 0 && this.deleteOldestFinishedRun(crawlId));
+				if (shortfall() > 0) this.compactSearchIndex();
+				if (shortfall() > 0) throw capacityError();
+				establish();
+			})();
+		} finally {
+			// A refusal takes the deletions back, and with them the size that raised the limit.
+			this.limitPages(this.pageLimit);
+		}
 
 		// Zero bytes still protects a settling runtime until its owner releases it.
 		this.reservations.set(crawlId, requestedBytes);
@@ -141,8 +152,22 @@ export class DurableStorageBudget {
 			.all(excludingCrawlId);
 		const oldest = finished.find(({ id }) => !this.reservations.has(id));
 		if (!oldest) return false;
-		this.db.query("DELETE FROM crawl_runs WHERE id = ?").run(oldest.id);
+		this.deleteRun(oldest.id);
 		return true;
+	}
+
+	/**
+	 * Deletes a crawl with everything saved for it. The limit does not apply meanwhile: the search
+	 * index writes its new state before it drops the old one, which can take more room than a full
+	 * database has. Nothing could ever make room there again.
+	 */
+	deleteRun(crawlId: string): void {
+		this.limitPages(NO_PAGE_LIMIT);
+		try {
+			this.db.query("DELETE FROM crawl_runs WHERE id = ?").run(crawlId);
+		} finally {
+			this.limitPages(this.pageLimit);
+		}
 	}
 
 	/**
