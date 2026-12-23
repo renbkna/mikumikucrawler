@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { PAGE_TEXT_LIMITS } from "../../../shared/contracts/index.js";
 import type { SearchResult } from "../../../shared/contracts/search.js";
+import { LINE_BREAK_MARK, withoutLineBreakMarks } from "../../../shared/text.js";
 
 /** A letter or digit that continues a word. Scripts written without spaces have no such rule. */
 const WORD_PART =
@@ -24,7 +25,8 @@ interface SearchTerm {
 function parseTerms(text: string): SearchTerm[] {
 	// FTS5 treats NUL as the end of its MATCH expression. In indexed
 	// text it separates tokens, just like whitespace.
-	const terms = [...new Set(text.split(/[\s\0]+/).filter(Boolean))].map((term) => ({
+	const written = withoutLineBreakMarks(text).split(/[\s\0]+/);
+	const terms = [...new Set(written.filter(Boolean))].map((term) => ({
 		term,
 		word: INDEXED_TEXT.exec(term)?.[0],
 	}));
@@ -33,7 +35,9 @@ function parseTerms(text: string): SearchTerm[] {
 	return (words.length > 0 ? words : terms).map(({ term, word = term }) => ({
 		indexed: `"${term.replaceAll('"', '""')}"*`,
 		literal: new RegExp(
-			`${STARTS_WITH_WORD_PART.test(word) ? `(?<!${WORD_PART})` : ""}${RegExp.escape(word)}`,
+			(STARTS_WITH_WORD_PART.test(word) ? `(?<!${WORD_PART})` : "") +
+				// JSON is saved as received, and crawls of version 2.0.0 kept the marks of every page.
+				Array.from(word, (character) => RegExp.escape(character)).join(`${LINE_BREAK_MARK}*`),
 			"iv",
 		),
 	}));

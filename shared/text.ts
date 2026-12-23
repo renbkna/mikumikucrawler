@@ -12,6 +12,17 @@ export function truncateUtf8Text(value: string, maximumBytes: number): string {
 	return read === value.length ? value : decoder.decode(buffer.subarray(0, written));
 }
 
+/**
+ * Soft hyphen, zero width space, word joiner and its older form. They only say where a line may
+ * break. Readers don't see them, and search would take a word with one for two words.
+ */
+export const LINE_BREAK_MARK = "[\\u00AD\\u200B\\u2060\\uFEFF]";
+const LINE_BREAK_MARKS = new RegExp(LINE_BREAK_MARK, "g");
+
+export function withoutLineBreakMarks(text: string): string {
+	return text.replace(LINE_BREAK_MARKS, "");
+}
+
 export function bytesToKilobytes(bytes: number): number {
 	if (!Number.isSafeInteger(bytes) || bytes < 0) {
 		throw new Error("Byte count must be a non-negative safe integer");

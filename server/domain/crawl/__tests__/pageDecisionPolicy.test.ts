@@ -11,6 +11,7 @@ import {
 describe("page decision policy", () => {
 	test("requires readable content for HTML but preserves explicit non-HTML representations", () => {
 		expect(hasUsablePageContent("text/html", "   ")).toBe(false);
+		expect(hasUsablePageContent("text/html", "\u200B")).toBe(false);
 		expect(hasUsablePageContent("text/html", "article")).toBe(true);
 		for (const label of ["Loading", "Loading…", "loading . . .", "Loading..."]) {
 			expect(hasUsablePageContent("text/html", label)).toBe(false);

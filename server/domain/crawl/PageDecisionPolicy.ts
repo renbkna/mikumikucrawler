@@ -1,4 +1,5 @@
 import { documentKind } from "../../../shared/documentKind.js";
+import { withoutLineBreakMarks } from "../../../shared/text.js";
 import { config } from "../../config/env.js";
 import { SOFT_404_CONSTANTS } from "../../constants.js";
 
@@ -96,7 +97,7 @@ export function isClientErrorShell(title: string, mainContent: string): boolean 
 
 /** Readiness and indexing must agree, including when a spinner splits dots across DOM nodes. */
 export function hasReadableHtmlText(text: string): boolean {
-	const value = text.trim();
+	const value = withoutLineBreakMarks(text).trim();
 	return value.length > 0 && !/^loading(?:\s*…|(?:\s*\.)+)?$/iu.test(value);
 }
 

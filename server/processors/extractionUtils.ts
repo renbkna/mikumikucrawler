@@ -6,7 +6,7 @@ import {
 	resolveDocumentBase,
 } from "../../shared/links.js";
 import { hiddenInlineStyle, INACTIVE_CONTENT } from "../../shared/reading.js";
-import { truncateUtf8Text } from "../../shared/text.js";
+import { truncateUtf8Text, withoutLineBreakMarks } from "../../shared/text.js";
 import { normalizeCanonicalHttpUrl } from "../../shared/url.js";
 import { config } from "../config/env.js";
 import type { Logger } from "../config/logging.js";
@@ -69,7 +69,8 @@ function chooseMainContentCandidate(
 }
 
 function cleanMetadataValue(value: string | undefined): string {
-	return truncateUtf8Text(value?.trim() ?? "", PAGE_TEXT_LIMITS.metadataValueBytes);
+	const text = withoutLineBreakMarks(value ?? "").trim();
+	return truncateUtf8Text(text, PAGE_TEXT_LIMITS.metadataValueBytes);
 }
 
 /** A title on one line, as document.title reads it. Non-breaking spaces stay. */
@@ -81,8 +82,8 @@ function asciiLower(value: string): string {
 	return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
 }
 
-export function cleanText(text: string | null | undefined): string {
-	return text ? text.replaceAll(/\s+/g, " ").trim() : "";
+export function cleanText(text: string): string {
+	return withoutLineBreakMarks(text).replaceAll(/\s+/g, " ").trim();
 }
 
 export function extractMainContent(cheerioInstance: CheerioAPI): string {

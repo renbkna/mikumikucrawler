@@ -96,6 +96,16 @@ describe("words in text with spaces", () => {
 	});
 });
 
+test("a saved text that kept its line break marks is found with and without them", () => {
+	savePage("json", {
+		contentType: "application/json",
+		mainContent: '{"a":"Bundes\u00ADregierung"}',
+	});
+	savePage("other", "Die Bundes Regierung");
+	for (const word of ["Bundesregierung", "Bundes\u00ADregierung", "bundesreg"])
+		expect(search(word).names, word).toEqual(["json"]);
+});
+
 test("symbols are searched literally, but add nothing to a search for words", () => {
 	savePage("percent", "50% of all pages");
 	savePage("underscore", "a snake_case name");
