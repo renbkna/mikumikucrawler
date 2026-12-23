@@ -195,57 +195,21 @@ describe("CrawlState", () => {
 			expect(state.isStopRequested).toBe(false);
 		});
 
-		test("a restored skip resets the restored failure streak", () => {
+		test("failures from before a pause do not count towards the next stop", () => {
 			const state = new CrawlState(makeOptions({ maxPages: 100 }), {
-				initialCounters: makeCounters(0, 19, 1),
+				initialCounters: makeCounters(0, 25),
 			});
-
-			state.restoreTerminals([
-				...Array.from({ length: 19 }, (_, index) => ({
-					url: `https://a.example/restored-fail-${index}`,
-					outcome: "failure" as const,
-					chargedDomain: "a.example",
-				})),
-				{ url: "https://a.example/restored-skip", outcome: "skip", chargedDomain: "a.example" },
-			]);
-			complete(state, "https://a.example/fail-after-restored-skip", "failure");
-
-			expect(state.isStopRequested).toBe(false);
-		});
-
-		test("restored failures preserve the circuit breaker streak across resume", () => {
-			const state = new CrawlState(makeOptions({ maxPages: 100 }), {
-				initialCounters: makeCounters(0, 19),
-			});
-
 			state.restoreTerminals(
-				Array.from({ length: 19 }, (_, index) => ({
+				Array.from({ length: 25 }, (_, index) => ({
 					url: `https://a.example/restored-fail-${index}`,
 					outcome: "failure" as const,
 					chargedDomain: "a.example",
 				})),
 			);
+			for (let i = 0; i < 19; i++) complete(state, `https://a.example/fail-${i}`, "failure");
 			expect(state.isStopRequested).toBe(false);
 
-			complete(state, "https://a.example/fail-after-resume", "failure");
-			expect(state.isStopRequested).toBe(true);
-			expect(state.stopReason).toContain("Circuit breaker");
-		});
-
-		test("restored failures trip the circuit breaker when resume starts at the threshold", () => {
-			const state = new CrawlState(makeOptions({ maxPages: 100 }), {
-				initialCounters: makeCounters(0, 20),
-			});
-
-			state.restoreTerminals(
-				Array.from({ length: 20 }, (_, index) => ({
-					url: `https://a.example/restored-threshold-${index}`,
-					outcome: "failure" as const,
-					chargedDomain: "a.example",
-				})),
-			);
-
-			expect(state.isStopRequested).toBe(true);
+			complete(state, "https://a.example/fail-19", "failure");
 			expect(state.stopReason).toBe("Circuit breaker tripped after 20 consecutive failures");
 		});
 	});
@@ -271,7 +235,7 @@ describe("CrawlState", () => {
 			expect(domainState.canAdmit("https://a.example/1", "a.example")).toBe(true);
 		});
 
-		test("restoration rejects mismatched outcomes before charging budgets or replaying failures", () => {
+		test("restoration rejects mismatched outcomes before charging budgets", () => {
 			const state = new CrawlState(makeOptions({ maxPages: 21, maxPagesPerDomain: 20 }), {
 				initialCounters: makeCounters(0, 19, 1),
 			});

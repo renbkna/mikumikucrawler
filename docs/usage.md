@@ -37,6 +37,9 @@ and clears the pending queue. you can still export saved pages.
 if the server can't save a crawl, for example because the disk is full, the run is
 interrupted with its queue. free some space, then resume it.
 
+a crawl also stops for good after 20 failed pages in a row. resuming a paused run
+starts that count again.
+
 if the launch response gets lost, retry with the same settings to reuse the crawl ID.
 if you edit the settings first, the app checks the earlier ID. if the earlier crawl
 is still active, the monitor opens it and keeps your edits for the next launch.

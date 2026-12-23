@@ -81,9 +81,10 @@ export class CrawlState {
 		return this.terminalUrls.has(url);
 	}
 
+	/** Failures before a pause say nothing about the site now, so they do not count towards a stop. */
 	restoreTerminals(records: readonly TerminalRecord[]): void {
 		const outcomes = { success: 0, failure: 0, skip: 0 };
-		const terminals = new Map<string, { outcome: TerminalOutcome; domain: string | null }>();
+		const terminals = new Map<string, { domain: string | null }>();
 		for (const { url, outcome, chargedDomain } of records) {
 			if (this.hasVisited(url) || this.pendingDomains.has(url) || terminals.has(url)) {
 				throw new Error(`Cannot restore duplicate terminal URL: ${url}`);
@@ -95,10 +96,7 @@ export class CrawlState {
 			if (chargedDomain !== null && !isCanonicalDomainBudgetKey(chargedDomain)) {
 				throw new Error(`Cannot restore invalid charged domain: ${chargedDomain}`);
 			}
-			terminals.set(url, {
-				outcome,
-				domain: chargedDomain,
-			});
+			terminals.set(url, { domain: chargedDomain });
 			outcomes[outcome]++;
 		}
 		if (records.length !== this.counters.pagesScanned) {
@@ -112,9 +110,8 @@ export class CrawlState {
 			throw new Error("Persisted terminal outcomes must match the durable counters");
 		}
 		this.restoreDomainCounts(terminals.values());
-		for (const [url, { outcome, domain }] of terminals) {
+		for (const [url, { domain }] of terminals) {
 			this.terminalUrls.add(url);
-			this.observeOutcome(outcome);
 			if (domain !== null) this.domainPageCounts.increment(domain);
 		}
 	}
