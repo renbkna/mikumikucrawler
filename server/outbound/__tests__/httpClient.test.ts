@@ -543,6 +543,84 @@ describe("outbound HTTP contract", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
+	describe("a URL that comes back in a redirect chain", () => {
+		/** A site whose answer depends on the whole request, as with logins and first visits. */
+		function site(answer: (request: { path: string; method: string; cookie: string }) => Response) {
+			const requests: string[] = [];
+			const fetchMock = async (url: string, init?: RequestInit) => {
+				const request = {
+					path: new URL(url).pathname,
+					method: init?.method ?? "GET",
+					cookie: new Headers(init?.headers).get("cookie") ?? "",
+				};
+				requests.push(`${request.method} ${request.path} ${request.cookie}`.trim());
+				return answer(request);
+			};
+			const resolver: Resolver = {
+				resolveHost: async () => ["93.184.216.34", "93.184.216.35"],
+				assertPublicHostname: async () => {},
+			};
+			return {
+				requests,
+				client: new PinnedHttpClient(resolver, fetchMock as unknown as typeof fetch),
+			};
+		}
+		const go = (location: string, status = 302, cookie?: string) =>
+			new Response(null, {
+				status,
+				headers: { location, ...(cookie ? { "set-cookie": cookie } : {}) },
+			});
+
+		test("is requested again with the cookie that the first answer set", async () => {
+			const { client, requests } = site(({ cookie }) =>
+				cookie ? new Response("welcome") : go("/", 302, "visitor=1; Path=/"),
+			);
+			const response = await client.fetch({ url: "https://example.com/" });
+			expect(await response.text()).toBe("welcome");
+			expect(requests).toEqual(["GET /", "GET / visitor=1"]);
+		});
+
+		test("is requested again after a session page set the cookie", async () => {
+			const { client, requests } = site(({ path, cookie }) => {
+				if (path === "/session") return go("/", 302, "session=1; Path=/");
+				return cookie ? new Response("welcome") : go("/session");
+			});
+			expect((await client.fetch({ url: "https://example.com/" })).status).toBe(200);
+			expect(requests).toEqual(["GET /", "GET /session", "GET / session=1"]);
+		});
+
+		test("is read after a form was posted to it", async () => {
+			const { client, requests } = site(({ method }) =>
+				method === "POST" ? go("/form", 303) : new Response("thanks"),
+			);
+			const body = new TextEncoder().encode("name=miku");
+			const response = await client.fetch({
+				url: "https://example.com/form",
+				method: "POST",
+				body,
+			});
+			expect(await response.text()).toBe("thanks");
+			expect(requests).toEqual(["POST /form", "GET /form"]);
+		});
+
+		test("ends at the hop limit when every answer sets a new cookie", async () => {
+			let visits = 0;
+			const { client, requests } = site(() => go("/", 302, `visit=${++visits}; Path=/`));
+			await expect(client.fetch({ url: "https://example.com/" })).rejects.toThrow(
+				"Too many redirects",
+			);
+			expect(requests).toHaveLength(11);
+		});
+
+		test("ends at once when a cookie changes nothing", async () => {
+			const { client, requests } = site(() => go("/", 302, "visitor=1; Path=/"));
+			await expect(client.fetch({ url: "https://example.com/" })).rejects.toThrow(
+				"Redirect loop detected",
+			);
+			expect(requests).toEqual(["GET /", "GET / visitor=1"]);
+		});
+	});
+
 	test("fails after the maximum redirect hop count", async () => {
 		const resolver: Resolver = {
 			resolveHost: async () => ["93.184.216.34"],

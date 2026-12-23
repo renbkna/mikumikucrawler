@@ -178,7 +178,7 @@ export class PinnedHttpClient implements HttpClient {
 
 	async fetch(request: HttpClientRequest): Promise<Response> {
 		request.signal?.throwIfAborted();
-		const seenUrls = new Set<string>();
+		const sent = new Set<string>();
 		let currentUrl = normalizeOutboundUrl(request.url);
 		let redirectCount = 0;
 		let method: string = request.method ?? "GET";
@@ -201,10 +201,14 @@ export class PinnedHttpClient implements HttpClient {
 
 		for (;;) {
 			request.signal?.throwIfAborted();
-			if (seenUrls.has(currentUrl)) {
+			// Sites redirect to the same URL to set a cookie or after a form. Only the same request
+			// again would get the same answer again.
+			const cookie = await cookieJar.getCookieString(currentUrl);
+			const identity = `${method} ${currentUrl} ${cookie}`;
+			if (sent.has(identity)) {
 				throw new Error(`Redirect loop detected for ${currentUrl}`);
 			}
-			seenUrls.add(currentUrl);
+			sent.add(identity);
 
 			const url = new URL(currentUrl);
 			const addresses = await this.resolver.resolveHost(url.hostname, {
@@ -221,7 +225,6 @@ export class PinnedHttpClient implements HttpClient {
 				const isIpv6 = address.includes(":");
 				pinnedUrl.hostname = isIpv6 ? `[${address}]` : address;
 
-				const cookie = await cookieJar.getCookieString(currentUrl);
 				const requestHeaders = new Headers(headers);
 				if (cookie) requestHeaders.set("cookie", cookie);
 				requestHeaders.set("host", url.port ? `${url.hostname}:${url.port}` : url.hostname);
