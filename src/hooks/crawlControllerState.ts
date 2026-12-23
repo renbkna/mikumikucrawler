@@ -162,7 +162,7 @@ const ACTIVE_PHASE_ORDER: Record<ActiveRunPhase, number> = {
 	stopping: 3,
 };
 
-/** A run only moves forward, so evidence of an earlier active phase never takes a later one back. */
+/** Within one run, evidence of an earlier active phase never takes a later one back. */
 function advancePhase(current: RunPhase, next: ActiveRunPhase): RunPhase {
 	return isActiveRunPhase(current) && ACTIVE_PHASE_ORDER[current] > ACTIVE_PHASE_ORDER[next]
 		? current
@@ -199,9 +199,17 @@ function synchronizeCrawlSummary(
 	crawl: CrawlRecoverySnapshot["crawl"],
 ): CrawlControllerState {
 	if (isTerminalRunPhase(state.runPhase)) return state;
-	if (crawl.eventSequence < state.lastSequence) return state;
 	const runPhase = runPhaseFromCrawlStatus(crawl.status);
+	if (crawl.eventSequence < state.lastSequence) {
+		// Later events outdate the counters, but not a stop: only a settlement ends one.
+		return isActiveRunPhase(state.runPhase) && isActiveRunPhase(runPhase)
+			? { ...state, runPhase: advancePhase(state.runPhase, runPhase) }
+			: state;
+	}
 	const snapshotSettled = !isActiveRunPhase(runPhase);
+	// Status changes share the sequence of the last event. A snapshot past it is newer than
+	// everything here, so an earlier phase in it belongs to a later run of this crawl.
+	const isNewer = crawl.eventSequence > state.lastSequence;
 
 	const stats = snapshotSettled
 		? crawl.counters
@@ -212,7 +220,7 @@ function synchronizeCrawlSummary(
 		stopReason: crawl.stopReason,
 		queueStats: retainedQueueStats(state, stats, runPhase),
 		stats,
-		runPhase: snapshotSettled ? runPhase : advancePhase(state.runPhase, runPhase),
+		runPhase: snapshotSettled || isNewer ? runPhase : advancePhase(state.runPhase, runPhase),
 		pendingCommand: snapshotSettled ? afterSettlement(state.pendingCommand) : state.pendingCommand,
 		lastSequence: crawl.eventSequence,
 	};
@@ -406,7 +414,8 @@ function applySseEvent(
 				state: appendLog(
 					{
 						...nextStateBase,
-						runPhase: advancePhase(state.runPhase, "running"),
+						// No snapshot shows a run stopping before this event, so a later phase here is left from an earlier run.
+						runPhase: "running",
 						stopReason: null,
 					},
 					resume
@@ -598,33 +607,29 @@ function reduceState(
 	}
 }
 
+/** The answer to a stop can get lost although the server accepted it. The phase then proves it. */
+function isStopInEffect(kind: CommandKind, runPhase: RunPhase): boolean {
+	if (kind === "stop") return runPhase === "pausing" || !isActiveRunPhase(runPhase);
+	return kind === "forceStop" && (runPhase === "stopping" || isTerminalRunPhase(runPhase));
+}
+
 function applyCommandFailed(
 	state: CrawlControllerState,
 	action: Extract<CrawlControllerAction, { type: "commandFailed" }>,
 ): ControllerStateTransition {
 	if (state.pendingCommand !== action.kind) return withoutEffects(state);
-	const snapshot = action.recoveredSnapshot;
-	const recoveredCrawl =
-		snapshot?.crawl.id === state.activeCrawlId && snapshot.crawl.eventSequence >= state.lastSequence
-			? snapshot.crawl
-			: undefined;
-	const recoveredState = snapshot ? synchronizeSnapshot(state, snapshot) : state;
-	const recoveredCommandAccepted =
-		recoveredCrawl !== undefined &&
-		((action.kind === "stop" &&
-			(recoveredCrawl.status === "pausing" || !isActiveCrawlStatus(recoveredCrawl.status))) ||
-			(action.kind === "forceStop" &&
-				(recoveredCrawl.status === "stopping" || isTerminalCrawlStatus(recoveredCrawl.status))));
-
+	const next = action.recoveredSnapshot
+		? synchronizeSnapshot(state, action.recoveredSnapshot)
+		: state;
 	return {
 		state: {
-			...recoveredState,
+			...next,
 			resumableSessions: isSavedMutation(action.kind)
-				? { ...state.resumableSessions, error: action.error }
-				: recoveredState.resumableSessions,
+				? { ...next.resumableSessions, error: action.error }
+				: next.resumableSessions,
 			pendingCommand: null,
 		},
-		effects: recoveredCommandAccepted
+		effects: isStopInEffect(action.kind, next.runPhase)
 			? []
 			: [{ type: "toast", level: "error", message: action.error }],
 	};

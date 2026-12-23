@@ -511,6 +511,60 @@ describe("crawl controller state", () => {
 		expect(getCrawlCommandAvailability(stopping).canForceStop).toBe(false);
 	});
 
+	test.each([
+		["stop", "pausing"],
+		["forceStop", "stopping"],
+	] as const)(
+		"an accepted %s stays %s when live events overtake the snapshot that proves it",
+		(kind, status) => {
+			const pending = reduce(active({ lastSequence: 5, stats: counters(4) }), {
+				type: "commandStarted",
+				kind,
+			}).state;
+			const { state, effects } = reduce(pending, {
+				type: "commandFailed",
+				kind,
+				error: "The request timed out",
+				recoveredSnapshot: {
+					crawl: summary({ status, eventSequence: 3, counters: counters(2) }),
+					pages: [],
+					results: [],
+					pageCount: 0,
+				},
+			});
+			expect(displayedRunPhase(state)).toBe(status);
+			expect(effects).toEqual([]);
+			expect(getCrawlCommandAvailability(state).canPause).toBe(false);
+			expect(state).toMatchObject({ lastSequence: 5, stats: counters(4) });
+		},
+	);
+
+	test("a late snapshot from before the pause cannot bring back an active phase", () => {
+		const paused = active({ runPhase: "paused", lastSequence: 6 });
+		const late = reduce(paused, recovered({ status: "pausing", eventSequence: 5 })).state;
+		expect(late.runPhase).toBe("paused");
+	});
+
+	test.each<[string, CrawlControllerAction]>([
+		["snapshot", recovered({ status: "running", eventSequence: 9 })],
+		[
+			"started event",
+			{
+				type: "sseEventReceived",
+				envelope: event(
+					"crawl.started",
+					{ target: options.target, resume: true, dynamicRendering: false },
+					9,
+				),
+			},
+		],
+	])("a %s shows that another tab paused and resumed the crawl", (_, evidence) => {
+		const pausing = reduce(active(), recovered({ status: "pausing", eventSequence: 4 })).state;
+		const resumed = reduce(pausing, evidence).state;
+		expect(displayedRunPhase(resumed)).toBe("running");
+		expect(getCrawlCommandAvailability(resumed).canPause).toBe(true);
+	});
+
 	test("a stale stop recovery cannot settle a newer run", () => {
 		const state = active({ lastSequence: 10, pendingCommand: "stop" });
 		const { state: next, effects } = reduce(state, {
