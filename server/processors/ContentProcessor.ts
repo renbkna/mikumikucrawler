@@ -20,7 +20,7 @@ export async function processContent(
 		const kind = documentKind(contentType);
 		if (kind === "html") {
 			const source = typeof content === "string" ? content : content.toString();
-			processed = await extractDocument({ kind, source, url, countMedia }, signal);
+			processed = await extractDocument({ kind, source, url, contentType, countMedia }, signal);
 		} else if (kind === "json") {
 			processed = processJson(content);
 		} else if (kind === "pdf") {

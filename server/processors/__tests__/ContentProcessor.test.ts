@@ -60,7 +60,7 @@ describe("ContentProcessor dispatch contract", () => {
 			using scan = spyOn(extraction, "extractMediaCount");
 			const source = '<main>Article</main><img src="/photo.png"><a href="/more">More</a>';
 			const url = "https://example.com/";
-			const expected = extractHtml({ source, url, countMedia });
+			const expected = extractHtml({ source, url, contentType: "text/html", countMedia });
 			expect(scan).toHaveBeenCalledTimes(countMedia ? 1 : 0);
 			const result = await processContent(source, url, "text/html", { countMedia }, silentLogger);
 			expect(result).toEqual({ type: "processed", content: expected });
@@ -133,6 +133,36 @@ describe("ContentProcessor dispatch contract", () => {
 		expect(result.mainContent).toBe("XHTML content");
 		expect(result.links.map((link) => link.url)).toEqual(["https://example.com/next"]);
 		expect(result.analysis.wordCount).toBeGreaterThan(0);
+	});
+
+	describe("XHTML is read as the XML it is", () => {
+		const url = "https://example.com/manual/";
+		const manual = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Manual</title><script src="/menu.js"/></head>
+<body><nav><svg><title>Logo</title></svg></nav><h1>Welcome</h1><p>Caf&eacute;&nbsp;guide</p><div/>
+<script><![CDATA[ if (a < b) run("hidden"); ]]></script><p><![CDATA[1 < 2]]></p>
+<p><a href="chapter">Chapter one</a></p></body></html>`;
+
+		test("self-closing elements end there, and entities and CDATA are text", async () => {
+			const result = await processOk(manual, url, "application/xhtml+xml; charset=utf-8");
+			expect(result.metadata.title).toBe("Manual");
+			expect(result.mainContent).toBe("Welcome Café guide 1 < 2 Chapter one");
+			expect(result.links.map((link) => link.url)).toEqual([`${url}chapter`]);
+		});
+
+		test("the same source sent as HTML follows the HTML rules", async () => {
+			const result = await processOk(manual, url, "text/html");
+			// There the slash means nothing, and the script swallows the page up to its next end tag.
+			expect(result.mainContent).toBe("Chapter one");
+		});
+
+		test("markup without a body falls back to the HTML rules", async () => {
+			const soup = "<title>Soup</title><p>One<p>Two <b>three";
+			const result = await processOk(soup, url, "application/xhtml+xml");
+			expect(result.metadata.title).toBe("Soup");
+			expect(result.mainContent).toBe("One Two three");
+		});
 	});
 
 	test("text and binary acquisitions have separate byte limits", () => {

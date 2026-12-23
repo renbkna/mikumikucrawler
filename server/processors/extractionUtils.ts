@@ -109,6 +109,10 @@ export function extractMainContent(cheerioInstance: CheerioAPI): string {
 			projection += node.data;
 			return;
 		}
+		if (node.type === "cdata") {
+			for (const child of node.children) append(child);
+			return;
+		}
 		if (node.type !== "tag" || skip.has(node) || hiddenInlineStyle(node.attribs.style ?? ""))
 			return;
 		const block = BLOCK_ELEMENTS.has(node.name);
@@ -252,11 +256,7 @@ export function extractMetadata(cheerioInstance: CheerioAPI): PageMetadata {
 	);
 	return {
 		title: truncateUtf8Text(
-			documentElements(cheerioInstance, "title")
-				.filter((_, element) => element.namespace === "http://www.w3.org/1999/xhtml")
-				.first()
-				.text()
-				.trim() ||
+			documentElements(cheerioInstance, "title:not(svg title)").first().text().trim() ||
 				cleanMetadataValue(
 					documentElements(cheerioInstance, 'meta[property="og:title"]').attr("content"),
 				) ||
