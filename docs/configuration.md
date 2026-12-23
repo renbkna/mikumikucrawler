@@ -47,7 +47,7 @@ a stable navigation menu can finish that wait early when there’s no loading
 indicator or empty main region. its links can be followed without saving
 the menu as an article. a loading label alone doesn't count as readable text. HTML with
 neither readable text nor links counts as a failure.
-page scripts can send `POST` and `PUT` requests.
+page scripts can send `POST` and `PUT` requests. pop-ups they open stay empty.
 
 ## links, retries and robots.txt
 

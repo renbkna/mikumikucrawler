@@ -1,5 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BrowserContextOptions, Page, Request, WebSocketRoute } from "playwright";
+import type {
+	BrowserContextOptions,
+	Frame,
+	Page,
+	Request,
+	Route,
+	WebSocketRoute,
+} from "playwright";
 import { documentKind } from "../../../../shared/documentKind.js";
 import { isOneOf } from "../../../../shared/isOneOf.js";
 import { normalizeHostname } from "../../../../shared/url.js";
@@ -167,7 +174,10 @@ function shouldSkipSecurityValidation(url: string): boolean {
 	return url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("about:");
 }
 
-/** A browser request paused until the crawler answers it, whichever protocol client paused it. */
+/**
+ * A browser request paused until the crawler answers it, whichever protocol client paused it.
+ * Nobody awaits the callback that answers, so an answer never rejects: see `settleAnswer`.
+ */
 export interface PausedRoute {
 	request(): Pick<
 		Request,
@@ -182,6 +192,20 @@ export interface PausedRoute {
 	abort(): Promise<void>;
 	continue(): Promise<void>;
 }
+
+/** Chromium refuses an answer only once the request was cancelled or its page closed. */
+const settleAnswer = (answer: Promise<unknown>): Promise<void> =>
+	answer.then(
+		() => undefined,
+		() => undefined,
+	);
+
+const pausedByPlaywright = (route: Route): PausedRoute => ({
+	request: () => route.request(),
+	fulfill: (response) => settleAnswer(route.fulfill(response)),
+	abort: () => settleAnswer(route.abort()),
+	continue: () => settleAnswer(route.continue()),
+});
 
 function createRouteFulfillHeaders(headers: Headers): Record<string, string> {
 	const fulfilledHeaders = new Headers(headers);
@@ -419,13 +443,7 @@ async function routeRedirectedDocuments(
 ): Promise<void> {
 	const session = await page.context().newCDPSession(page);
 	session.on("Fetch.requestPaused", ({ requestId, redirectedRequestId, request, resourceType }) => {
-		// Chromium refuses an answer once the request was cancelled or the page closed.
-		const settle = (answer: Promise<unknown>) =>
-			answer.then(
-				() => undefined,
-				() => undefined,
-			);
-		const pass = () => settle(session.send("Fetch.continueRequest", { requestId }));
+		const pass = () => settleAnswer(session.send("Fetch.continueRequest", { requestId }));
 		if (redirectedRequestId === undefined) {
 			void pass();
 			return;
@@ -444,7 +462,7 @@ async function routeRedirectedDocuments(
 				frame: () => page.mainFrame(),
 			}),
 			fulfill: ({ status, headers, body }) =>
-				settle(
+				settleAnswer(
 					session.send("Fetch.fulfillRequest", {
 						requestId,
 						responseCode: status,
@@ -454,13 +472,28 @@ async function routeRedirectedDocuments(
 						...(body ? { body: body.toString("base64") } : {}),
 					}),
 				),
-			abort: () => settle(session.send("Fetch.failRequest", { requestId, errorReason: "Failed" })),
+			abort: () =>
+				settleAnswer(session.send("Fetch.failRequest", { requestId, errorReason: "Failed" })),
 			continue: pass,
 		});
 	});
 	await session.send("Fetch.enable", {
 		patterns: [{ urlPattern: "*", resourceType: "Document" }],
 	});
+}
+
+/**
+ * The crawled page's frame that sent a request. Undefined for a pop-up: Playwright has no page
+ * for its first request yet, and another page for the later ones.
+ */
+function requestingFrame(request: ReturnType<PausedRoute["request"]>, page: Page) {
+	let frame: Frame;
+	try {
+		frame = request.frame();
+	} catch {
+		return undefined;
+	}
+	return frame.page() === page ? frame : undefined;
 }
 
 export interface PinnedBrowserPageOptions {
@@ -474,7 +507,10 @@ export interface PinnedBrowserPageOptions {
 	authorizeDocumentDestination?: DestinationAuthorizer;
 }
 
-/** Answers every request of the page and its context through the pinned client. */
+/**
+ * Answers every request of the page through the pinned client. A pop-up gets nothing: its text is
+ * never read, and its address was never checked against the crawl's rules.
+ */
 export async function configurePinnedBrowserPage(
 	page: Page,
 	{
@@ -503,15 +539,10 @@ export async function configurePinnedBrowserPage(
 	const admitSubrequest = createDynamicSubrequestAdmission();
 	const handle = async (route: PausedRoute): Promise<void> => {
 		const request = route.request();
+		const frame = requestingFrame(request, page);
+		if (!frame) return route.abort();
 		// Documents in other frames are subrequests, not the crawled document.
-		let isMainDocument = request.resourceType() === "document";
-		if (isMainDocument) {
-			try {
-				isMainDocument = request.frame() === mainFrame;
-			} catch {
-				isMainDocument = false;
-			}
-		}
+		const isMainDocument = request.resourceType() === "document" && frame === mainFrame;
 		if (isMainDocument) {
 			budget = createDynamicRouteBudget();
 			onDocumentStatus?.(0);
@@ -538,7 +569,7 @@ export async function configurePinnedBrowserPage(
 			await route.abort();
 		}
 	};
-	await context.route("**/*", handle);
+	await context.route("**/*", (route) => handle(pausedByPlaywright(route)));
 	await routeRedirectedDocuments(page, handle);
 	await context.routeWebSocket("**/*", abortWebSocketRoute);
 }

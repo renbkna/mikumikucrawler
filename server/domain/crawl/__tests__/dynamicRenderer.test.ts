@@ -25,7 +25,8 @@ import {
 	fulfillRouteWithPinnedHttpClient,
 } from "../rendering/pinnedBrowserNetwork.js";
 
-const mainFrame = {} as Frame;
+const crawledPage = { mainFrame: () => mainFrame } as unknown as Page;
+const mainFrame = { page: () => crawledPage } as unknown as Frame;
 const createCdpSession = async () => ({ on: () => {}, send: async () => {} });
 
 async function captureRouteHandler(options: Parameters<typeof configurePinnedBrowserPage>[1]) {
@@ -38,8 +39,8 @@ async function captureRouteHandler(options: Parameters<typeof configurePinnedBro
 		}),
 		routeWebSocket: mock(async () => undefined),
 	};
-	const page = { context: () => context, mainFrame: () => mainFrame } as unknown as Page;
-	await configurePinnedBrowserPage(page, options);
+	crawledPage.context = () => context as unknown as BrowserContext;
+	await configurePinnedBrowserPage(crawledPage, options);
 	if (!handler) throw new Error("Expected browser route handler");
 	return handler;
 }
@@ -52,7 +53,7 @@ function createRoute(input: {
 	resourceType?: string;
 	headers?: Record<string, string>;
 	postData?: Buffer;
-	frame?: Frame;
+	frame?: () => Frame;
 }) {
 	const calls = {
 		abort: mock(async () => undefined),
@@ -66,7 +67,7 @@ function createRoute(input: {
 			resourceType: () => input.resourceType ?? "document",
 			headers: () => input.headers ?? {},
 			postDataBuffer: () => input.postData ?? null,
-			frame: () => input.frame ?? mainFrame,
+			frame: input.frame ?? (() => mainFrame),
 		}),
 		abort: calls.abort,
 		continue: calls.continue,
@@ -433,8 +434,32 @@ describe("dynamic renderer network contract", () => {
 		expect((await load("https://after.example/app.js", "script")).fulfill).toHaveBeenCalledTimes(1);
 	});
 
+	test("a pop-up is refused, and a browser that is already gone cannot fail the refusal", async () => {
+		const fetch = mock(async () => new Response("must not run"));
+		const handler = await captureRouteHandler({ httpClient: { fetch } });
+		const otherPage = { page: () => ({}) } as unknown as Frame;
+		const frames = [
+			() => otherPage,
+			// Playwright throws for the first request of a pop-up, whose page does not exist yet.
+			() => {
+				throw new Error("Frame for this navigation request is not available");
+			},
+		];
+		for (const frame of frames) {
+			const { route } = createRoute({ url: "https://example.com/popup", frame });
+			const abort = mock(async () => {
+				throw new Error("Target page, context or browser has been closed");
+			});
+			route.abort = abort;
+			// Playwright ignores what the callback returns, so a rejection would end the process.
+			await handler(route);
+			expect(abort).toHaveBeenCalledTimes(1);
+		}
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
 	test("keeps iframe documents out of main-document policy and result ownership", async () => {
-		const childFrame = {} as Frame;
+		const childFrame = { page: () => crawledPage } as unknown as Frame;
 		const fetch = mock(async (request: Parameters<HttpClient["fetch"]>[0]) => {
 			await request.authorize?.(request.url);
 			return new Response("<html>frame</html>", { headers: { "content-type": "text/html" } });
@@ -451,7 +476,7 @@ describe("dynamic renderer network contract", () => {
 			createRoute({
 				url: "https://frame.example/embed",
 				resourceType: "document",
-				frame: childFrame,
+				frame: () => childFrame,
 			}).route,
 		);
 
@@ -1356,11 +1381,11 @@ const songSnapshot = {
 
 // Exercise the real renderer and route handler. Only the Playwright page and transport are simulated.
 async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
-	const frame = {} as Frame;
+	const frame = { page: () => page } as unknown as Frame;
 	let handle: ((route: Route) => Promise<void>) | undefined;
 	const route = async (url: string, method = "GET", abort?: () => Promise<void>) => {
 		if (!handle) throw new Error("Missing document route");
-		const { route } = createRoute({ url, method, frame });
+		const { route } = createRoute({ url, method, frame: () => frame });
 		if (abort) route.abort = abort;
 		await handle(route);
 	};

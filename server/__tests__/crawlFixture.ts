@@ -97,6 +97,27 @@ export function startScenario(routes: SiteRoutes, storage: Storage = createInMem
 
 type Scenario = ReturnType<typeof startScenario>;
 
+/** Crawls the first page alone, with rendering on, and returns what was recorded and saved. */
+export async function renderOnce(routes: SiteRoutes, overrides: Partial<CrawlOptions> = {}) {
+	await using scenario = startScenario(routes);
+	const { manager, storage, requested } = scenario;
+	const id = crypto.randomUUID();
+	manager.create(
+		id,
+		crawlOptions({
+			dynamic: true,
+			respectRobots: false,
+			maxPages: 1,
+			crawlDepth: 1,
+			...overrides,
+		}),
+	);
+	await settled(storage, id, "completed", 25_000);
+	const [result] = storage.repos.crawlItems.listResults(id);
+	const [saved] = storage.repos.pages.iterateForExport(id);
+	return { result, text: saved?.content ?? null, requested };
+}
+
 export function storedPaths(storage: Storage, crawlId: string): string[] {
 	return Array.from(
 		storage.repos.pages.iterateForExport(crawlId),
