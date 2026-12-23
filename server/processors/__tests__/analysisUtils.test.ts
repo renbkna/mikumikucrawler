@@ -33,6 +33,42 @@ test.each([
 	});
 });
 
+// Dictionaries differ between Unicode versions, so a count is compared with a range. A reader
+// finds one word in about two characters of Japanese or Chinese and four of Thai.
+test.each([
+	[
+		"Japanese",
+		"図書館には日本の歴史や文化について書かれた本がたくさんあります。子どもたちも自由に本を読むことができます。",
+		[15, 40],
+	],
+	[
+		"Chinese",
+		"市图书馆每天向所有读者开放，您可以在这里借阅书籍，查找资料，了解这座城市的历史和文化。",
+		[15, 35],
+	],
+	[
+		"Thai",
+		"ห้องสมุดประชาชนเปิดให้บริการทุกวันเพื่อให้เด็กและผู้ใหญ่สามารถอ่านหนังสือและเรียนรู้ประวัติศาสตร์ของเมืองได้",
+		[15, 35],
+	],
+] as const)(
+	"counts the words of %s, which has no spaces between them",
+	(_, text, [least, most]) => {
+		const { wordCount } = analyzeContent(text);
+		expect(wordCount).toBeGreaterThanOrEqual(least);
+		expect(wordCount).toBeLessThanOrEqual(most);
+		const article = analyzeContent(text.repeat(100));
+		expect(article.wordCount).toBeGreaterThanOrEqual(least * 100);
+		expect(article.readingTime).toBe(Math.ceil(article.wordCount / 200));
+	},
+);
+
+test("a mixed text counts both of its parts, and spaced scripts count by their spaces", () => {
+	expect(analyzeContent("Hatsune Miku 音楽 is a state-of-the-art voice — 100%").wordCount).toBe(9);
+	expect(analyzeContent("우리 마을 도서관에서는 누구나 책을 빌릴 수 있고").wordCount).toBe(8);
+	expect(analyzeContent("В городской библиотеке, каждый читатель").wordCount).toBe(5);
+});
+
 // Real sentences exercise the language identifiers returned by the detector.
 test.each([
 	[
