@@ -7,9 +7,10 @@ import { PDF_CONSTANTS } from "../constants.js";
 import type { ProcessedContent } from "../types.js";
 import { analyzeContent } from "./analysisUtils.js";
 
-// pdf.js reads these files by path when a document uses a font without including it.
-const pdfjsData = (directory: string) =>
-	fileURLToPath(new URL(directory, import.meta.resolve("pdfjs-dist/package.json")));
+// pdf.js reads these files by path when a document uses a font without including it. It refuses a
+// folder that does not end in a slash, and on Windows the system's own paths end in a backslash.
+const pdfjsData = (folder: string) =>
+	`${fileURLToPath(new URL(folder, import.meta.resolve("pdfjs-dist/package.json")))}/`;
 
 /**
  * Reads text and metadata from a PDF and consumes its bytes. Rejects a document beyond a limit.
@@ -22,9 +23,9 @@ export async function extractPdf(bytes: Uint8Array): Promise<ProcessedContent> {
 	const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
 	const loading = getDocument({
 		data: bytes,
-		cMapUrl: pdfjsData("cmaps/"),
+		cMapUrl: pdfjsData("cmaps"),
 		cMapPacked: true,
-		standardFontDataUrl: pdfjsData("standard_fonts/"),
+		standardFontDataUrl: pdfjsData("standard_fonts"),
 	});
 	const processed = await readPdfDocument(await loading.promise);
 	await loading.destroy();

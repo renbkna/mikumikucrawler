@@ -1,4 +1,5 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
+import * as url from "node:url";
 import { PAGE_TEXT_LIMITS } from "../../../shared/contracts/index.js";
 import { cjkFont, pdfDocument, standardFont } from "../../__tests__/pdfFixture.js";
 import { PDF_CONSTANTS } from "../../constants.js";
@@ -57,6 +58,15 @@ test.each([
 		fonts: { F1: cjkFont(encoding, ordering) },
 	});
 	expect(mainContent).toBe(text);
+});
+
+test("a PDF is read where the system separates folders with backslashes", async () => {
+	const { fileURLToPath } = url;
+	using windows = spyOn(url, "fileURLToPath").mockImplementation((file) =>
+		fileURLToPath(file).replaceAll("/", "\\"),
+	);
+	expect((await readFile(["BT /F1 12 Tf 72 700 Td (Miku) Tj ET"])).mainContent).toBe("Miku");
+	expect(windows).toHaveBeenCalled();
 });
 
 /** Text in Helvetica (F1) and Helvetica-Bold (F2), 12 points high unless a case says otherwise. */
