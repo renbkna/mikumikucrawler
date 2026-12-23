@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import type { SearchResult } from "../../shared/contracts/index.js";
-import { getApiErrorMessage } from "../api/errors";
 import { searchStoredPages } from "../api/search";
 import type { CrawlControllerState } from "./crawlControllerState";
 
@@ -71,9 +70,6 @@ export function useStoredPageSearch({
 							isLoading: false,
 							error: null,
 						});
-					})
-					.catch((error: unknown) => {
-						if (!controller.signal.aborted) fail(getApiErrorMessage(error));
 					})
 					.finally(() => {
 						running = false;
