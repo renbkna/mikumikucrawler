@@ -69,7 +69,8 @@ such a response. the 30-second limit on locally calculated retry delays does not
 shorten a server deadline.
 
 if robots.txt still fails after that delay, the crawl continues with the last
-rules the server has read from that site since it started, or without rules.
+rules the server remembers from that site, or without rules. it remembers up to
+100 sites, fewer when their files are very long, and forgets them on a restart.
 
 a page that redirects to where robots.txt, the external links setting or a full
 hostname budget does not let the crawl go counts as skipped, like a direct link there.

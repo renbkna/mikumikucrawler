@@ -51,6 +51,8 @@ const robotsAbortError = (signal: AbortSignal) => abortError(signal, "Robots eva
 export class RobotsService {
 	private readonly cache = new LRUCache<string, RobotsRules>({
 		max: MEMORY_CONSTANTS.ROBOTS_CACHE_MAX_SIZE,
+		maxSize: MEMORY_CONSTANTS.ROBOTS_CACHE_MAX_BYTES,
+		sizeCalculation: (rules) => rules.bytes,
 		ttl: MEMORY_CONSTANTS.ROBOTS_CACHE_TTL_MS,
 		// Rules that are due to be read again stay in force until that succeeds.
 		noDeleteOnStaleGet: true,

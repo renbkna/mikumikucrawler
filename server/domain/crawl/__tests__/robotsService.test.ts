@@ -12,6 +12,14 @@ function evaluateUrl(service: RobotsService, url: string, signal?: AbortSignal) 
 	return service.evaluateIdentity(identity, signal);
 }
 
+/** A robots.txt of about the longest accepted size. */
+function longFile(line: (n: number) => string): string {
+	let text = "User-agent: *\n";
+	for (let n = 0; text.length < REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES - 100; n++)
+		text += `${line(n)}\n`;
+	return text;
+}
+
 function heapInUse(): number {
 	Bun.gc(true);
 	return process.memoryUsage().heapUsed;
@@ -460,6 +468,65 @@ Disallow: /same
 		expect((await evaluateUrl(service, "https://example.com/q")).type).toBe("disallowed");
 		expect((await evaluateUrl(service, "https://example.com/a")).type).toBe("allowed");
 		expect(heapInUse() - before).toBeLessThan(16 * 2 ** 20);
+		await service.close();
+	});
+
+	// Rules outlive their crawl. They must not use up the memory that the next one needs.
+	test("the cache keeps the rules of ordinary sites and gives up the oldest of huge ones", async () => {
+		const files: Record<string, string> = {
+			"huge.example": longFile((n) => `Disallow: /${n.toString(36)}`),
+			// Two texts for every rule, and hardly any text of its own: the most that a file can cost.
+			"costly.example": longFile((n) => `Allow:%2C${n.toString(36)}`),
+			"ordinary.example": "User-agent: *\nDisallow: /private\nDisallow: /*?sort=\nCrawl-delay: 1",
+		};
+		const fetched: string[] = [];
+		const service = new RobotsService(
+			{
+				fetch: async ({ url }) => {
+					const { hostname } = new URL(url);
+					fetched.push(hostname);
+					const text = files[hostname.slice(hostname.indexOf(".") + 1)];
+					return new Response(text, { status: text ? 200 : 404 });
+				},
+			},
+			silentLogger,
+		);
+		const visit = async (hosts: string[]) => {
+			fetched.length = 0;
+			for (const host of hosts) await evaluateUrl(service, `https://${host}/page`);
+			return fetched.slice();
+		};
+		const ordinary = Array.from({ length: 90 }, (_, n) =>
+			n % 2 ? `s${n}.ordinary.example` : `s${n}.empty.example`,
+		);
+		await visit(ordinary);
+		expect(await visit(ordinary)).toEqual([]);
+		const huge = Array.from({ length: 8 }, (_, n) => `s${n}.huge.example`);
+		expect(await visit(huge)).toEqual(huge);
+		expect(await visit(["s7.huge.example", "s0.huge.example"])).toEqual(["s0.huge.example"]);
+		await visit(["s0.costly.example"]);
+		expect(await visit(["s0.costly.example"])).toEqual([]);
+		await service.close();
+	});
+
+	test("a kept rule does not keep the rest of its file", async () => {
+		const line = `# ${"a comment ".repeat(10)}\n`;
+		const rule = "Disallow: /a/path/that/is/not/tiny\n";
+		const rest = line.repeat((REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES - 1000) / line.length);
+		const service = new RobotsService(
+			{ fetch: async () => new Response(`User-agent: *\n${rule}${rest}`) },
+			silentLogger,
+		);
+		const before = heapInUse();
+		for (let n = 0; n < 20; n++) {
+			const policy = await evaluateUrl(
+				service,
+				`https://s${n}.example.com/a/path/that/is/not/tiny`,
+			);
+			expect(policy.type).toBe("disallowed");
+		}
+		// The files have 10 MiB together.
+		expect(heapInUse() - before).toBeLessThan(3 * 2 ** 20);
 		await service.close();
 	});
 

@@ -6,6 +6,8 @@
 export class RobotsRules {
 	/** Any number that the file states, so it can be negative or infinite. */
 	readonly crawlDelaySeconds: number | undefined;
+	/** About how much memory these rules keep. */
+	readonly bytes: number;
 	private readonly allowed: PatternSet;
 	private readonly disallowed: PatternSet;
 
@@ -14,6 +16,7 @@ export class RobotsRules {
 		this.crawlDelaySeconds = group.crawlDelaySeconds;
 		this.allowed = new PatternSet(group.allow, RESERVED_ESCAPES);
 		this.disallowed = new PatternSet(group.disallow, RESERVED_ESCAPES_AND_SLASH);
+		this.bytes = BYTES_PER_FILE + this.allowed.bytes + this.disallowed.bytes;
 	}
 
 	/** Takes an absolute URL without a fragment. */
@@ -76,6 +79,11 @@ function decidingGroup(text: string, productToken: string): Group {
 	return groups.get(own) ?? groups.get("*") ?? { allow: new Set(), disallow: new Set() };
 }
 
+// Measured with files of 512 KiB. Many short rules and many wildcards take the most memory.
+const BYTES_PER_FILE = 1024;
+const BYTES_PER_PATTERN = 256;
+const BYTES_PER_PART = 40;
+
 interface Pattern {
 	/** What has to follow the head in this order, with anything in between. */
 	parts: readonly string[];
@@ -87,16 +95,19 @@ interface Pattern {
 class PatternSet {
 	private readonly byHead = new Map<string, Pattern[]>();
 	private readonly headLengths: readonly number[];
+	readonly bytes: number;
 
 	/** Each of `escapes` means the same as the character it stands for, on either side. */
 	constructor(
 		patterns: Iterable<string>,
 		private readonly escapes: RegExp,
 	) {
+		let bytes = 0;
 		const add = ([head = "", ...parts]: string[], octets: number) => {
 			const patternsAtHead = this.byHead.get(head) ?? [];
 			patternsAtHead.push({ parts: parts.filter(Boolean), octets });
 			this.byHead.set(head, patternsAtHead);
+			bytes += BYTES_PER_PATTERN + BYTES_PER_PART * parts.length + octets;
 		};
 		for (const pattern of patterns) {
 			// A copy, because a slice would keep the whole file in memory.
@@ -110,6 +121,7 @@ class PatternSet {
 				);
 			}
 		}
+		this.bytes = bytes;
 		this.headLengths = Array.from(
 			new Set(Array.from(this.byHead.keys(), (head) => head.length)),
 		).sort((a, b) => a - b);

@@ -33,6 +33,8 @@ export const FETCH_HEADERS = {
 export const MEMORY_CONSTANTS = {
 	/** Maximum entries in robots.txt cache */
 	ROBOTS_CACHE_MAX_SIZE: 100,
+	/** Memory for all rules in that cache (32 MiB). The most expensive single file takes about 21. */
+	ROBOTS_CACHE_MAX_BYTES: 32 * 1024 * 1024,
 	/** TTL for robots.txt cache entries in ms (30 minutes) */
 	ROBOTS_CACHE_TTL_MS: 30 * 60 * 1000,
 } as const;
