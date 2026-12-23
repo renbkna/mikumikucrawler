@@ -412,7 +412,7 @@ describe("dynamic renderer network contract", () => {
 		const authorize = mock(async (_url: string) => {});
 		const onArrival = mock(() => {});
 		const authorizeLeaving = mock(async (_url: string) => {
-			throw new OutboundPolicyError("crawl-policy", "destination denied");
+			throw new OutboundPolicyError("destination denied");
 		});
 		const page = await routedPage(
 			{ fetch },
@@ -1787,7 +1787,7 @@ test.each(["policy", "method"] as const)(
 	async (reason) => {
 		const { renderer, page, route } = await routedRenderer({
 			fetch: async () => {
-				throw new OutboundPolicyError("crawl-policy", "destination denied");
+				throw new OutboundPolicyError("destination denied");
 			},
 		});
 		if (reason === "method") page.goto.mockImplementationOnce(async (url) => route(url, "POST"));
@@ -1817,7 +1817,7 @@ test.each(["refused", "failed"] as const)(
 					return new Response(null, { status: 302, headers: { location: "/next" } });
 				}
 				if (end === "failed") throw new Error("offline");
-				throw new OutboundPolicyError("crawl-policy", "destination denied");
+				throw new OutboundPolicyError("destination denied");
 			},
 		});
 		page.evaluate.mockImplementationOnce(async () => {

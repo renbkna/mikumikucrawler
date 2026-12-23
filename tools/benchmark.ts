@@ -92,13 +92,11 @@ async function startServer(sitePort: number, databasePath: string) {
 	const logger = pino({ level: "silent" });
 	const storage = createStorage(databasePath);
 	const eventStream = new EventStream();
-	const httpClient = new PinnedHttpClient(
-		{ resolveHost: async () => ["93.184.216.34"], assertPublicHostname: async () => {} },
-		((input: string, init?: RequestInit) => {
-			const { pathname, search } = new URL(input);
-			return fetch(`http://127.0.0.1:${sitePort}${pathname}${search}`, init);
-		}) as typeof fetch,
-	);
+	const resolver = { resolveHost: async () => ["93.184.216.34"] };
+	const httpClient = new PinnedHttpClient(resolver, (url, init) => {
+		const { pathname, search } = new URL(url);
+		return fetch(`http://127.0.0.1:${sitePort}${pathname}${search}`, init);
+	});
 	const crawlManager = new CrawlManager({
 		logger,
 		repos: storage.repos,

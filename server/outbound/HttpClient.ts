@@ -13,7 +13,7 @@ const RESOLUTION_TTL_MS = 5 * 60 * 1000;
 const RESOLUTION_CACHE_MAX_ENTRIES = 512;
 const MAX_REDIRECT_HOPS = 10;
 export const REDIRECT_STATUS_CODES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
-const ORIGIN_BOUND_HEADERS = new Set(["authorization", "cookie", "host", "proxy-authorization"]);
+const ORIGIN_BOUND_HEADERS = ["authorization", "proxy-authorization"];
 
 type DnsLookupRecord = { address: string; family: number };
 type LookupAll = (
@@ -22,8 +22,8 @@ type LookupAll = (
 ) => Promise<DnsLookupRecord[]>;
 
 export interface Resolver {
+	/** At least one address that a request may go to. Refuses a host with any other address. */
 	resolveHost(hostname: string, options?: ResolveHostOptions): Promise<readonly string[]>;
-	assertPublicHostname(hostname: string, signal?: AbortSignal): Promise<void>;
 }
 
 interface ResolveHostOptions {
@@ -31,14 +31,9 @@ interface ResolveHostOptions {
 	signal?: AbortSignal | undefined;
 }
 
-type OutboundPolicyCode =
-	"crawl-policy" | "empty-host" | "invalid-url" | "localhost-denied" | "private-address";
-
+/** A request that must not leave, whoever decided so. Trying again changes nothing. */
 export class OutboundPolicyError extends Error {
-	constructor(
-		readonly code: OutboundPolicyCode,
-		message: string,
-	) {
+	constructor(message: string) {
 		super(message);
 		this.name = "OutboundPolicyError";
 	}
@@ -60,6 +55,7 @@ type HttpClientRequest = HttpClientRequestMethod & {
 	url: string;
 	headers?: Record<string, string>;
 	signal?: AbortSignal | undefined;
+	/** Returns a redirect to a public address, without its body, instead of following it. */
 	redirect?: "manual";
 	/** Grants localhost only to this request's first hop; redirects remain public-only. */
 	allowLocalhostOnInitialRequest?: boolean;
@@ -107,35 +103,24 @@ export class DefaultResolver implements Resolver {
 		private readonly allowLocalhost = false,
 	) {}
 
-	async assertPublicHostname(hostname: string, signal?: AbortSignal): Promise<void> {
-		await this.resolveHost(hostname, { allowLocalhost: false, signal });
-	}
-
 	async resolveHost(
 		hostname: string,
 		options: ResolveHostOptions = {},
 	): Promise<readonly string[]> {
 		options.signal?.throwIfAborted();
-		if (!hostname) {
-			throw new OutboundPolicyError("empty-host", "Target host is empty");
-		}
-
 		const normalizedHost = normalizeHostname(unbracketIpLiteral(hostname));
 
 		if (normalizedHost === "localhost") {
 			if (this.allowLocalhost && options.allowLocalhost === true) {
 				return Object.freeze(["127.0.0.1"]);
 			}
-			throw new OutboundPolicyError("localhost-denied", "Localhost targets are not allowed");
+			throw new OutboundPolicyError("Localhost targets are not allowed");
 		}
 
 		const ipType = net.isIP(normalizedHost);
 		if (ipType > 0) {
 			if (!isPublicIpAddressLiteral(normalizedHost)) {
-				throw new OutboundPolicyError(
-					"private-address",
-					`Private or reserved IP address: ${normalizedHost}`,
-				);
+				throw new OutboundPolicyError(`Private or reserved IP address: ${normalizedHost}`);
 			}
 
 			return Object.freeze([normalizedHost]);
@@ -159,7 +144,6 @@ export class DefaultResolver implements Resolver {
 		}
 		if (addresses.some((address) => !isPublicIpAddressLiteral(address))) {
 			throw new OutboundPolicyError(
-				"private-address",
 				`Hostname ${normalizedHost} resolves to a private or reserved IP`,
 			);
 		}
@@ -170,124 +154,73 @@ export class DefaultResolver implements Resolver {
 	}
 }
 
+type PinnedRequestInit = RequestInit & { tls?: { serverName: string } };
+
 export class PinnedHttpClient implements HttpClient {
 	constructor(
 		private readonly resolver: Resolver,
-		private readonly fetchFn: typeof fetch = globalThis.fetch,
+		private readonly fetchFn: (
+			url: string,
+			init: PinnedRequestInit,
+		) => Promise<Response> = globalThis.fetch,
 	) {}
 
 	async fetch(request: HttpClientRequest): Promise<Response> {
-		request.signal?.throwIfAborted();
-		const sent = new Set<string>();
-		let currentUrl = normalizeOutboundUrl(request.url);
-		let redirectCount = 0;
+		const { signal } = request;
+		signal?.throwIfAborted();
+		let url = normalizeOutboundUrl(request.url);
 		let method: string = request.method ?? "GET";
 		let body = request.body;
 		const headers = new Headers(request.headers);
-		headers.delete("host");
-		const cookieJar = new CookieJar();
-		const initialCookie = headers.get("cookie");
+		const cookies = await createCookieJar(headers.get("cookie"), url);
 		headers.delete("cookie");
-		if (initialCookie) {
-			const secure = new URL(currentUrl).protocol === "https:" ? "; Secure" : "";
-			for (const cookiePair of initialCookie.split(";")) {
-				const trimmed = cookiePair.trim();
-				if (trimmed)
-					await cookieJar.setCookie(`${trimmed}; Path=/${secure}`, currentUrl, {
-						ignoreError: true,
-					});
-			}
-		}
+		let addresses = await this.resolver.resolveHost(url.hostname, {
+			allowLocalhost: request.allowLocalhostOnInitialRequest === true,
+			signal,
+		});
 
-		for (;;) {
-			request.signal?.throwIfAborted();
+		const sent = new Set<string>();
+		for (let redirects = 0; ; redirects++) {
+			signal?.throwIfAborted();
 			// Sites redirect to the same URL to set a cookie or after a form. Only the same request
 			// again would get the same answer again.
-			const cookie = await cookieJar.getCookieString(currentUrl);
-			const identity = `${method} ${currentUrl} ${cookie}`;
-			if (sent.has(identity)) {
-				throw new Error(`Redirect loop detected for ${currentUrl}`);
-			}
+			const cookie = await cookies.getCookieString(url.href);
+			const identity = `${method} ${url.href} ${cookie}`;
+			if (sent.has(identity)) throw new Error(`Redirect loop detected for ${url.href}`);
 			sent.add(identity);
+			await request.authorize?.(url.href, signal);
 
-			const url = new URL(currentUrl);
-			const addresses = await this.resolver.resolveHost(url.hostname, {
-				allowLocalhost: redirectCount === 0 && request.allowLocalhostOnInitialRequest === true,
-				signal: request.signal,
+			const hopHeaders = new Headers(headers);
+			hopHeaders.set("host", url.host);
+			if (cookie) hopHeaders.set("cookie", cookie);
+			const response = await this.send(url, addresses, {
+				method,
+				headers: hopHeaders,
+				...(body ? { body } : {}),
+				redirect: "manual",
+				signal: signal ?? null,
+				...(url.protocol === "https:" ? { tls: { serverName: url.hostname } } : {}),
 			});
-			await request.authorize?.(currentUrl, request.signal);
-
-			let response: Response | undefined;
-			let lastError: unknown;
-
-			for (const address of addresses) {
-				const pinnedUrl = new URL(currentUrl);
-				const isIpv6 = address.includes(":");
-				pinnedUrl.hostname = isIpv6 ? `[${address}]` : address;
-
-				const requestHeaders = new Headers(headers);
-				if (cookie) requestHeaders.set("cookie", cookie);
-				requestHeaders.set("host", url.port ? `${url.hostname}:${url.port}` : url.hostname);
-				const init: RequestInit & { tls?: { serverName?: string } } = {
-					method,
-					headers: requestHeaders,
-					...(body ? { body } : {}),
-					redirect: "manual",
-					signal: request.signal ?? null,
-				};
-
-				if (url.protocol === "https:") {
-					init.tls = {
-						serverName: url.hostname,
-					};
-				}
-
-				try {
-					response = await this.fetchFn(pinnedUrl.toString(), init);
-					break;
-				} catch (error) {
-					request.signal?.throwIfAborted();
-					lastError = error;
-				}
-			}
-
-			if (!response) {
-				throw toError(lastError);
-			}
 			for (const setCookie of response.headers.getSetCookie()) {
-				await cookieJar.setCookie(setCookie, currentUrl, { ignoreError: true });
+				await cookies.setCookie(setCookie, url.href, { ignoreError: true });
 			}
-			if (!REDIRECT_STATUS_CODES.has(response.status)) {
-				return withEffectiveUrl(response, currentUrl);
-			}
-
-			const location = response.headers.get("location");
-			if (!location) {
-				return withEffectiveUrl(response, currentUrl);
-			}
-
-			let normalizedRedirectUrl: string;
-			let validatedRedirectUrl: URL;
-			try {
-				const redirectUrl = new URL(location, currentUrl);
-				normalizedRedirectUrl = normalizeOutboundUrl(redirectUrl.toString());
-				request.onRedirect?.(normalizedRedirectUrl);
-				if (redirectCount >= MAX_REDIRECT_HOPS)
-					throw new Error(`Too many redirects for ${request.url}`);
-				validatedRedirectUrl = new URL(normalizedRedirectUrl);
-
-				await this.resolver.assertPublicHostname(validatedRedirectUrl.hostname, request.signal);
-			} catch (error) {
-				await disposeResponseBody(response);
-				throw error;
-			}
-
-			if (request.redirect === "manual") {
-				return withRedirectLocation(response, currentUrl, normalizedRedirectUrl);
-			}
+			const location =
+				REDIRECT_STATUS_CODES.has(response.status) && response.headers.get("location");
+			if (!location) return withEffectiveUrl(response, url.href);
 
 			await disposeResponseBody(response);
-			if (url.origin !== validatedRedirectUrl.origin) {
+			const next = normalizeOutboundUrl(new URL(location, url).href);
+			request.onRedirect?.(next.href);
+			if (redirects >= MAX_REDIRECT_HOPS) throw new Error(`Too many redirects for ${request.url}`);
+			addresses = await this.resolver.resolveHost(next.hostname, { signal });
+
+			if (request.redirect === "manual") {
+				const { status, statusText } = response;
+				const redirect = new Response(null, { status, statusText, headers: response.headers });
+				redirect.headers.set("location", next.href);
+				return withEffectiveUrl(redirect, url.href);
+			}
+			if (url.origin !== next.origin) {
 				for (const name of ORIGIN_BOUND_HEADERS) headers.delete(name);
 			}
 			if (redirectRewritesToGet(response.status, method)) {
@@ -295,10 +228,40 @@ export class PinnedHttpClient implements HttpClient {
 				body = undefined;
 				for (const name of REQUEST_BODY_HEADERS) headers.delete(name);
 			}
-			currentUrl = normalizedRedirectUrl;
-			redirectCount += 1;
+			url = next;
 		}
 	}
+
+	/** The answer of the first address that gives one. */
+	private async send(
+		url: URL,
+		addresses: readonly string[],
+		init: PinnedRequestInit,
+	): Promise<Response> {
+		let lastError: unknown;
+		for (const address of addresses) {
+			const pinned = new URL(url);
+			pinned.hostname = address.includes(":") ? `[${address}]` : address;
+			try {
+				return await this.fetchFn(pinned.href, init);
+			} catch (error) {
+				init.signal?.throwIfAborted();
+				lastError = error;
+			}
+		}
+		throw toError(lastError);
+	}
+}
+
+/** The cookies of one request and its redirects, beginning with those that the caller sends. */
+async function createCookieJar(cookieHeader: string | null, url: URL): Promise<CookieJar> {
+	const jar = new CookieJar();
+	const secure = url.protocol === "https:" ? "; Secure" : "";
+	for (const pair of cookieHeader?.split(";") ?? []) {
+		if (pair.trim())
+			await jar.setCookie(`${pair.trim()}; Path=/${secure}`, url.href, { ignoreError: true });
+	}
+	return jar;
 }
 
 function withEffectiveUrl(response: Response, effectiveUrl: string): Response {
@@ -310,27 +273,10 @@ function withEffectiveUrl(response: Response, effectiveUrl: string): Response {
 	return response;
 }
 
-function withRedirectLocation(
-	response: Response,
-	effectiveUrl: string,
-	location: string,
-): Response {
-	const headers = new Headers(response.headers);
-	headers.set("location", location);
-	return withEffectiveUrl(
-		new Response(response.body, {
-			status: response.status,
-			statusText: response.statusText,
-			headers,
-		}),
-		effectiveUrl,
-	);
-}
-
-function normalizeOutboundUrl(url: string): string {
+function normalizeOutboundUrl(url: string): URL {
 	const normalized = normalizeCanonicalHttpUrl(url);
 	if ("error" in normalized) {
-		throw new OutboundPolicyError("invalid-url", normalized.error);
+		throw new OutboundPolicyError(normalized.error);
 	}
-	return normalized.url;
+	return new URL(normalized.url);
 }

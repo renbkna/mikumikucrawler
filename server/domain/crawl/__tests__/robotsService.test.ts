@@ -49,7 +49,7 @@ describe("RobotsService", () => {
 	});
 	test("a destination refusal stays blocked and is not cached as an unavailable rule file", async () => {
 		const fetch = mock(async () => {
-			throw new OutboundPolicyError("crawl-policy", "destination denied");
+			throw new OutboundPolicyError("destination denied");
 		});
 		const service = new RobotsService({ fetch }, silentLogger);
 		for (const path of ["a", "b"])

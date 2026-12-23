@@ -39,7 +39,7 @@ test("a hostile page cannot make Chromium itself connect to a private address", 
 						 <script>location.href = "${service.origin}/admin"</script>`,
 					);
 				refused.push(url);
-				throw new OutboundPolicyError("private-address", "Private address");
+				throw new OutboundPolicyError("Private address");
 			},
 		},
 	});

@@ -113,7 +113,7 @@ export class DocumentAdmission {
 				const { chargedDomain, destination, redirectUrl } = attempt;
 				const position: Position = { chargedDomain, destination, redirectUrl };
 				return {
-					...requests(position, ({ message }) => new OutboundPolicyError("crawl-policy", message)),
+					...requests(position, ({ message }) => new OutboundPolicyError(message)),
 					onArrival() {
 						Object.assign(attempt, position);
 					},
@@ -160,7 +160,7 @@ export class DocumentAdmission {
 		const { options } = this.deps;
 		const destination = getCrawlUrlIdentity(url);
 		if ("error" in destination) {
-			throw new OutboundPolicyError("crawl-policy", destination.error);
+			throw new OutboundPolicyError(destination.error);
 		}
 		const host = destination.domainBudgetKey;
 		// The queued page itself was checked before the attempt began to fetch it.
@@ -212,7 +212,7 @@ export class DocumentAdmission {
 	): Promise<void> {
 		const robots = await this.evaluateRobots(attempt, destination, signal);
 		if (robots.type === "blocked") {
-			throw new OutboundPolicyError("crawl-policy", robots.reason);
+			throw new OutboundPolicyError(robots.reason);
 		}
 		if (robots.type === "disallowed") {
 			throw new DestinationExcluded(`Document destination is disallowed by robots.txt: ${url}`);

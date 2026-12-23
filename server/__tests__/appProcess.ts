@@ -20,13 +20,11 @@ const [databasePath, distPath, sitePort] = process.argv.slice(2);
 if (!databasePath || !distPath || !sitePort)
 	throw new Error("Expected a database, the built frontend and the port of the site");
 
-const httpClient = new PinnedHttpClient(
-	{ resolveHost: async () => ["93.184.216.34"], assertPublicHostname: async () => {} },
-	((input: string, init?: RequestInit) => {
-		const { pathname, search } = new URL(input);
-		return fetch(`http://127.0.0.1:${sitePort}${pathname}${search}`, init);
-	}) as typeof fetch,
-);
+const resolver = { resolveHost: async () => ["93.184.216.34"] };
+const httpClient = new PinnedHttpClient(resolver, (url, init) => {
+	const { pathname, search } = new URL(url);
+	return fetch(`http://127.0.0.1:${sitePort}${pathname}${search}`, init);
+});
 const storage = createStorage(databasePath);
 const eventStream = new EventStream();
 const crawlManager = new CrawlManager({

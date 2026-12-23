@@ -1,5 +1,5 @@
 import type { CrawlOptions } from "../../shared/contracts/index.js";
-import { PinnedHttpClient, type Resolver } from "../outbound/HttpClient.js";
+import { PinnedHttpClient } from "../outbound/HttpClient.js";
 import { CrawlManager } from "../runtime/CrawlManager.js";
 import { EventStream } from "../runtime/EventStream.js";
 import type { Storage } from "../storage/db.js";
@@ -45,21 +45,17 @@ export const interruptedRoutes: SiteRoutes = {
 };
 
 function createSiteClient(routes: SiteRoutes, requested: string[]) {
-	const resolver: Resolver = {
-		resolveHost: async () => [PUBLIC_ADDRESS],
-		assertPublicHostname: async () => {},
-	};
-	const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
-		const url = new URL(String(input));
-		const headers = new Headers(init?.headers);
+	const resolver = { resolveHost: async () => [PUBLIC_ADDRESS] };
+	return new PinnedHttpClient(resolver, async (pinnedUrl, init) => {
+		const url = new URL(pinnedUrl);
+		const headers = new Headers(init.headers);
 		if (url.hostname !== PUBLIC_ADDRESS) throw new Error(`Unpinned request to ${url}`);
 		const origin = `${url.protocol}//${headers.get("host")}`;
 		const path = url.pathname + url.search;
 		const key = origin === SITE ? path : origin + path;
 		requested.push(key);
 		return (await routes[key]?.({ headers })) ?? new Response("not found", { status: 404 });
-	}) as typeof fetch;
-	return new PinnedHttpClient(resolver, fetchFn);
+	});
 }
 
 export function crawlOptions(overrides: Partial<CrawlOptions> = {}) {

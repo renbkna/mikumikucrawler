@@ -73,7 +73,7 @@ describe("fetch service contract", () => {
 				authorize: (destination) => {
 					events.push(`permission ${destination}`);
 					if (destination === url) return;
-					throw new OutboundPolicyError("crawl-policy", "destination denied");
+					throw new OutboundPolicyError("destination denied");
 				},
 			}),
 		).toEqual({ type: "blocked", statusCode: 0, reason: "destination denied" });
