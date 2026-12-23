@@ -367,6 +367,10 @@ export function createDynamicBrowserLaunchArgs(): string[] {
 		"--disable-extensions",
 		"--disable-background-networking",
 		"--disable-quic",
+		// Every response comes from the pinned client, so Chromium needs no network of its own.
+		// Without this it connects ahead of navigations and preconnect hints, before any
+		// destination policy runs, to private addresses and through a configured proxy alike.
+		"--host-resolver-rules=MAP * ~NOTFOUND",
 	];
 }
 
