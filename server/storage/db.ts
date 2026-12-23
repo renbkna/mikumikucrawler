@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { config } from "../config/env.js";
 import { DurableStorageBudget } from "./DurableStorageBudget.js";
+import { forgetMalformedHosts } from "./malformedHosts.js";
 import { createCrawlDomainStateRepo } from "./repos/crawlDomainStateRepo.js";
 import { createCrawlItemPersistence } from "./repos/crawlItemPersistence.js";
 import { createCrawlQueueRepo } from "./repos/crawlQueueRepo.js";
@@ -94,7 +95,8 @@ function openCurrentDatabase(databasePath: string): Database {
 		PRAGMA foreign_keys = ON;
 	`);
 
-		if (!existing.length) db.transaction(() => db.exec(schemaSql))();
+		if (existing.length) forgetMalformedHosts(db);
+		else db.transaction(() => db.exec(schemaSql))();
 		return db;
 	} catch (error) {
 		db.close(true);

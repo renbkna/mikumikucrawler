@@ -5,11 +5,13 @@ import { isPrivateOrReservedIpAddressLiteral } from "./ipPolicy.js";
  * - input: user-entered or discovered URL text
  * - output: normalized HTTP(S) URL string or an explicit error
  * - shared invariants: lowercase hostname, no fragment, default ports removed,
- *   one terminal DNS dot removed, and otherwise lossless path/query preservation
+ *   one terminal DNS dot removed, and otherwise lossless path/query preservation.
+ *   Normalizing a normalized URL never yields a different one.
  * - canonical and robots-match modes share the same fetch-semantic URL. A
  *   crawler must not merge distinct resources by guessing which path or query
  *   components an origin considers significant.
- * - forbidden states: non-HTTP(S) schemes and unparsable URLs
+ * - forbidden states: non-HTTP(S) schemes, unparsable URLs and hosts that end in
+ *   several dots. Such a host has an empty last label, which no DNS name can have.
  */
 export type NormalizedUrlResult = { url: string } | { error: string };
 
@@ -79,6 +81,7 @@ function parseHttpUrl(url: string): URL | { error: string } {
 			return { error: "Only HTTP and HTTPS URLs are supported" };
 		}
 		parsed.hostname = normalizeHostname(parsed.hostname);
+		if (parsed.hostname.endsWith(".")) return { error: "Invalid URL format" };
 
 		if (
 			(parsed.protocol === "http:" && parsed.port === "80") ||

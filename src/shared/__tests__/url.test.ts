@@ -21,12 +21,14 @@ function urlOfLength(length: number): string {
  *   - no fragment
  *   - default ports removed (80 for http, 443 for https)
  *   - one terminal DNS dot removed
+ *   - normalizing a normalized URL changes nothing
  *   - fetch-significant path and query shape preserved
  *   - bare hostnames get http:// prepended
  *
  * Forbidden states:
  *   - non-HTTP(S) schemes → error
  *   - unparsable URLs → error
+ *   - a host that ends in several dots → error
  *   - empty/null input → error
  */
 
@@ -127,6 +129,33 @@ describe("normalizeCanonicalHttpUrl", () => {
 		expect(normalizeCanonicalHttpUrl("https://Example.COM./path")).toEqual({
 			url: "https://example.com/path",
 		});
+	});
+
+	test.each([
+		"http://typo.test..",
+		"http://typo.test.../path",
+		"http://typo.test..../path",
+		"http://typo.test..:8080/",
+		"http://typo.test\u3002\u3002/",
+		"http://./",
+		"http://../",
+		"http://1.2.3.4...",
+	])("rejects the host of %s, which ends in an empty DNS label", (url) => {
+		expect(normalizeCanonicalHttpUrl(url)).toEqual({ error: "Invalid URL format" });
+	});
+
+	test.each([
+		"http://a..b.test/",
+		"http://1.2.3.4./",
+		"http://1.2.3.4../",
+		"http://0x7f.1./",
+		"http://[2001:DB8::1]:80/",
+		"https://ÉXAMPLE.test.:443/ä?ö#ü",
+		"http://user:secret@Example.test./",
+	])("gives %s one normalized text", (url) => {
+		const normalized = normalizeCanonicalHttpUrl(url);
+		if ("error" in normalized) throw new Error(normalized.error);
+		expect(normalizeCanonicalHttpUrl(normalized.url)).toEqual(normalized);
 	});
 
 	test("rejects non-http schemes", () => {

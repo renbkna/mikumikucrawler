@@ -95,11 +95,21 @@ export function startScenario(routes: SiteRoutes, storage: Storage = createInMem
 	};
 }
 
+type Scenario = ReturnType<typeof startScenario>;
+
 export function storedPaths(storage: Storage, crawlId: string): string[] {
 	return Array.from(
 		storage.repos.pages.iterateForExport(crawlId),
 		(row) => new URL(row.url).pathname,
 	).sort();
+}
+
+/** The saved crawl once its runtime is gone, whatever status that left behind. */
+export async function ended({ manager }: Pick<Scenario, "manager">, crawlId: string) {
+	return waitFor(
+		() => manager.get(crawlId),
+		() => !manager.hasLiveRuntime(crawlId),
+	);
 }
 
 export async function settled(storage: Storage, crawlId: string, status: string, timeoutMs = 5000) {
