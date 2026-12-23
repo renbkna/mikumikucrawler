@@ -101,3 +101,206 @@ test.each([2 / 3, 1])(
 		expect([finds("first"), finds("second")]).toEqual([true, true]);
 	},
 );
+
+test("durable capacity reclaims the oldest terminal run and protects resumable state", () => {
+	const storage = createInMemoryStorage();
+	const options = createCrawlOptionsFixture({
+		target: "https://placeholder.example/",
+		maxPages: 1,
+	});
+	for (const [crawlId, target] of [
+		["a-old-terminal", "https://old.example/"],
+		["z-new-terminal", "https://new.example/"],
+	] as const) {
+		storage.repos.crawlRuns.createRun(crawlId, { ...options, target });
+		persistPageFixture(storage, {
+			crawlId,
+			url: target,
+			contentLength: 128 * 1024,
+			title: crawlId,
+			content: `<main>${"x".repeat(128 * 1024)}</main>`,
+			mainContent: "x".repeat(128 * 1024),
+		});
+		storage.repos.crawlRuns.transition(crawlId, "completed", {
+			stopReason: null,
+			eventSequence: 1,
+		});
+	}
+	getTestDatabase(storage)
+		.query("UPDATE crawl_runs SET completed_at = '2026-01-01 00:00:00' WHERE id = ?")
+		.run("a-old-terminal");
+	getTestDatabase(storage)
+		.query("UPDATE crawl_runs SET completed_at = '2026-02-01 00:00:00' WHERE id = ?")
+		.run("z-new-terminal");
+	storage.repos.crawlRuns.createRun("paused-checkpoint", {
+		...options,
+		target: "https://paused.example/",
+	});
+	storage.repos.crawlRuns.transition("paused-checkpoint", "paused", {
+		stopReason: "Pause requested",
+		eventSequence: 0,
+	});
+
+	const pageSize = (
+		getTestDatabase(storage).query("PRAGMA page_size").get() as { page_size: number }
+	).page_size;
+	const usedBefore = storage.budget.usage().usedBytes;
+	const constrainedBudget = new DurableStorageBudget(getTestDatabase(storage), {
+		maxBytes: usedBefore + pageSize - 1,
+		pageReservationBytes: pageSize,
+	});
+	constrainedBudget.reserve("next-crawl", { maxPages: 1, pagesScanned: 0 });
+
+	expect(constrainedBudget.usage().reservedBytes).toBe(pageSize);
+	expect(storage.repos.crawlRuns.getById("a-old-terminal")).toBeNull();
+	expect(storage.repos.crawlRuns.getById("z-new-terminal")?.status).toBe("completed");
+	expect(storage.repos.crawlRuns.getById("paused-checkpoint")?.status).toBe("paused");
+});
+
+test("reclamation rolls back failed admission and excludes settling runtime owners", () => {
+	const storage = createInMemoryStorage();
+	const options = createCrawlOptionsFixture({ maxPages: 1 });
+	for (const [crawlId, target] of [
+		["owned-terminal", "https://owned.example/"],
+		["reclaimable-terminal", "https://reclaimable.example/"],
+	] as const) {
+		storage.repos.crawlRuns.createRun(crawlId, { ...options, target });
+		persistPageFixture(storage, {
+			crawlId,
+			url: target,
+			contentLength: 128 * 1024,
+			content: `<main>${"x".repeat(128 * 1024)}</main>`,
+			mainContent: "x".repeat(128 * 1024),
+		});
+		storage.repos.crawlRuns.transition(crawlId, "completed", {
+			stopReason: null,
+			eventSequence: 1,
+		});
+	}
+	getTestDatabase(storage)
+		.query("UPDATE crawl_runs SET completed_at = '2026-01-01 00:00:00' WHERE id = ?")
+		.run("owned-terminal");
+	getTestDatabase(storage)
+		.query("UPDATE crawl_runs SET completed_at = '2026-02-01 00:00:00' WHERE id = ?")
+		.run("reclaimable-terminal");
+
+	const pageSize = (
+		getTestDatabase(storage).query("PRAGMA page_size").get() as { page_size: number }
+	).page_size;
+	const budget = new DurableStorageBudget(getTestDatabase(storage), {
+		maxBytes: storage.budget.usage().usedBytes + pageSize - 1,
+		pageReservationBytes: pageSize,
+	});
+	budget.reserve("owned-terminal", { maxPages: 1, pagesScanned: 1 });
+
+	expect(() =>
+		budget.reserve("failed-admission", { maxPages: 1, pagesScanned: 0 }, () => {
+			throw new Error("admission failed");
+		}),
+	).toThrow("admission failed");
+	expect(storage.repos.crawlRuns.getById("owned-terminal")).not.toBeNull();
+	expect(storage.repos.crawlRuns.getById("reclaimable-terminal")).not.toBeNull();
+
+	budget.reserve("accepted-admission", { maxPages: 1, pagesScanned: 0 });
+	expect(storage.repos.crawlRuns.getById("owned-terminal")).not.toBeNull();
+	expect(storage.repos.crawlRuns.getById("reclaimable-terminal")).toBeNull();
+});
+
+test("concurrent reservations replace their own allowance and keep prior capacity on rollback", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const db = getTestDatabase(storage);
+		const used = storage.budget.usage().usedBytes;
+		const unit = 8192;
+		const budget = new DurableStorageBudget(db, {
+			maxBytes: used + 5 * unit,
+			pageReservationBytes: unit,
+		});
+		const reserve = (id: string, maxPages: number, pagesScanned = 0) =>
+			budget.reserve(id, { maxPages, pagesScanned });
+		reserve("a", 4);
+		reserve("b", 1);
+		expect(budget.usage()).toEqual({
+			maxBytes: used + 5 * unit,
+			usedBytes: used,
+			reservedBytes: 5 * unit,
+		});
+		expect(() => reserve("b", 2)).toThrow("Insufficient durable storage capacity");
+		expect(budget.usage().reservedBytes).toBe(5 * unit);
+		reserve("a", 4, 2);
+		reserve("b", 3);
+		budget.release("a");
+		budget.release("a");
+		expect(budget.usage().reservedBytes).toBe(3 * unit);
+		expect(() => reserve("c", Number.MAX_SAFE_INTEGER)).toThrow("safe integer range");
+		for (const n of [-1, 0.5, NaN]) {
+			expect(() => reserve("c", n)).toThrow("valid page counters");
+			expect(() => reserve("c", 4, n)).toThrow("valid page counters");
+		}
+	} finally {
+		storage.close();
+	}
+});
+
+test("the storage ceiling rounds down to whole SQLite pages and holds concurrent page reservations", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const db = getTestDatabase(storage);
+		const { usedBytes } = storage.budget.usage();
+		const { page_size: size } = db.query<{ page_size: number }, []>("PRAGMA page_size").get() ?? {
+			page_size: 0,
+		};
+		expect(size).toBeGreaterThan(0);
+		const maxBytes = usedBytes + 8 * 1024 * 1024 + size - 1;
+		const budget = new DurableStorageBudget(db, { maxBytes });
+		expect(db.query("PRAGMA max_page_count").get()).toEqual({
+			max_page_count: Math.floor(maxBytes / size),
+		});
+		budget.reserve("a", { maxPages: 1, pagesScanned: 0 });
+		expect(budget.usage().reservedBytes).toBe(8 * 1024 * 1024);
+		expect(() => budget.reserve("b", { maxPages: 1, pagesScanned: 0 })).toThrow(
+			`${size - 1} bytes available`,
+		);
+		budget.release("a");
+		budget.reserve("b", { maxPages: 1, pagesScanned: 0 });
+	} finally {
+		storage.close();
+	}
+});
+
+test("storage rejects invalid byte budgets before changing SQLite limits", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const db = getTestDatabase(storage);
+		for (const invalid of [-1, 0, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+			expect(() => new DurableStorageBudget(db, { maxBytes: invalid })).toThrow("maxBytes");
+			expect(
+				() => new DurableStorageBudget(db, { maxBytes: 1024, pageReservationBytes: invalid }),
+			).toThrow("page reservation");
+		}
+		const budget = new DurableStorageBudget(db, { maxBytes: 1, pageReservationBytes: 1 });
+		expect(budget.usage().maxBytes).toBe(1);
+	} finally {
+		storage.close();
+	}
+});
+
+test("a rejected reservation reports available bytes after subtracting live owners and allocated pages", () => {
+	const storage = createInMemoryStorage();
+	try {
+		const used = storage.budget.usage().usedBytes;
+		const budget = new DurableStorageBudget(getTestDatabase(storage), {
+			maxBytes: used + 100,
+			pageReservationBytes: 1,
+		});
+		budget.reserve("a", { maxPages: 70, pagesScanned: 0 });
+		for (const requested of [31, used + 101]) {
+			expect(() => budget.reserve("b", { maxPages: requested, pagesScanned: 0 })).toThrow(
+				"30 bytes available",
+			);
+			expect(budget.usage().reservedBytes).toBe(70);
+		}
+	} finally {
+		storage.close();
+	}
+});
