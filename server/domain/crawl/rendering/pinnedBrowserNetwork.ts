@@ -2,7 +2,7 @@ import type { BrowserContextOptions, Frame, Page, Request, WebSocketRoute } from
 import type { Logger } from "../../../config/logging.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import type { MainDocument, MainNavigation } from "./mainDocument.js";
-import { createDynamicRouteBudget, createDynamicSubrequestAdmission } from "./pageBudget.js";
+import { createDynamicSubrequestAdmission } from "./pageBudget.js";
 import { type PausedRoute, pausedByPlaywright, routeRedirectedDocuments } from "./pausedRoute.js";
 import { fulfillRouteWithPinnedHttpClient, type PageRequestContext } from "./routeAnswer.js";
 
@@ -73,21 +73,17 @@ export async function configurePinnedBrowserPage(
 		});
 	});
 	let { allowLocalhost } = options;
-	// Each main-document load, such as the reload after accepting a consent wall, starts a
-	// fresh budget; loops stay bounded by the render deadline and subrequest admission.
-	let budget = createDynamicRouteBudget();
 	const subrequests = createDynamicSubrequestAdmission();
 	const shared = { httpClient, signal, subrequests };
 
 	const answerDocument = async (route: PausedRoute, navigation: MainNavigation | undefined) => {
 		if (!navigation) return route.abort("aborted");
-		budget = createDynamicRouteBudget();
 		const document = { ...navigation, allowLocalhost };
 		allowLocalhost = false;
 		await fulfillRouteWithPinnedHttpClient(route, {
 			...shared,
 			lifetime: navigation.signal,
-			budget,
+			budget: navigation.budget,
 			document,
 		});
 	};
@@ -98,7 +94,7 @@ export async function configurePinnedBrowserPage(
 		if (!frame) return route.abort("failed");
 		// Documents in other frames are subrequests, not the crawled document.
 		if (request.resourceType() !== "document" || frame !== mainFrame) {
-			await fulfillRouteWithPinnedHttpClient(route, { ...shared, lifetime, budget });
+			await fulfillRouteWithPinnedHttpClient(route, { ...shared, lifetime, budget: main.budget });
 			return;
 		}
 		navigating = request;

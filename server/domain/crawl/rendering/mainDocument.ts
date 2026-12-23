@@ -1,6 +1,7 @@
 import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
 import { disposeResponseBody } from "../../../utils/responseBody.js";
 import type { DocumentNavigation, DynamicRenderAttempt } from "./contracts.js";
+import { createDynamicRouteBudget, type DynamicRouteBudget } from "./pageBudget.js";
 import type {
 	DynamicDocumentResponse,
 	DynamicRouteResult,
@@ -45,6 +46,8 @@ function classifyFailure(result: AbortedRoute, url: string): DynamicRenderAttemp
 export interface MainNavigation extends Omit<MainDocumentRoute, "allowLocalhost"> {
 	/** Aborts once nobody waits for this navigation: it was replaced, or the page is done. */
 	readonly signal: AbortSignal;
+	/** What the document may load, itself included, if it is ever shown. */
+	readonly budget: DynamicRouteBudget;
 }
 
 interface NavigationUnderWay {
@@ -66,6 +69,8 @@ interface NavigationUnderWay {
 export class MainDocument {
 	/** The response of the document that is shown. */
 	response: DynamicDocumentResponse | undefined;
+	/** What the document that is shown may still load. */
+	budget = createDynamicRouteBudget();
 	/** An outcome that settles the page without reading it. */
 	outcome: DynamicRenderAttempt | undefined;
 	private underWay: NavigationUnderWay | undefined;
@@ -116,6 +121,7 @@ export class MainDocument {
 			ended,
 			route: {
 				signal: AbortSignal.any([this.pageLifetime, ended.signal]),
+				budget: createDynamicRouteBudget(),
 				authorize,
 				// A redirect away from a shown document counts only once its destination does.
 				onRedirect: (url) => {
@@ -160,6 +166,7 @@ export class MainDocument {
 		if (!navigation?.delivered || this.isSettled) return;
 		this.underWay = undefined;
 		this.response = navigation.delivered;
+		this.budget = navigation.route.budget;
 		this.url = navigation.delivered.url;
 		this.arrive(navigation);
 	}

@@ -467,10 +467,12 @@ describe("dynamic renderer network contract", () => {
 		expect(await finalResponse.text()).toBe("<html>final</html>");
 	});
 
-	test("each main-document load, such as a reload after consent, gets a fresh resource budget", async () => {
+	test("only a document that is shown, such as a reload after consent, gets a fresh resource budget", async () => {
 		const httpClient: HttpClient = {
-			fetch: async () =>
-				new Response("<main>ok</main>", { headers: { "content-type": "text/html" } }),
+			fetch: async ({ url }) => {
+				const type = url.endsWith(".zip") ? "application/zip" : "text/html";
+				return new Response("<main>ok</main>", { headers: { "content-type": type } });
+			},
 		};
 		const page = await routedPage(httpClient);
 		const load = (url: string, resourceType: string) => page.request({ url, resourceType });
@@ -486,6 +488,10 @@ describe("dynamic renderer network contract", () => {
 		expect((await load("https://site.example/", "document")).fulfill).toHaveBeenCalledTimes(1);
 		await loadSubresources("first", maxRequests - 1);
 		expect((await load("https://over.example/app.js", "script")).abort).toHaveBeenCalledTimes(1);
+
+		// The page stays when it starts a download, and what it has spent stays spent.
+		expect((await load("https://site.example/setup.zip", "document")).abort).toHaveBeenCalled();
+		expect((await load("https://still.example/app.js", "script")).abort).toHaveBeenCalledTimes(1);
 
 		expect((await load("https://site.example/", "document")).fulfill).toHaveBeenCalledTimes(1);
 		expect((await load("https://after.example/app.js", "script")).fulfill).toHaveBeenCalledTimes(1);
