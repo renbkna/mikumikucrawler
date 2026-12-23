@@ -13,6 +13,7 @@ Report: written at the end. Until then this file is the working memory.
 ## Done
 
 - Gate: static checks run together and tests use one worker per core. Same 1,023 tests with coverage.
+- Chromium can no longer open connections of its own. Every page, redirect and hint goes through the client that refuses private addresses (`browserEgress.test.ts`).
 - Crawls saved by 2.0.0 stay readable: a database the 2.0.0 code wrote is opened, searched, exported and resumed by a test.
 - `bun run bench`: a generated 200-host site, crawled end to end over HTTP, SSE and SQLite, then rendered, then watched live in the real UI. `--root` measures another checkout.
 
@@ -53,6 +54,8 @@ I can't send you messages: that needs the owner's approval on their own device. 
 Nothing yet.
 
 ## Learned
+
+- My mistake at 21:03 UTC: commit `7a9d1df` also carried a link named `node_modules`, which broke the install in the checkout for under a minute. That push went out without the gate, because the hook couldn't find lefthook. `447a476` removed the link and passed the full gate, and `.gitignore` now matches such links.
 
 - Pushing runs the whole gate through lefthook, so a push is the proof. No separate run needed.
 - Playwright 1.66 wants a newer Chromium than this container has. `resolveChromiumExecutable` finds the installed one: always launch through it.
