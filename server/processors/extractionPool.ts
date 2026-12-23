@@ -9,7 +9,7 @@ import type { ExtractionTask } from "./extractionWorker.js";
 const IDLE_MS = 15000;
 
 function send(worker: Worker, task: ExtractionTask) {
-	if (task.kind === "html") return worker.postMessage(task);
+	if (task.kind !== "pdf") return worker.postMessage(task);
 	// A transfer empties the sender's memory, and small Buffers share theirs. Move a copy instead.
 	const bytes = new Uint8Array(task.bytes);
 	worker.postMessage({ ...task, bytes } satisfies ExtractionTask, [bytes.buffer]);
@@ -98,9 +98,11 @@ class ExtractionThreads {
 	}
 }
 
-// Separate threads keep a long PDF from holding up HTML pages.
+// A PDF can take long. On a thread of its own it does not hold up other pages.
+const textThreads = new ExtractionThreads(2, TIMEOUT_CONSTANTS.CONTENT_PROCESSING);
 const threads: Record<ExtractionTask["kind"], ExtractionThreads> = {
-	html: new ExtractionThreads(2, TIMEOUT_CONSTANTS.CONTENT_PROCESSING),
+	html: textThreads,
+	json: textThreads,
 	pdf: new ExtractionThreads(1, PDF_CONSTANTS.PROCESSING_TIMEOUT_MS),
 };
 

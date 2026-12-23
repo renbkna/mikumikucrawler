@@ -75,6 +75,7 @@ test.serial("an HTML worker that exits mid-request fails promptly and is replace
 
 test.serial.each([
 	[task, 5000],
+	[{ kind: "json", source: "{}" } as const, 5000],
 	[{ kind: "pdf", bytes: pdfDocument([pdfPage("Title")]) } as const, 30000],
 ])(
 	"a stalled worker terminates before cancellation or the time limit is reported",

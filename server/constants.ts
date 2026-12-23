@@ -8,7 +8,7 @@ export const CRAWL_QUEUE_CONSTANTS = {
 export const TIMEOUT_CONSTANTS = {
 	/** One static document request and body read, or one browser navigation. */
 	DOCUMENT_FETCH: 10000,
-	CONTENT_PROCESSING: 5000, // 5s for HTML parsing/analysis
+	CONTENT_PROCESSING: 5000, // 5s for HTML and JSON parsing/analysis
 } as const;
 
 export const RETRY_CONSTANTS = {
@@ -43,7 +43,7 @@ export const REQUEST_CONSTANTS = {
 	ROBOTS_FETCH_TIMEOUT_MS: 5000,
 	/** Maximum robots.txt body size to buffer (512 KiB). */
 	MAX_ROBOTS_RESPONSE_BYTES: 512 * 1024,
-	/** Maximum decoded HTML/JSON document size admitted to synchronous processing (2 MiB). */
+	/** Maximum decoded HTML/JSON document size admitted to processing (2 MiB). */
 	MAX_TEXT_DOCUMENT_BYTES: 2 * 1024 * 1024,
 } as const;
 

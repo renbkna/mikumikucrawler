@@ -2,15 +2,21 @@ import { parentPort } from "node:worker_threads";
 import type { ContentProcessingResult, ProcessedContent } from "../types.js";
 import { getErrorMessage } from "../utils/helpers.js";
 import { extractHtml, type HtmlTask } from "./htmlExtraction.js";
+import { extractJson } from "./jsonExtraction.js";
 import { extractPdf } from "./pdfExtraction.js";
 
 /** One document for an extraction thread. */
-export type ExtractionTask = ({ kind: "html" } & HtmlTask) | { kind: "pdf"; bytes: Uint8Array };
+export type ExtractionTask =
+	| ({ kind: "html" } & HtmlTask)
+	| { kind: "json"; source: string }
+	| { kind: "pdf"; bytes: Uint8Array };
 
 function extract(task: ExtractionTask): ProcessedContent | Promise<ProcessedContent> {
 	switch (task.kind) {
 		case "html":
 			return extractHtml(task);
+		case "json":
+			return extractJson(task.source);
 		case "pdf":
 			return extractPdf(task.bytes);
 	}
