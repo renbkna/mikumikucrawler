@@ -34,11 +34,7 @@ import { buildPageResult } from "./PageResultBuilder.js";
 import type { DestinationAuthorizer, DocumentNavigation } from "./rendering/contracts.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
-type PagePipelineState = CrawlAdmissionState &
-	Pick<
-		CrawlState,
-		"hasPageCapacity" | "hasVisited" | "isDomainBudgetExceeded" | "stopSignal" | "tryDispatch"
-	>;
+type PagePipelineState = CrawlAdmissionState & Pick<CrawlState, "stopSignal" | "tryDispatch">;
 type PagePipelineQueue = CrawlAdmissionQueue & Pick<CrawlQueue, "tryScheduleRetry" | "postpone">;
 type PageFetcher = Pick<FetchService, "fetch">;
 
@@ -325,9 +321,6 @@ export class PagePipeline {
 
 	async process(item: QueueItem, signal?: AbortSignal): Promise<PageProcessResult> {
 		signal?.throwIfAborted();
-		if (this.deps.state.hasVisited(item.url)) {
-			throw new Error(`Queued URL is already terminal: ${item.url}`);
-		}
 		using deadline = new AcquisitionDeadline(this.itemTimeoutMs, signal);
 		const attempt: Attempt = {
 			item,
@@ -386,12 +379,6 @@ export class PagePipeline {
 		const { options, state, hosts, queue, eventSink } = this.deps;
 		const { signal } = attempt.deadline;
 		signal.throwIfAborted();
-		if (!state.hasPageCapacity()) {
-			return this.finishWithoutPage("skip", null, `[Limit] Max pages reached: ${item.url}`);
-		}
-		if (state.isDomainBudgetExceeded(item.domain)) {
-			return this.finishWithoutPage("skip", null, `[Budget] Domain budget exceeded: ${item.url}`);
-		}
 
 		const identity = requireCrawlUrlIdentity(item.url);
 		const robots = await this.readRobots(attempt, identity, signal, false, {

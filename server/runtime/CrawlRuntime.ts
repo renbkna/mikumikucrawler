@@ -438,7 +438,7 @@ export class CrawlRuntime {
 				return true;
 			}
 			case null:
-				// The crawl state can stop itself (page budget, circuit breaker) without a request.
+				// Only the circuit breaker stops a crawl without a request.
 				if (!this.state.isStopRequested) return false;
 				this.finishStopped();
 				return true;

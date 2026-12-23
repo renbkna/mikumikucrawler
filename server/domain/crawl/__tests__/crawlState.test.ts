@@ -78,7 +78,7 @@ describe("CrawlState", () => {
 			const initial = makeCounters();
 			const state = new CrawlState(makeOptions(), { initialCounters: initial });
 			initial.pagesScanned = 100;
-			expect(state.hasPageCapacity()).toBe(true);
+			expect(state.remainingAdmissionCapacity()).toBe(10);
 			const progress = state.buildProgress({ activeRequests: 0, queueLength: 0 });
 			progress.counters.failureCount = 100;
 			const snapshot = state.snapshotCounters();
@@ -111,7 +111,7 @@ describe("CrawlState", () => {
 			expect(c.totalDataKb).toBe(10);
 			expect(c.mediaFiles).toBe(2);
 			expect(c.linksFound).toBe(3);
-			expect(state.hasVisited("https://a.example/1")).toBe(true);
+			expect(state.canAdmit("https://a.example/1", "a.example")).toBe(false);
 		});
 	});
 
@@ -137,7 +137,7 @@ describe("CrawlState", () => {
 					{ url: "https://a.example/1", outcome: "failure", chargedDomain: "a.example" },
 				]),
 			).toThrow("Cannot restore duplicate terminal URL: https://a.example/1");
-			expect(state.hasVisited("https://a.example/1")).toBe(false);
+			expect(state.canAdmit("https://a.example/1", "a.example")).toBe(true);
 		});
 
 		test("restoreTerminals rejects invalid persisted identity before restoring any record", () => {
@@ -149,7 +149,7 @@ describe("CrawlState", () => {
 					{ url: "not a URL", outcome: "failure", chargedDomain: "example.com" },
 				]),
 			).toThrow("Cannot restore invalid terminal URL: not a URL");
-			expect(state.hasVisited("https://a.example/valid")).toBe(false);
+			expect(state.canAdmit("https://a.example/valid", "a.example")).toBe(true);
 		});
 	});
 
@@ -246,8 +246,7 @@ describe("CrawlState", () => {
 			}));
 			expect(() => state.restoreTerminals(failures)).toThrow("outcomes");
 			expect(state.isStopRequested).toBe(false);
-			expect(state.isDomainBudgetExceeded("example.com")).toBe(false);
-			expect(state.hasVisited("https://example.com/0")).toBe(false);
+			expect(state.canAdmit("https://example.com/0", "example.com")).toBe(true);
 			state.restoreTerminals([
 				...failures.slice(0, 19),
 				{ url: "https://example.com/19", outcome: "skip", chargedDomain: null },
@@ -293,18 +292,15 @@ describe("CrawlState", () => {
 			expect(() => state.applyCommittedTerminal({ ...commit, counters: makeCounters(2) })).toThrow(
 				"diverged",
 			);
-			expect(state.hasVisited(url)).toBe(false);
 			expect(state.snapshotCounters()).toEqual(makeCounters());
 			expect(state.canAdmit("https://source.example/other", "source.example")).toBe(false);
 			expect(state.canAdmit("https://destination.example/other", "destination.example")).toBe(
 				false,
 			);
 			state.applyCommittedTerminal(commit);
-			expect(state.hasVisited(url)).toBe(true);
+			expect(() => state.applyCommittedTerminal(commit)).toThrow("already-terminal");
 			expect(state.snapshotCounters()).toEqual(makeCounters(1));
 			expect(state.canAdmit("https://source.example/other", "source.example")).toBe(true);
-			expect(state.isDomainBudgetExceeded("source.example")).toBe(false);
-			expect(state.isDomainBudgetExceeded("destination.example")).toBe(true);
 			// Ending an old attempt cannot release the now-settled destination charge.
 			state.releaseAttempt(url);
 			expect(state.canAdmit("https://destination.example/other", "destination.example")).toBe(
@@ -327,7 +323,6 @@ describe("CrawlState", () => {
 						chargedDomain,
 					}),
 				).toThrow();
-				expect(state.hasVisited(url)).toBe(false);
 				expect(state.snapshotCounters()).toEqual(makeCounters(1));
 				expect(state.canAdmit("https://source.example/other", "source.example")).toBe(false);
 			}
@@ -355,7 +350,7 @@ describe("CrawlState", () => {
 			// A refused request took no turn.
 			expect(hosts.enter("slow.example").tryLeave(2000)).toEqual({ type: "left" });
 			complete(state, url, "failure", {}, "middle.example");
-			expect(state.isDomainBudgetExceeded("middle.example")).toBe(true);
+			expect(state.canAdmit("https://middle.example/other", "middle.example")).toBe(false);
 		});
 		test("redirect reservations exclude concurrent admissions to the destination domain", () => {
 			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
@@ -387,20 +382,20 @@ describe("CrawlState", () => {
 
 		test("maxPagesPerDomain=0 means unlimited", () => {
 			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 0, maxPages: 100 }));
-			for (let i = 0; i < 100; i++) {
+			for (let i = 0; i < 99; i++) {
 				complete(state, `https://example.com/${state.snapshotCounters().pagesScanned}`, "success");
 			}
-			expect(state.isDomainBudgetExceeded("example.com")).toBe(false);
+			expect(state.canAdmit("https://example.com/last", "example.com")).toBe(true);
 		});
 
 		test("enforces per-domain limit", () => {
 			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 3 }));
 			complete(state, `https://example.com/${state.snapshotCounters().pagesScanned}`, "success");
 			complete(state, `https://example.com/${state.snapshotCounters().pagesScanned}`, "success");
-			expect(state.isDomainBudgetExceeded("example.com")).toBe(false);
+			expect(state.canAdmit("https://example.com/other", "example.com")).toBe(true);
 
 			complete(state, `https://example.com/${state.snapshotCounters().pagesScanned}`, "success");
-			expect(state.isDomainBudgetExceeded("example.com")).toBe(true);
+			expect(state.canAdmit("https://example.com/other", "example.com")).toBe(false);
 		});
 
 		test("tracks domains independently", () => {
@@ -409,8 +404,8 @@ describe("CrawlState", () => {
 			complete(state, `https://a.example/${state.snapshotCounters().pagesScanned}`, "success");
 			complete(state, "https://b.example/1", "success");
 
-			expect(state.isDomainBudgetExceeded("a.example")).toBe(true);
-			expect(state.isDomainBudgetExceeded("b.example")).toBe(false);
+			expect(state.canAdmit("https://a.example/other", "a.example")).toBe(false);
+			expect(state.canAdmit("https://b.example/other", "b.example")).toBe(true);
 		});
 
 		test("restores persisted domain budget charges across resume", () => {
@@ -426,7 +421,7 @@ describe("CrawlState", () => {
 				},
 			]);
 
-			expect(state.isDomainBudgetExceeded("example.com")).toBe(true);
+			expect(state.canAdmit("https://example.com/other", "example.com")).toBe(false);
 		});
 
 		test("does not infer domain budget charges from terminal outcome alone", () => {
@@ -442,7 +437,7 @@ describe("CrawlState", () => {
 				},
 			]);
 
-			expect(state.isDomainBudgetExceeded("example.com")).toBe(false);
+			expect(state.canAdmit("https://example.com/other", "example.com")).toBe(true);
 		});
 	});
 });
@@ -469,7 +464,6 @@ test.serial(
 				initialCounters: makeCounters(2),
 			});
 			const queue = { queueLength: 0, activeRequests: 0 };
-			expect(state.hasPageCapacity()).toBe(false);
 			expect(state.buildProgress(queue).queue).toEqual({
 				...queue,
 				elapsedTime: 0,

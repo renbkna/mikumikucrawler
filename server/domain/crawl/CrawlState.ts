@@ -31,7 +31,6 @@ interface QueueSnapshot {
 export class CrawlState {
 	private readonly terminalUrls = new Set<string>();
 	private readonly pendingDomains = new Map<string, string>();
-	private readonly domainPageCounts = new CountMap<string>();
 	private readonly domainAdmissionCounts = new CountMap<string>();
 	private readonly redirectReservations = new Map<string, string>();
 	private readonly redirectReservationCounts = new CountMap<string>();
@@ -69,16 +68,8 @@ export class CrawlState {
 		return this.stopSignal.aborted;
 	}
 
-	hasPageCapacity(): boolean {
-		return this.counters.pagesScanned < this.options.maxPages;
-	}
-
 	remainingAdmissionCapacity(): number {
 		return this.options.maxPages - this.counters.pagesScanned - this.pendingDomains.size;
-	}
-
-	hasVisited(url: string): boolean {
-		return this.terminalUrls.has(url);
 	}
 
 	/** Failures before a pause say nothing about the site now, so they do not count towards a stop. */
@@ -86,7 +77,7 @@ export class CrawlState {
 		const outcomes = { success: 0, failure: 0, skip: 0 };
 		const terminals = new Map<string, { domain: string | null }>();
 		for (const { url, outcome, chargedDomain } of records) {
-			if (this.hasVisited(url) || this.pendingDomains.has(url) || terminals.has(url)) {
+			if (this.isKnown(url) || terminals.has(url)) {
 				throw new Error(`Cannot restore duplicate terminal URL: ${url}`);
 			}
 			const identity = getCrawlUrlIdentity(url);
@@ -110,10 +101,7 @@ export class CrawlState {
 			throw new Error("Persisted terminal outcomes must match the durable counters");
 		}
 		this.restoreDomainCounts(terminals.values());
-		for (const [url, { domain }] of terminals) {
-			this.terminalUrls.add(url);
-			if (domain !== null) this.domainPageCounts.increment(domain);
-		}
+		for (const url of terminals.keys()) this.terminalUrls.add(url);
 	}
 
 	restoreQueueAdmissions(records: ReadonlyArray<{ url: string; domain: string }>): void {
@@ -122,7 +110,7 @@ export class CrawlState {
 		}
 		const urls = new Set<string>();
 		for (const { url } of records) {
-			if (this.hasVisited(url) || this.pendingDomains.has(url) || urls.has(url)) {
+			if (this.isKnown(url) || urls.has(url)) {
 				throw new Error(`Cannot restore duplicate admitted URL: ${url}`);
 			}
 			urls.add(url);
@@ -145,9 +133,13 @@ export class CrawlState {
 		for (const [domain, count] of counts) this.domainAdmissionCounts.increment(domain, count);
 	}
 
+	/** Every URL gets one admission in a crawl, whether it still waits or has ended. */
+	private isKnown(url: string): boolean {
+		return this.terminalUrls.has(url) || this.pendingDomains.has(url);
+	}
+
 	canAdmit(url: string, domain: string): boolean {
-		if (this.hasVisited(url) || this.pendingDomains.has(url) || !this.remainingAdmissionCapacity())
-			return false;
+		if (this.isKnown(url) || !this.remainingAdmissionCapacity()) return false;
 		return !this.hasDomainBudget || this.domainOccupancy(domain) < this.options.maxPagesPerDomain;
 	}
 
@@ -236,12 +228,6 @@ export class CrawlState {
 		}
 	}
 
-	isDomainBudgetExceeded(domain: string): boolean {
-		return (
-			this.hasDomainBudget && this.domainPageCounts.get(domain) >= this.options.maxPagesPerDomain
-		);
-	}
-
 	private requirePendingAdmission(url: string): string {
 		if (this.terminalUrls.has(url)) {
 			throw new Error(`Cannot complete already-terminal URL: ${url}`);
@@ -277,7 +263,6 @@ export class CrawlState {
 			this.releaseDomainAdmission(sourceDomain);
 		} else {
 			this.settleDomainAdmission(url, sourceDomain, chargedDomain);
-			this.domainPageCounts.increment(chargedDomain);
 		}
 		this.pendingDomains.delete(url);
 		this.terminalUrls.add(url);

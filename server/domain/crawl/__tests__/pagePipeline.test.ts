@@ -18,9 +18,6 @@ type PagePipelineQueue = PagePipelineDependencies["queue"];
 type PageFetcher = PagePipelineDependencies["fetchService"];
 
 const defaultState: PagePipelineState = {
-	hasPageCapacity: () => true,
-	hasVisited: () => false,
-	isDomainBudgetExceeded: () => false,
 	remainingAdmissionCapacity: () => 10,
 	canAdmit: () => true,
 	stopSignal: new AbortController().signal,
@@ -417,85 +414,6 @@ describe("page pipeline contract", () => {
 			"[Crawler] Consent wall could not be bypassed for https://www.youtube.com/watch?v=test",
 			"error",
 		);
-	});
-
-	test("records a skipped terminal outcome when max pages has already been reached", async () => {
-		const eventSink = {
-			log: mock(() => undefined),
-		};
-		const pipeline = createPipeline({
-			state: {
-				hasPageCapacity: () => false,
-			},
-			fetchService: {
-				fetch: mock(async () => {
-					throw new Error("fetch should not be called");
-				}),
-			},
-			eventSink,
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/overflow", { depth: 1 }));
-
-		expect(result).toEqual({
-			outcome: "skip",
-			redirectUrl: null,
-			responseMs: null,
-			statusCode: null,
-			reason: expect.any(String),
-			effectiveUrl: null,
-			chargedDomain: null,
-		});
-		expect(eventSink.log).toHaveBeenCalledWith(
-			"[Limit] Max pages reached: https://example.com/overflow",
-		);
-	});
-
-	test("contains restored work beyond the domain budget as an observable uncharged skip", async () => {
-		const eventSink = { log: mock(() => undefined) };
-		const fetch = mock(async () => {
-			throw new Error("fetch should not be called");
-		});
-		const pipeline = createPipeline({
-			state: {
-				isDomainBudgetExceeded: () => true,
-			},
-			fetchService: { fetch },
-			eventSink,
-		});
-		const item = queueItem("https://example.com/restored-excess", { depth: 1 });
-
-		await expect(pipeline.process(item)).resolves.toEqual({
-			outcome: "skip",
-			redirectUrl: null,
-			responseMs: null,
-			statusCode: null,
-			reason: expect.any(String),
-			effectiveUrl: null,
-			chargedDomain: null,
-		});
-		expect(fetch).not.toHaveBeenCalled();
-		expect(eventSink.log).toHaveBeenCalledWith(
-			"[Budget] Domain budget exceeded: https://example.com/restored-excess",
-		);
-	});
-
-	test("rejects a terminal URL that re-enters the runtime queue", async () => {
-		const fetch = mock(async () => {
-			throw new Error("fetch should not be called");
-		});
-		const pipeline = createPipeline({
-			state: {
-				hasVisited: () => true,
-			},
-			fetchService: { fetch },
-		});
-		const item = queueItem("https://example.com/already-terminal");
-
-		await expect(pipeline.process(item)).rejects.toThrow(
-			"Queued URL is already terminal: https://example.com/already-terminal",
-		);
-		expect(fetch).not.toHaveBeenCalled();
 	});
 
 	test("XHTML responses admit discovered links through the HTML pipeline", async () => {
