@@ -2,7 +2,7 @@ import { lookup } from "node:dns/promises";
 import path from "node:path";
 import { cors } from "@elysia/cors";
 import { Elysia } from "elysia";
-import { API_PATHS } from "../shared/contracts/index.js";
+import { API_PATHS, isServerOwnedPath } from "../shared/contracts/index.js";
 import { routeServicesPlugin } from "./api/context.js";
 import { crawlsApi } from "./api/crawls.js";
 import { healthApi } from "./api/health.js";
@@ -23,9 +23,13 @@ import { createStorage, type Storage } from "./storage/db.js";
 
 const distPath = path.join(import.meta.dir, "..", "dist");
 
+/**
+ * The limit protects crawls and the database. The app's own files are cheap, and a refusal would
+ * show raw JSON in place of the app.
+ */
 function isRateLimitExempt(request: Request): boolean {
-	const pathname = new URL(request.url).pathname;
-	return pathname === API_PATHS.health;
+	const { pathname } = new URL(request.url);
+	return pathname === API_PATHS.health || !isServerOwnedPath(pathname);
 }
 
 /** Watching a crawl only reads. Its own budget keeps the requests that stop a crawl admitted. */

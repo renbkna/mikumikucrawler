@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdtempDisposableSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { spaStaticPlugin } from "../../plugins/spaStatic.js";
 import { holdSite, startApi } from "./apiFixture.js";
 
 test("the health check answers without a built frontend", async () => {
@@ -52,4 +56,19 @@ test("a client that used up its reads can still stop its crawl", async () => {
 	const stopped = await api.post(`/api/crawls/${id}/stop`, { mode: "force" });
 	expect(stopped.status).toBe(200);
 	expect(await stopped.json()).toMatchObject({ crawl: { status: "stopped" } });
+});
+
+test("a client that used up its reads can still open the app", async () => {
+	using dist = mkdtempDisposableSync(path.join(tmpdir(), "miku-dist-"));
+	await Bun.write(path.join(dist.path, "index.html"), "<!doctype html>The app");
+	await Bun.write(path.join(dist.path, "assets", "app.js"), "script");
+	await using api = startApi();
+	api.app.use(await spaStaticPlugin({ distPath: dist.path }));
+	for (let index = 0; index < 100; index += 1) await api.get("/api/crawls");
+	expect((await api.get("/api/crawls")).status).toBe(429);
+
+	const app = await api.get("/", { accept: "text/html" });
+	expect(app.status).toBe(200);
+	expect(await app.text()).toContain("The app");
+	expect((await api.get("/assets/app.js")).status).toBe(200);
 });
