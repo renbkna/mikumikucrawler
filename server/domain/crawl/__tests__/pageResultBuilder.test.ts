@@ -1,6 +1,14 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
-import { type CrawlPageData, PAGE_TEXT_LIMITS } from "../../../../shared/contracts/index.js";
+import {
+	type CrawlPageData,
+	isCrawlPageDetails,
+	PAGE_TEXT_LIMITS,
+	parseCrawlEventEnvelope,
+} from "../../../../shared/contracts/index.js";
+import { MAX_URL_LENGTH } from "../../../../shared/url.js";
+import { SITE } from "../../../__tests__/crawlFixture.js";
 import { queueItem } from "../../../__tests__/runtimeFixture.js";
+import { analyzeContent } from "../../../processors/analysisUtils.js";
 import type { ProcessedContent } from "../../../types.js";
 import type { CompletedPageData } from "../completion.js";
 import type { FetchResult } from "../FetchService.js";
@@ -47,11 +55,30 @@ describe("page result projection", () => {
 		});
 		expect(result.eventPayload).toMatchObject({ parentUrl, title: "", description: "" });
 	});
-	test("invalid processed details cannot be published as a page", () => {
-		const invalid = processed({ analysis: { language: "en", wordCount: -1, readingTime: 1 } });
-		expect(() => buildPageResult(options, item, fetchResult, invalid)).toThrow(
-			/page event projection/i,
+
+	const longest = (text: string) => `${SITE}/${text.repeat(2000)}`.slice(0, MAX_URL_LENGTH);
+	test.each([
+		["nothing", "", "", ""],
+		["more ASCII than fits", "x".repeat(5000), "x".repeat(5000), "word ".repeat(5000)],
+		["quotes and control characters", '"\u0001\n'.repeat(2000), "\0", '"\u0001 '.repeat(500)],
+		["characters of four bytes", "😀".repeat(3000), "𠮷".repeat(3000), "𠮷".repeat(3000)],
+		["halves of characters", "\ud83d".repeat(3000), "\ude00".repeat(3000), "\ud83d ".repeat(500)],
+	])("a client accepts and storage can return a page with %s", (_, title, description, text) => {
+		const { eventPayload } = buildPageResult(
+			options,
+			{ ...item, url: longest("u"), parentUrl: longest("p") },
+			{ ...fetchResult, contentType: `text/html; charset=${"c".repeat(5000)}` },
+			processed({ metadata: { title, description }, analysis: analyzeContent(text) }),
 		);
+		const event = {
+			type: "crawl.page",
+			crawlId: "crawl",
+			sequence: 1,
+			timestamp: new Date(0).toISOString(),
+			payload: { ...eventPayload, id: 1, pageCount: 1 },
+		};
+		expect<unknown>(parseCrawlEventEnvelope(JSON.stringify(event))).toEqual(event);
+		expect(isCrawlPageDetails(eventPayload.details)).toBe(true);
 	});
 
 	test.each([

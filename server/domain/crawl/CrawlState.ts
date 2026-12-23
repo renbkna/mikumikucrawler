@@ -250,20 +250,16 @@ export class CrawlState {
 
 	applyCommittedTerminal({ url, outcome, chargedDomain, counters }: CommittedTerminal): void {
 		const sourceDomain = this.requirePendingAdmission(url);
-		if (chargedDomain !== null) {
-			if (!isCanonicalDomainBudgetKey(chargedDomain)) {
-				throw new Error(`Invalid committed domain: ${chargedDomain}`);
-			}
-			if (
-				chargedDomain !== sourceDomain &&
-				this.hasDomainBudget &&
-				this.domainAdmissionCounts.get(chargedDomain) >= this.options.maxPagesPerDomain
-			) {
-				throw new Error(`Cannot exceed the domain page budget for ${chargedDomain}`);
-			}
+		// Refuse the commit before any part of it counts.
+		if (
+			chargedDomain !== null &&
+			chargedDomain !== sourceDomain &&
+			this.hasDomainBudget &&
+			this.domainAdmissionCounts.get(chargedDomain) >= this.options.maxPagesPerDomain
+		) {
+			throw new Error(`Cannot exceed the domain page budget for ${chargedDomain}`);
 		}
 
-		// Validate all durable facts before changing any projection of the completion.
 		if (chargedDomain === null) {
 			this.releaseRedirectReservation(url);
 			this.releaseDomainAdmission(sourceDomain);

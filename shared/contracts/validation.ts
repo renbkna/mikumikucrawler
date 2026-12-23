@@ -9,12 +9,11 @@ import type {
 } from "./crawl.js";
 import type { CrawlEventEnvelope } from "./events.js";
 import { type DeleteCrawlResponse, DeleteCrawlResponseSchema } from "./http.js";
-import type { CrawlPageData, CrawlPageDetails, PageContentResponse } from "./pageData.js";
+import type { CrawlPageDetails, PageContentResponse } from "./pageData.js";
 import {
 	CrawlCountersSchema,
 	CrawlEventEnvelopeSchema,
 	CrawlOptionsSchema,
-	CrawlPageDataSchema,
 	CrawlPageDetailsSchema,
 	CrawlRecoverySnapshotSchema,
 	CrawlSummarySchema,
@@ -64,10 +63,6 @@ export function isDeleteCrawlResponse(value: unknown): value is DeleteCrawlRespo
 
 export function isPageContentResponse(value: unknown): value is PageContentResponse {
 	return check(PageContentResponseSchema, value);
-}
-
-export function isCrawlPageData(value: unknown): value is CrawlPageData {
-	return check(CrawlPageDataSchema, value);
 }
 
 export function isCrawlPageDetails(value: unknown): value is CrawlPageDetails {

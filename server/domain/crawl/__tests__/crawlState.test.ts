@@ -304,23 +304,21 @@ describe("CrawlState", () => {
 			);
 		});
 
-		test("invalid or over-budget domain facts leave admissions and counters intact", () => {
+		test("a commit beyond the domain budget leaves admissions and counters intact", () => {
 			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
 			const url = "https://source.example/page";
 			state.recordAdmission(url, "source.example");
 			complete(state, "https://full.example/page", "success");
-			for (const chargedDomain of ["full.example", "invalid/domain"]) {
-				expect(() =>
-					state.applyCommittedTerminal({
-						url,
-						outcome: "success",
-						counters: makeCounters(2),
-						chargedDomain,
-					}),
-				).toThrow();
-				expect(state.snapshotCounters()).toEqual(makeCounters(1));
-				expect(state.canAdmit("https://source.example/other", "source.example")).toBe(false);
-			}
+			expect(() =>
+				state.applyCommittedTerminal({
+					url,
+					outcome: "success",
+					counters: makeCounters(2),
+					chargedDomain: "full.example",
+				}),
+			).toThrow("Cannot exceed the domain page budget for full.example");
+			expect(state.snapshotCounters()).toEqual(makeCounters(1));
+			expect(state.canAdmit("https://source.example/other", "source.example")).toBe(false);
 			complete(state, url, "skip", {}, null);
 			expect(state.canAdmit("https://source.example/other", "source.example")).toBe(true);
 			expect(state.snapshotCounters()).toEqual(makeCounters(1, 0, 1));

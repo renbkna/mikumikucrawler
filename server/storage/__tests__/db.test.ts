@@ -1434,11 +1434,6 @@ test("summary projection omits absent measurements and rejects fractional word c
 			"metrics",
 			createCrawlOptionsFixture(),
 		);
-		expect(() => persistPageFixture(storage, { crawlId: id, url: target, wordCount: 1.5 })).toThrow(
-			"invalid page details",
-		);
-		expect(storage.repos.crawlQueue.listPending(id)).toHaveLength(1);
-		expect(storage.repos.crawlRuns.getById(id)?.counters.pagesScanned).toBe(0);
 		const pageId = persistPageFixture(storage, { crawlId: id, url: target });
 		const db = getTestDatabase(storage);
 		db.run("UPDATE pages SET word_count=NULL, reading_time=NULL, language=NULL WHERE id=?", [

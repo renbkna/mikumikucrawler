@@ -4,7 +4,6 @@ import {
 	type CrawlResult,
 	type CrawlStatus,
 	isActiveCrawlStatus,
-	isCrawlPageDetails,
 } from "../../../shared/contracts/index.js";
 import { kilobytesToBytes } from "../../../shared/text.js";
 import {
@@ -107,16 +106,6 @@ export function createCrawlItemPersistence(db: Database) {
 				throw new Error(`Invalid charged domain: ${chargedDomain}`);
 			}
 			const page = input.page;
-			if (
-				page &&
-				!isCrawlPageDetails({
-					wordCount: page.wordCount,
-					readingTime: page.readingTime,
-					language: page.language,
-				})
-			) {
-				throw new Error("Cannot persist invalid page details");
-			}
 			const linksFound = page ? page.discoveredLinkCount : (input.discoveredLinkCount ?? 0);
 			const result: CrawlResult = {
 				url,

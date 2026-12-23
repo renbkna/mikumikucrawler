@@ -20,9 +20,8 @@ import {
 } from "../contracts/schemas";
 import { SearchResponseSchema } from "../contracts/search";
 import {
+	isCrawlEventEnvelope,
 	isCrawlOptions,
-	isCrawlPageData,
-	isCrawlPageDetails,
 	isCrawlRecoverySnapshot,
 	isCrawlSummary,
 	isSearchResponse,
@@ -239,16 +238,28 @@ test("recovery preserves complete page projections and rejects impossible counts
 });
 
 test("live page data cannot carry original source or exceed the compact metadata limits", () => {
-	const live = { url: target, details: { language: "English", wordCount: 60, readingTime: 1 } };
-	expect(isCrawlPageDetails(live.details)).toBe(true);
-	expect(isCrawlPageData(live)).toBe(true);
+	const live = {
+		id: 1,
+		pageCount: 1,
+		url: target,
+		details: { language: "English", wordCount: 60, readingTime: 1 },
+	};
+	const isPageEvent = (payload: object) =>
+		isCrawlEventEnvelope({
+			type: "crawl.page",
+			crawlId: "live",
+			sequence: 1,
+			timestamp: new Date(0).toISOString(),
+			payload,
+		});
+	expect(isPageEvent(live)).toBe(true);
 	for (const patch of [
 		{ content: "source" },
 		{ title: "x".repeat(2049) },
 		{ description: "x".repeat(2049) },
 		{ parentUrl: "x".repeat(2001) },
 	]) {
-		expect(isCrawlPageData({ ...live, ...patch })).toBe(false);
+		expect(isPageEvent({ ...live, ...patch })).toBe(false);
 	}
 });
 

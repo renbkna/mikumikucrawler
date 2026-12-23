@@ -1,7 +1,6 @@
 import {
 	type CrawlOptions,
 	type CrawlPageData,
-	isCrawlPageData,
 	PAGE_TEXT_LIMITS,
 } from "../../../shared/contracts/index.js";
 import { truncateUtf8Text } from "../../../shared/text.js";
@@ -19,6 +18,10 @@ export interface BuiltPageResult {
 	eventPayload: CrawlPageData;
 }
 
+/**
+ * Brings what a document says about itself within the limits of the crawl contract. The page row
+ * and the live event take these values over as they are, and their readers check them.
+ */
 export function buildPageResult(
 	options: Pick<CrawlOptions, "contentOnly">,
 	item: QueueItem,
@@ -49,9 +52,6 @@ export function buildPageResult(
 		domain: item.domain,
 		details,
 	};
-	if (!isCrawlPageData(eventPayload)) {
-		throw new Error("Page event projection violates the shared crawl-page contract");
-	}
 
 	return {
 		robotsDirectives: mergeRobotsDirectives(
