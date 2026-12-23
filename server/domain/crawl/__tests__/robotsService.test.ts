@@ -466,8 +466,12 @@ Disallow: /same
 	test("the cache keeps the rules of ordinary sites and gives up the oldest of huge ones", async () => {
 		const files: Record<string, string> = {
 			"huge.example": longFile((n) => `Disallow: /${n.toString(36)}`),
-			// Two texts for every rule, and hardly any text of its own: the most that a file can cost.
-			"costly.example": longFile((n) => `Allow:%2C${n.toString(36)}`),
+			// Every rule in two spellings, with four texts each: close to the most that a file can cost.
+			"costly.example": longFile(
+				(n) => `Allow:%2C*${Array.from(n.toString(36).padStart(3, "0")).join("*")}`,
+			),
+			// As long as the others, but it says no more than one "*" and costs hardly anything.
+			"stars.example": `User-agent: *\nDisallow: /%2C${"*".repeat(REQUEST_CONSTANTS.MAX_ROBOTS_RESPONSE_BYTES - 100)}`,
 			"ordinary.example": "User-agent: *\nDisallow: /private\nDisallow: /*?sort=\nCrawl-delay: 1",
 		};
 		const fetched: string[] = [];
@@ -495,8 +499,9 @@ Disallow: /same
 		const huge = Array.from({ length: 8 }, (_, n) => `s${n}.huge.example`);
 		expect(await visit(huge)).toEqual(huge);
 		expect(await visit(["s7.huge.example", "s0.huge.example"])).toEqual(["s0.huge.example"]);
-		await visit(["s0.costly.example"]);
-		expect(await visit(["s0.costly.example"])).toEqual([]);
+		const extreme = ["s0.costly.example", "s0.stars.example"];
+		await visit(extreme);
+		expect(await visit(extreme)).toEqual([]);
 		await service.close();
 	});
 

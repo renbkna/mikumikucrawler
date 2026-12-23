@@ -119,9 +119,10 @@ class PatternSet {
 			const spelled = Buffer.from(spell(pattern), "latin1").toString("latin1");
 			const plain = spelled.replace(RESERVED_ESCAPES_AND_SLASH, decode).length;
 			const escaped = spelled.replace(RESERVED, "%XX").length;
-			const add = ([head = "", ...parts]: string[]) => {
+			const add = ([head = "", ...rest]: string[]) => {
+				const parts = rest.filter(Boolean);
 				const patternsAtHead = this.byHead.get(head) ?? [];
-				patternsAtHead.push({ parts: parts.filter(Boolean), plain, escaped });
+				patternsAtHead.push({ parts, plain, escaped });
 				this.byHead.set(head, patternsAtHead);
 				bytes += BYTES_PER_PATTERN + BYTES_PER_PART * parts.length + spelled.length;
 			};
