@@ -90,6 +90,11 @@ export async function admitDiscoveredLinks(
 		depth: parent.depth + 1,
 		parentUrl: parent.url,
 	});
+	/** Whether the crawl can take the page. One that already waits may count from here instead. */
+	const isNew = (page: FoundPage) => {
+		queue.shortenPath(page);
+		return state.canAdmit(page.url, page.domain);
+	};
 	const seen = new Set<string>();
 	const batch: CrawlUrlIdentity[] = [];
 	// Lookups may finish in any order. Keep all scheduling writes on the
@@ -104,9 +109,10 @@ export async function admitDiscoveredLinks(
 		signal?.throwIfAborted();
 		for (const { identity, policy } of policies) {
 			if (policy?.type === "blocked" || policy?.type === "disallowed") continue;
-			if (!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)) continue;
+			const page = found(identity);
+			if (!isNew(page)) continue;
 			if (policy) robots.applyTiming(identity, policy);
-			queue.enqueueNormalized(found(identity));
+			queue.enqueueNormalized(page);
 		}
 		batch.length = 0;
 	}
@@ -115,8 +121,7 @@ export async function admitDiscoveredLinks(
 		const identity = admissibleLink(link, options, document);
 		if (!identity || seen.has(identity.canonicalUrl)) continue;
 		seen.add(identity.canonicalUrl);
-		queue.shortenPath(found(identity));
-		if (!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)) continue;
+		if (!isNew(found(identity))) continue;
 		batch.push(identity);
 		const capacity = state.remainingAdmissionCapacity();
 		if (batch.length >= Math.min(capacity, options.maxConcurrentRequests)) {

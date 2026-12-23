@@ -168,6 +168,35 @@ describe("crawl link admission", () => {
 		expect(context.saved).toHaveLength(1);
 	});
 
+	test("a page that a longer path admits during the robots lookups still takes the shorter one", async () => {
+		const context = fixture({
+			crawlDepth: 4,
+			followExternalLinks: true,
+			maxConcurrentRequests: 2,
+		});
+		const lookup = Promise.withResolvers<void>();
+		context.robotsService.evaluateIdentity.mockImplementation(async (identity) => {
+			if (identity.hostname === "slow.example") await lookup.promise;
+			return { type: "allowed" };
+		});
+		const near = admitDiscoveredLinks(
+			context,
+			parent,
+			parent.url,
+			links("https://example.com/hub", "https://slow.example/"),
+		);
+		const far = { ...queueItem("https://example.com/far"), depth: 3 };
+		await admitDiscoveredLinks(context, far, far.url, links("https://example.com/hub"));
+		expect(context.saved).toEqual([
+			expect.objectContaining({ url: "https://example.com/hub", depth: 4 }),
+		]);
+		lookup.resolve();
+		await near;
+		expect(context.shortened).toEqual([
+			expect.objectContaining({ url: "https://example.com/hub", depth: 1, parentUrl: parent.url }),
+		]);
+	});
+
 	test("parallel lookups cannot reorder or overfill the queue", async () => {
 		const context = fixture({
 			maxConcurrentRequests: 2,
