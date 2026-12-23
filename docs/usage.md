@@ -34,6 +34,9 @@ even if it later drops out of the search results. **Follow latest** clears the s
 interrupted run with its original settings. **Force stop** cancels active requests
 and clears the pending queue. you can still export saved pages.
 
+if the server can't save a crawl, for example because the disk is full, the run is
+interrupted with its queue. free some space, then resume it.
+
 if the launch response gets lost, retry with the same settings to reuse the crawl ID.
 if you edit the settings first, the app checks the earlier ID. if the earlier crawl
 is still active, the monitor opens it and keeps your edits for the next launch.

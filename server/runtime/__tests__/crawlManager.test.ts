@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import type { CrawlCounters, CrawlOptions } from "../../../shared/contracts/index.js";
+import type { CrawlCounters, CrawlOptions, CrawlSummary } from "../../../shared/contracts/index.js";
 import {
 	createCrawlOptionsFixture,
 	htmlDocumentResponse,
@@ -757,48 +757,56 @@ describe("crawl manager contract", () => {
 	});
 
 	test("failed event subscribers observe the terminal persisted status", async () => {
-		const httpClient: HttpClient = {
-			fetch: async () => htmlResponse("unused"),
-		};
 		const storage = createInMemoryStorage();
-		storage.repos.crawlItems.commitCompletedItem = () => {
-			throw new Error("item commit failed");
-		};
 		const eventStream = trackedEventStream();
 		const crawlId = "crawl-failed-order";
 		storage.repos.crawlRuns.createRun(crawlId, {
 			...createOptions(),
 			target: "https://fail.example",
 		});
-		let rowAtFailedEvent: { status: string; eventSequence: number } | null = null;
+		let rowAtFailedEvent: CrawlSummary | null = null;
+		let failedEventCounters: CrawlCounters | null = null;
 		const unsubscribe = eventStream.subscribe(crawlId, (event) => {
 			if (event.type !== "crawl.failed") {
 				return;
 			}
 
-			const row = storage.repos.crawlRuns.getById(crawlId);
-			rowAtFailedEvent = row ? { status: row.status, eventSequence: row.eventSequence } : null;
+			rowAtFailedEvent = storage.repos.crawlRuns.getById(crawlId);
+			failedEventCounters = event.payload.counters;
 		});
 
-		const runtime = runtimeFor(storage, crawlId, eventStream, httpClient);
+		const runtime = runtimeFor(storage, crawlId, eventStream, successfulHtmlHttpClient, {
+			dynamicRenderer: {
+				isEnabled: () => true,
+				initialize: () => Promise.reject(new Error("renderer defect")),
+				render: () => Promise.reject(new Error("unexpected render")),
+				close: async () => {},
+			},
+		});
 		await runtime.start();
 		unsubscribe();
 
-		expect(rowAtFailedEvent as { status: string; eventSequence: number } | null).toEqual({
+		expect(rowAtFailedEvent as CrawlSummary | null).toMatchObject({
 			status: "failed",
+			stopReason: "renderer defect",
 			eventSequence: lastPublishedSequence(eventStream, crawlId),
+			counters: failedEventCounters as unknown as CrawlCounters,
 		});
 	});
 
-	test("manager quarantines terminal persistence failures without losing pending work", async () => {
+	test("manager quarantines settlement write failures without losing pending work", async () => {
 		const storage = createInMemoryStorage();
 		const commitCompletedItem = storage.repos.crawlItems.commitCompletedItem;
 		const transition = storage.repos.crawlRuns.transition;
 		storage.repos.crawlItems.commitCompletedItem = () => {
 			throw new Error("item commit failed");
 		};
+		let settlementFails = true;
 		storage.repos.crawlRuns.transition = (id, status, change) => {
-			if (status === "failed") throw new Error("terminal writer failed");
+			if (status === "interrupted" && settlementFails) {
+				settlementFails = false;
+				throw new Error("settlement writer failed");
+			}
 			return transition(id, status, change);
 		};
 		const { manager } = createManager(
@@ -813,7 +821,7 @@ describe("crawl manager contract", () => {
 			() => storage.repos.crawlRuns.getById(created.id),
 			(crawl) => crawl?.status === "interrupted",
 		);
-		expect(interrupted?.stopReason).toBe("Runtime settlement failed: terminal writer failed");
+		expect(interrupted?.stopReason).toBe("Runtime settlement failed: settlement writer failed");
 		expect(manager.activeRuntimeCount).toBe(0);
 		expect(storage.repos.crawlQueue.listPending(created.id)).toHaveLength(1);
 
@@ -836,7 +844,6 @@ describe("crawl manager contract", () => {
 			throw new Error("quarantine writer failed");
 		});
 		storage.repos.crawlRuns.transition = (id, status, change) => {
-			if (status === "failed") throw new Error("terminal writer failed");
 			if (status === "interrupted") return markInterrupted();
 			return transition(id, status, change);
 		};
@@ -850,7 +857,7 @@ describe("crawl manager contract", () => {
 
 		await waitFor(
 			() => markInterrupted.mock.calls.length,
-			(callCount) => callCount === 1,
+			(callCount) => callCount === 2,
 		);
 		expect(manager.activeRuntimeCount).toBe(1);
 		expect(storage.budget.usage().reservedBytes).toBeGreaterThan(0);
@@ -884,60 +891,51 @@ describe("crawl manager contract", () => {
 				reserve(key, request, establish);
 			};
 			const created = manager.create(id, createOptions());
-			const failed = await waitFor(
+			const interrupted = await waitFor(
 				() => manager.get(id),
-				(run) => run?.status === "failed",
+				(run) => run?.status === "interrupted",
 			);
-			if (!failed) throw new Error("Missing failed crawl");
-			expect(failed.stopReason).toBe(`${fault} failed`);
+			expect(interrupted?.stopReason).toBe(`Storage failed: ${fault} failed`);
 			expect(storage.repos.crawlItems.listResults(id)).toMatchObject([
 				{ url: created.target, outcome: "success" },
 			]);
-			expect(events.at(-1)).toEqual({ type: "crawl.failed", sequence: failed.eventSequence });
 			const page = events.find((event) => event.type === "crawl.page");
 			if (!page) throw new Error("Missing page event");
-			expect(failed.eventSequence).toBe(page.sequence + 2);
+			expect(interrupted?.eventSequence).toBe(page.sequence + 1);
 			if (fault === "reservation")
-				expect(events.at(-2)).toEqual({
+				expect(events.at(-1)).toEqual({
 					type: "crawl.progress",
 					sequence: page.sequence + 1,
 					url: created.target,
 				});
-			else expect(events.at(-2)).toBe(page);
+			else expect(events.at(-1)).toBe(page);
 		},
 	);
-	test("item completion write failure does not persist uncommitted counters", async () => {
+	test("item completion write failure persists no uncommitted counters and keeps the URL", async () => {
 		const httpClient: HttpClient = {
 			fetch: async () => htmlResponse("committed nowhere"),
 		};
-		const { manager, storage, eventStream } = createManager(httpClient);
+		const { manager, storage } = createManager(httpClient);
 		storage.repos.crawlItems.commitCompletedItem = () => {
 			throw new Error("item commit failed");
 		};
 
 		const created = createCrawl(manager, createOptions("https://commit-fail.example"));
-		let failedEventCounters: CrawlCounters | null = null;
-		const unsubscribe = eventStream.subscribe(created.id, (event) => {
-			if (event.type === "crawl.failed") {
-				failedEventCounters = event.payload.counters;
-			}
-		});
-
-		const failed = await waitFor(
+		const interrupted = await waitFor(
 			() => storage.repos.crawlRuns.getById(created.id),
-			(run) => run?.status === "failed",
+			(run) => run?.status === "interrupted",
 		);
-		unsubscribe();
 
-		expect(failed?.stopReason).toBe("item commit failed");
-		expect(failed?.counters).toEqual(created.counters);
-		expect(failedEventCounters as CrawlCounters | null).toEqual(failed?.counters ?? null);
+		expect(interrupted?.stopReason).toBe("Storage failed: item commit failed");
+		expect(interrupted?.counters).toEqual(created.counters);
 		expect(Array.from(storage.repos.pages.iterateForExport(created.id))).toEqual([]);
 		expect(storage.repos.crawlItems.listTerminalUrls(created.id)).toEqual([]);
-		expect(storage.repos.crawlQueue.listPending(created.id)).toEqual([]);
+		expect(storage.repos.crawlQueue.listPending(created.id).map(({ url }) => url)).toEqual([
+			created.target,
+		]);
 	});
 
-	test("worker failure drains active workers before publishing failed terminal event", async () => {
+	test("worker failure drains active workers before the run settles", async () => {
 		const secondStarted = Promise.withResolvers<void>();
 		let secondAborted = false;
 		const httpClient: HttpClient = {
@@ -983,35 +981,31 @@ describe("crawl manager contract", () => {
 			maxPages: 3,
 			maxConcurrentRequests: 2,
 		});
-		const events: string[] = [];
-		let abortedBeforeFailure = false;
-		eventStream.subscribe(created.id, (event) => {
-			events.push(event.type);
-			if (event.type === "crawl.failed") abortedBeforeFailure = secondAborted;
-		});
+		let abortedAtSettlement: boolean | undefined;
+		const transition = storage.repos.crawlRuns.transition;
+		storage.repos.crawlRuns.transition = (id, status, change) => {
+			if (status === "interrupted") abortedAtSettlement = secondAborted;
+			return transition(id, status, change);
+		};
 		await secondStarted.promise;
 
-		const failed = await waitFor(
+		const interrupted = await waitFor(
 			() => storage.repos.crawlRuns.getById(created.id),
-			(run) => run?.status === "failed",
+			(run) => run?.status === "interrupted",
 		);
-		expect(abortedBeforeFailure).toBe(true);
-
-		const failedIndex = events.indexOf("crawl.failed");
-		expect(failedIndex).toBeGreaterThanOrEqual(0);
-		expect(events.slice(failedIndex + 1)).toEqual([]);
-		expect(failed?.eventSequence).toBe(lastPublishedSequence(eventStream, created.id));
+		expect(abortedAtSettlement).toBe(true);
+		expect(interrupted?.eventSequence).toBe(lastPublishedSequence(eventStream, created.id));
 		const durablePages = Array.from(storage.repos.pages.iterateForExport(created.id));
 		const durableTerminals = storage.repos.crawlItems.listTerminalUrls(created.id);
 		expect(durablePages.some((page) => page.url.endsWith("/a"))).toBe(false);
 		expect(durableTerminals.map((row) => row.url)).toEqual(durablePages.map((page) => page.url));
 		expect(durableTerminals.every((row) => row.outcome === "success")).toBe(true);
-		expect(failed?.counters.pagesScanned).toBe(
-			(failed?.counters.successCount ?? 0) +
-				(failed?.counters.failureCount ?? 0) +
-				(failed?.counters.skippedCount ?? 0),
+		expect(interrupted?.counters.pagesScanned).toBe(
+			(interrupted?.counters.successCount ?? 0) +
+				(interrupted?.counters.failureCount ?? 0) +
+				(interrupted?.counters.skippedCount ?? 0),
 		);
-		expect(failed?.counters.successCount).toBe(durablePages.length);
+		expect(interrupted?.counters.successCount).toBe(durablePages.length);
 	});
 
 	test("create -> pause -> paused", async () => {
@@ -1832,7 +1826,10 @@ describe("crawl manager contract", () => {
 			() => manager.get(crawl.id),
 			(run) => !manager.hasLiveRuntime(crawl.id) && !!run,
 		);
-		expect(result).toMatchObject({ status: "failed", stopReason: "failed during delay" });
+		expect(result).toMatchObject({
+			status: "interrupted",
+			stopReason: "Storage failed: failed during delay",
+		});
 		expect(starts).toEqual(["/", "/a"]);
 		expect(result?.counters.successCount).toBe(1);
 	});

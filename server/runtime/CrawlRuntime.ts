@@ -49,17 +49,10 @@ type RuntimePhase = "initializing" | "crawling" | "settling" | "inactive";
 
 /**
  * How a stop request ends the run. A force stop discards pending work; an interrupt
- * (process shutdown) keeps it resumable. Once interrupted, a force stop is ignored,
- * and an interrupt after a force stop still ends the run as stopped.
+ * (process shutdown or a storage failure) keeps it resumable. Once interrupted, a force
+ * stop is ignored, and an interrupt after a force stop still ends the run as stopped.
  */
 type StopIntent = "pause" | "force-stop" | "interrupt";
-
-class RuntimeStopSignalError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "RuntimeStopSignalError";
-	}
-}
 
 export class CrawlRuntime {
 	private readonly state: CrawlState;
@@ -91,7 +84,7 @@ export class CrawlRuntime {
 			initialDomainStates: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
 			...(startedAt === null ? {} : { startedAtMs: Date.parse(startedAt) }),
 			onDomainStateChanged: (record) =>
-				this.persistScheduling(() => deps.repos.crawlDomainState.upsert(id, record)),
+				this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
 		});
 		const seed = deps.allowLocalhostSeed ? { localSeedUrl: options.target } : {};
 		const transport = { logger: deps.logger, httpClient: deps.httpClient, ...seed };
@@ -120,9 +113,8 @@ export class CrawlRuntime {
 			this.state,
 			{
 				enqueueMany: (items) =>
-					this.persistScheduling(() => deps.repos.crawlQueue.enqueueMany(id, items)),
-				reschedule: (item) =>
-					this.persistScheduling(() => deps.repos.crawlQueue.reschedule(id, item)),
+					this.withStorage(() => deps.repos.crawlQueue.enqueueMany(id, items)),
+				reschedule: (item) => this.withStorage(() => deps.repos.crawlQueue.reschedule(id, item)),
 				clear: () => deps.repos.crawlQueue.clear(id),
 			},
 			() => this.wakeScheduler?.(),
@@ -139,15 +131,18 @@ export class CrawlRuntime {
 		});
 	}
 
-	// Scheduling writes also run inside transport callbacks. Abort at the owner
-	// before a transport can turn a storage error into a retry or page failure.
-	private persistScheduling(write: () => void): void {
+	/**
+	 * Runs one storage operation of this crawl. A failed one leaves the saved crawl as it was,
+	 * so the run ends interrupted and keeps its queue. Some operations run inside transport
+	 * callbacks. Abort here, before a transport can turn the error into a retry or page failure.
+	 */
+	private withStorage<T>(operation: () => T): T {
 		try {
-			write();
+			return operation();
 		} catch (error) {
 			if (!this.lifecycleController.signal.aborted) {
 				this.stopIntent = "interrupt";
-				this.state.requestStop(`Scheduling persistence failed: ${getErrorMessage(error)}`, {
+				this.state.requestStop(`Storage failed: ${getErrorMessage(error)}`, {
 					overrideReason: true,
 				});
 				this.lifecycleController.abort(this.stopSignalReason);
@@ -166,22 +161,26 @@ export class CrawlRuntime {
 	private publish<TType extends CrawlEventType>(type: TType, payload: CrawlEventMap[TType]) {
 		const sequence = this.sequence + 1;
 		if (type !== "crawl.page" && !isSettledCrawlEventType(type)) {
-			this.deps.repos.crawlRuns.advanceEventSequence(this.initial.id, sequence);
+			this.withStorage(() =>
+				this.deps.repos.crawlRuns.advanceEventSequence(this.initial.id, sequence),
+			);
 		}
 		this.sequence = sequence;
 		return this.deps.eventStream.publish(this.initial.id, sequence, type, payload);
 	}
 
 	private get stopSignalReason(): Error {
-		return new RuntimeStopSignalError(this.state.stopReason ?? "Runtime stop requested");
+		return new Error(this.state.stopReason ?? "Runtime stop requested");
 	}
 
 	private persistActiveStatus(status: Exclude<ActiveCrawlStatus, "pending">): void {
 		const stopReason = status === "pausing" || status === "stopping" ? this.state.stopReason : null;
-		this.deps.repos.crawlRuns.transition(this.initial.id, status, {
-			stopReason,
-			eventSequence: this.sequence,
-		});
+		this.withStorage(() =>
+			this.deps.repos.crawlRuns.transition(this.initial.id, status, {
+				stopReason,
+				eventSequence: this.sequence,
+			}),
+		);
 	}
 
 	/** Persists a settled status carrying the sequence of the event about to announce it. */
@@ -189,10 +188,12 @@ export class CrawlRuntime {
 		status: "paused" | "completed" | "stopped" | "failed",
 		stopReason: string | null,
 	) {
-		const settled = this.deps.repos.crawlRuns.transition(this.initial.id, status, {
-			stopReason,
-			eventSequence: this.sequence + 1,
-		});
+		const settled = this.withStorage(() =>
+			this.deps.repos.crawlRuns.transition(this.initial.id, status, {
+				stopReason,
+				eventSequence: this.sequence + 1,
+			}),
+		);
 		this.phase = "inactive";
 		return settled;
 	}
@@ -209,11 +210,12 @@ export class CrawlRuntime {
 
 	private async seedInitialQueue(): Promise<void> {
 		if (this.resume) {
-			const terminalUrls = this.deps.repos.crawlItems.listTerminalUrls(this.initial.id);
-			this.state.restoreTerminals(terminalUrls);
+			this.state.restoreTerminals(
+				this.withStorage(() => this.deps.repos.crawlItems.listTerminalUrls(this.initial.id)),
+			);
 		}
 
-		const pending = this.deps.repos.crawlQueue.listPending(this.initial.id);
+		const pending = this.withStorage(() => this.deps.repos.crawlQueue.listPending(this.initial.id));
 		if (pending.length === 0 && !this.resume) {
 			throw new Error("New crawl is missing its durably committed initial queue item");
 		}
@@ -331,12 +333,14 @@ export class CrawlRuntime {
 			return;
 		}
 		const pageSequence = this.sequence + (result.outcome === "success" ? 1 : 0);
-		const commit = this.deps.repos.crawlItems.commitCompletedItem({
-			crawlId: this.initial.id,
-			url: item.url,
-			eventSequence: pageSequence,
-			...result,
-		});
+		const commit = this.withStorage(() =>
+			this.deps.repos.crawlItems.commitCompletedItem({
+				crawlId: this.initial.id,
+				url: item.url,
+				eventSequence: pageSequence,
+				...result,
+			}),
+		);
 		try {
 			this.state.applyCommittedTerminal(commit);
 			if (result.outcome === "success") {
@@ -357,7 +361,7 @@ export class CrawlRuntime {
 			this.sequence = pageSequence + 1;
 			throw error;
 		}
-		this.deps.reserveStorage(commit.counters.pagesScanned);
+		this.withStorage(() => this.deps.reserveStorage(commit.counters.pagesScanned));
 	}
 
 	private async initializeRuntime(): Promise<void> {
@@ -453,15 +457,12 @@ export class CrawlRuntime {
 		} catch (error) {
 			if (!this.isActive) throw error;
 			this.phase = "settling";
+			// Only a force stop or an interrupt aborts earlier. It already decided how the run ends.
+			const endRequested = this.lifecycleController.signal.aborted;
 			this.lifecycleController.abort(toError(error));
 			await Promise.allSettled(this.activeTasks);
 			await this.dynamicRenderer.close();
-			if (
-				(error instanceof RuntimeStopSignalError || this.stopIntent === "interrupt") &&
-				this.finalizeRequestedLifecycle()
-			) {
-				return;
-			}
+			if (endRequested && this.finalizeRequestedLifecycle()) return;
 			const message = getErrorMessage(error);
 			const failed = this.persistSettledStatus("failed", message);
 			this.publish("crawl.failed", {
