@@ -27,11 +27,11 @@ export function buildPageResult(
 ): BuiltPageResult {
 	const metadata = {
 		title: truncateUtf8Text(
-			fetchResult.title || processedContent.metadata.title || "",
+			processedContent.metadata.title ?? "",
 			PAGE_TEXT_LIMITS.metadataValueBytes,
 		),
 		description: truncateUtf8Text(
-			fetchResult.description || processedContent.metadata.description || "",
+			processedContent.metadata.description ?? "",
 			PAGE_TEXT_LIMITS.metadataValueBytes,
 		),
 		contentType: fetchResult.contentType,

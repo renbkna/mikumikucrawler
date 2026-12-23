@@ -25,7 +25,6 @@ function renderedService(
 	statusCode: number,
 	options: {
 		content?: string;
-		title?: string;
 		retryAfter?: string;
 		analysisHtml?: string;
 		xRobotsTag?: string;
@@ -39,8 +38,6 @@ function renderedService(
 				type: "success",
 				result: {
 					content: "<main>Rendered</main>",
-					title: "",
-					description: "",
 					xRobotsTag: null,
 					retryAfter: null,
 					contentType: "text/html",
@@ -197,8 +194,6 @@ describe("fetch service contract", () => {
 		const url = "https://example.com/";
 		expect(await createFetchService({ acquirePdfWork }).fetch(url)).toMatchObject({
 			type: "success",
-			title: "",
-			description: "",
 		});
 		expect(acquirePdfWork).not.toHaveBeenCalled();
 		const metadata = { analysisHtml: "<main>Reader</main>", xRobotsTag: "none" };
@@ -906,7 +901,7 @@ describe("fetch service contract", () => {
 
 	test("measures dynamic contentLength as the UTF-8 size of the rendered DOM", async () => {
 		const content = "<html><body><main>Rendered DOM with multibyte text: ミク</main></body></html>";
-		const service = renderedService(200, { content, title: "Dynamic" });
+		const service = renderedService(200, { content });
 
 		const result = await service.fetch("https://example.com/dynamic");
 
@@ -915,7 +910,6 @@ describe("fetch service contract", () => {
 			throw new Error("Expected successful dynamic fetch result");
 		}
 		expect(result.contentLength).toBe(Buffer.byteLength(content, "utf8"));
-		expect(result.title).toBe("Dynamic");
 	});
 
 	test("carries the effective URL from static and dynamic acquisition", async () => {
@@ -935,8 +929,6 @@ describe("fetch service contract", () => {
 						effectiveUrl: "https://dynamic.example/final/",
 						statusCode: 200,
 						contentType: "text/html",
-						title: "",
-						description: "",
 						xRobotsTag: null,
 						retryAfter: null,
 					},

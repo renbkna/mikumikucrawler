@@ -68,6 +68,11 @@ function cleanMetadataValue(value: string | undefined): string {
 	return truncateUtf8Text(value?.trim() ?? "", PAGE_TEXT_LIMITS.metadataValueBytes);
 }
 
+/** A title on one line, as document.title reads it. Non-breaking spaces stay. */
+function cleanTitle(value: string | undefined): string {
+	return cleanMetadataValue(value?.replace(/[\t\n\f\r ]+/g, " "));
+}
+
 function asciiLower(value: string): string {
 	return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
 }
@@ -242,6 +247,7 @@ export function processLinks(
 	return links;
 }
 
+/** The only source of an HTML page's title, description and robots rules, however it was fetched. */
 export function extractMetadata(cheerioInstance: CheerioAPI): PageMetadata {
 	let noindex = false;
 	let nofollow = false;
@@ -256,17 +262,13 @@ export function extractMetadata(cheerioInstance: CheerioAPI): PageMetadata {
 		[noindex && "noindex", nofollow && "nofollow"].filter(Boolean).join(", "),
 	);
 	return {
-		title: truncateUtf8Text(
-			documentElements(cheerioInstance, "title:not(svg title)").first().text().trim() ||
-				cleanMetadataValue(
-					documentElements(cheerioInstance, 'meta[property="og:title"]').attr("content"),
-				) ||
-				documentElements(cheerioInstance, "h1").first().text().trim(),
-			PAGE_TEXT_LIMITS.metadataValueBytes,
-		),
+		title:
+			cleanTitle(documentElements(cheerioInstance, "title:not(svg title)").first().text()) ||
+			cleanTitle(documentElements(cheerioInstance, 'meta[property="og:title"]').attr("content")) ||
+			cleanTitle(documentElements(cheerioInstance, "h1").first().text()),
 		description:
 			cleanMetadataValue(
-				documentElements(cheerioInstance, 'meta[name="description"]').attr("content"),
+				documentElements(cheerioInstance, 'meta[name="description" i]').attr("content"),
 			) ||
 			cleanMetadataValue(
 				documentElements(cheerioInstance, 'meta[property="og:description"]').attr("content"),

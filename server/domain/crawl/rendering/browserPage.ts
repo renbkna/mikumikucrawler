@@ -222,12 +222,7 @@ export async function extractRenderedSnapshot(
 				({ maxBytes, maxNodes }) => {
 					const root = document.documentElement;
 					if (!root) {
-						return {
-							content: "",
-							description: "",
-							effectiveUrl: window.location.href,
-							title: document.title || "",
-						};
+						return { content: "", effectiveUrl: window.location.href };
 					}
 					// Bound the walk before serialization. Count the resulting markup literally
 					// because the browser has already escaped it.
@@ -311,7 +306,7 @@ export async function extractRenderedSnapshot(
 							if (
 								parent &&
 								node.nodeValue?.trim() &&
-								!parent.closest("script,style,template,noscript") &&
+								!parent.closest("script,style,template,noscript,title") &&
 								!parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
 								getComputedStyle(parent).display !== "contents"
 							)
@@ -337,10 +332,7 @@ export async function extractRenderedSnapshot(
 					return {
 						content,
 						...(analysisHtml !== undefined ? { analysisHtml } : {}),
-						description:
-							document.querySelector('meta[name="description"]')?.getAttribute("content") || "",
 						effectiveUrl: window.location.href,
-						title: document.title || "",
 					};
 				},
 				{

@@ -29,8 +29,6 @@ export type FetchResult =
 			statusCode: number;
 			contentType: string;
 			contentLength: number;
-			title: string;
-			description: string;
 			xRobotsTag: string | null;
 			releasePdfWork?: WorkLease;
 	  }
@@ -347,8 +345,6 @@ export class FetchService {
 			statusCode: response.status,
 			contentType,
 			contentLength: readContent.contentLength,
-			title: "",
-			description: "",
 			xRobotsTag: response.headers.get("x-robots-tag"),
 			...(releasePdfWork ? { releasePdfWork } : {}),
 		};
@@ -395,8 +391,6 @@ export class FetchService {
 					statusCode: page.statusCode,
 					contentType: page.contentType,
 					contentLength: Buffer.byteLength(page.content, "utf8"),
-					title: page.title,
-					description: page.description,
 					xRobotsTag: page.xRobotsTag,
 				};
 			}

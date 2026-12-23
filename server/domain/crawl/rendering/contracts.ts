@@ -7,8 +7,6 @@ export interface RenderedSnapshot {
 	content: string;
 	analysisHtml?: string;
 	effectiveUrl: string;
-	title: string;
-	description: string;
 }
 
 interface DynamicRenderResult extends RenderedSnapshot {

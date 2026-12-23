@@ -91,12 +91,10 @@ describe("dynamic renderer network contract", () => {
 		await renderer.close();
 	});
 
-	test("captures rendered content, metadata, and effective URL in one document observation", async () => {
+	test("captures rendered content and effective URL in one document observation", async () => {
 		const snapshot = {
 			content: "<html><title>Final document</title></html>",
-			description: "Final description",
 			effectiveUrl: "https://www.youtube.com/shorts/final-id",
-			title: "Final document",
 		};
 		const evaluate = mock(async (_callback: unknown, _limits: object) => snapshot);
 		const page = { evaluate } as unknown as Page;
@@ -124,8 +122,6 @@ describe("dynamic renderer network contract", () => {
 								childNodes: [],
 								outerHTML,
 							},
-							title: "",
-							querySelector: () => null,
 						},
 						window: { location: { href: "https://example.com/" } },
 						Node: { ELEMENT_NODE: 1, COMMENT_NODE: 8 },
@@ -638,15 +634,12 @@ describe("dynamic renderer network contract", () => {
 			evaluate: async (callback: (limits: object) => unknown, limits: object) =>
 				runInNewContext(`(${callback.toString()})(limits)`, {
 					limits,
-					document: { documentElement: root, title: "Video", querySelector: () => null },
+					document: { documentElement: root },
 					window: { location: { href: "https://example.com/video" } },
 					Node: { ELEMENT_NODE: 1, COMMENT_NODE: 8 },
 				}),
 		} as unknown as Page;
-		expect(await extractRenderedSnapshot(page)).toMatchObject({
-			content: html,
-			title: "Video",
-		});
+		expect(await extractRenderedSnapshot(page)).toMatchObject({ content: html });
 	});
 
 	test("applies the parse-safe limit to browser document responses", async () => {
@@ -1366,8 +1359,6 @@ test("a replacement browser waits for the retired launch and its asynchronous cl
 
 const songUrl = "https://example.com/song";
 const songSnapshot = {
-	title: "Song",
-	description: "Notes",
 	content: "<main>Music</main>",
 	effectiveUrl: `${songUrl}#lyrics`,
 };

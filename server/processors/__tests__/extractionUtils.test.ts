@@ -152,6 +152,7 @@ test.each([
 	"<template><main>Unused skeleton</main></template>",
 	'<div role="status">Loading…</div><noscript>Enable javascript</noscript>',
 	'<div style="display: none">Hidden</div>',
+	"<svg><title>Play icon</title><path/></svg>",
 	"<body hidden><main>Hidden</main></body>",
 ])("ignores inactive content in %s", (html) => {
 	expect(extractMainContent(cheerio.load(html))).toBe("");
@@ -217,6 +218,30 @@ test.each([
 		`<head>${head}</head><body><svg><title>Play icon</title></svg><h1>Heading</h1></body>`,
 	);
 	expect(extractMetadata($).title).toBe(title);
+});
+
+test.each(["Description", "DESCRIPTION"])("reads <meta name=%s> before Open Graph", (name) => {
+	const $ = cheerio.load(
+		`<meta property="og:description" content="Card"><meta name="${name}" content="Hand made shoes">`,
+	);
+	expect(extractMetadata($).description).toBe("Hand made shoes");
+});
+
+test("a title is one line as in the browser, and a blank description yields to Open Graph", () => {
+	const $ = cheerio.load(
+		'<title>\n\tHatsune\n\tMiku\u00a0\u00a039 </title><meta name="description" content=" "><meta property="og:description" content="Card">',
+	);
+	expect(extractMetadata($)).toMatchObject({
+		title: "Hatsune Miku\u00a0\u00a039",
+		description: "Card",
+	});
+});
+
+test("a title that the parser moves to the body names the page and stays out of its text", () => {
+	const $ = cheerio.load('<img src="logo.png"><title>Shop</title><h1>Shoes</h1>');
+	expect($("body title").text()).toBe("Shop");
+	expect(extractMetadata($).title).toBe("Shop");
+	expect(extractMainContent($)).toBe("Shoes");
 });
 
 test("empty media attributes do not resolve to the page or exhaust the candidate budget", () => {

@@ -16,8 +16,6 @@ const fetchResult: Extract<FetchResult, { type: "success" }> = {
 	statusCode: 200,
 	contentType: "text/html",
 	contentLength: 4096,
-	title: "",
-	description: "",
 	xRobotsTag: null,
 };
 
@@ -69,7 +67,7 @@ describe("page result projection", () => {
 		const result = buildPageResult(
 			options,
 			item,
-			{ ...fetchResult, title: "Fetched title" },
+			fetchResult,
 			processed({
 				analysis: { wordCount: 2, readingTime: 1, language: "x".repeat(100) },
 			}),
@@ -77,7 +75,7 @@ describe("page result projection", () => {
 
 		expect(result.eventPayload).toMatchObject({
 			url: item.url,
-			title: "Fetched title",
+			title: "Metadata title",
 			description: "Metadata description",
 			details: { wordCount: 2, readingTime: 1 },
 		});
