@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import { type Database, SQLiteError } from "bun:sqlite";
 import { TERMINAL_CRAWL_STATUS_VALUES } from "../../shared/contracts/index.js";
 import { sqlTextList } from "./sql.js";
 
@@ -109,39 +109,53 @@ export class DurableStorageBudget {
 			throw new Error("Durable storage reservation exceeds safe integer range");
 		}
 		const otherReservations = this.reservedBytes(crawlId);
-		if (requestedBytes + otherReservations > this.maxBytes) {
-			throw new DurableStorageCapacityError(
-				requestedBytes,
-				this.maxBytes - otherReservations - this.usedBytes(),
-			);
-		}
+		const shortfall = () => this.usedBytes() + otherReservations + requestedBytes - this.maxBytes;
+		const capacityError = () =>
+			new DurableStorageCapacityError(requestedBytes, requestedBytes - shortfall());
+		if (requestedBytes + otherReservations > this.maxBytes) throw capacityError();
 
 		this.db.transaction(() => {
-			while (this.usedBytes() + otherReservations + requestedBytes > this.maxBytes) {
-				const candidate = (
-					this.db
-						.query(`
-						SELECT id
-						FROM crawl_runs
-						WHERE status IN (${sqlTextList(TERMINAL_CRAWL_STATUS_VALUES)})
-						  AND id <> ?
-						ORDER BY COALESCE(completed_at, updated_at) ASC, updated_at ASC, id ASC
-					`)
-						.all(crawlId) as Array<{ id: string }>
-				).find((row) => !this.reservations.has(row.id));
-				if (!candidate) {
-					throw new DurableStorageCapacityError(
-						requestedBytes,
-						this.maxBytes - otherReservations - this.usedBytes(),
-					);
-				}
-				this.db.query("DELETE FROM crawl_runs WHERE id = ?").run(candidate.id);
+			while (shortfall() > 0) {
+				if (this.deleteOldestFinishedRun(crawlId)) continue;
+				this.compactSearchIndex();
+				if (shortfall() > 0) throw capacityError();
 			}
 			establish();
 		})();
 
 		// Zero bytes still protects a settling runtime until its owner releases it.
 		this.reservations.set(crawlId, requestedBytes);
+	}
+
+	/** False when every remaining run can still continue or belongs to a runtime. */
+	private deleteOldestFinishedRun(excludingCrawlId: string): boolean {
+		const finished = this.db
+			.query<{ id: string }, [string]>(`
+				SELECT id
+				FROM crawl_runs
+				WHERE status IN (${sqlTextList(TERMINAL_CRAWL_STATUS_VALUES)})
+				  AND id <> ?
+				ORDER BY COALESCE(completed_at, updated_at) ASC, updated_at ASC, id ASC
+			`)
+			.all(excludingCrawlId);
+		const oldest = finished.find(({ id }) => !this.reservations.has(id));
+		if (!oldest) return false;
+		this.db.query("DELETE FROM crawl_runs WHERE id = ?").run(oldest.id);
+		return true;
+	}
+
+	/**
+	 * Deleting a page only marks its words in the search index as deleted. Their space comes back
+	 * when the index is rewritten, which takes about 5 ms per MiB of index. That is why it waits
+	 * until a crawl would be refused.
+	 */
+	private compactSearchIndex(): void {
+		try {
+			this.db.run("INSERT INTO pages_fts(pages_fts) VALUES('optimize')");
+		} catch (error) {
+			// The new index needs room beside the old one. Without it there is nothing to gain.
+			if (!(error instanceof SQLiteError && error.code === "SQLITE_FULL")) throw error;
+		}
 	}
 
 	release(crawlId: string): void {
