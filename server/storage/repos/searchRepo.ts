@@ -2,70 +2,143 @@ import type { Database } from "bun:sqlite";
 import { PAGE_TEXT_LIMITS } from "../../../shared/contracts/index.js";
 import type { SearchResult } from "../../../shared/contracts/search.js";
 
-/** Builds an FTS5 query that prefix-matches every whitespace-separated term literally. */
-function buildFtsQuery(text: string): string | null {
+/** A letter or digit that continues a word. Scripts written without spaces have no such rule. */
+const WORD_PART =
+	"[[\\p{L}\\p{M}\\p{N}]--[\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Thai}\\p{scx=Lao}\\p{scx=Khmer}\\p{scx=Myanmar}]]";
+const STARTS_WITH_WORD_PART = new RegExp(`^${WORD_PART}`, "v");
+/** What the index keeps of a term: everything from its first to its last letter or digit. */
+const INDEXED_TEXT = /[\p{L}\p{N}\p{Co}](?:.*[\p{L}\p{M}\p{N}\p{Co}])?/su;
+
+/**
+ * One whitespace-separated search term. A page matches it when one of its words has the same stem
+ * or begins with the term ("connections" and "connectio" both find "connection"). In text without
+ * spaces, such as Japanese or Thai, a word can begin at any character.
+ */
+interface SearchTerm {
+	/** FTS5 phrase. The index holds stems, so it misses "connectio" and words inside a sentence without spaces. */
+	readonly indexed: string;
+	/** Finds what the index misses in the text itself. */
+	readonly literal: RegExp;
+}
+
+function parseTerms(text: string): SearchTerm[] {
 	// FTS5 treats NUL as the end of its MATCH expression. In indexed
 	// text it separates tokens, just like whitespace.
-	const terms = text
-		.replaceAll("\0", " ")
-		.trim()
-		.split(/\s+/)
-		.filter(Boolean)
-		.map((term) => `"${term.replaceAll('"', '""')}"*`);
-	return terms.length === 0 ? null : terms.join(" ");
+	const terms = [...new Set(text.split(/[\s\0]+/).filter(Boolean))].map((term) => ({
+		term,
+		word: INDEXED_TEXT.exec(term)?.[0],
+	}));
+	// Symbols are not indexed. They only count in a search for nothing else.
+	const words = terms.filter(({ word }) => word !== undefined);
+	return (words.length > 0 ? words : terms).map(({ term, word = term }) => ({
+		indexed: `"${term.replaceAll('"', '""')}"*`,
+		literal: new RegExp(
+			`${STARTS_WITH_WORD_PART.test(word) ? `(?<!${WORD_PART})` : ""}${RegExp.escape(word)}`,
+			"iv",
+		),
+	}));
+}
+
+/** The text around a match, cut between words where there are spaces and never inside a character. */
+function snippetAround(text: string, { index, 0: match }: RegExpExecArray): string {
+	const start = Math.max(index - 60, 0);
+	const matchEnd = index + match.length;
+	const end = Math.min(matchEnd + 160, text.length);
+	let before = text.slice(start, index);
+	let after = text.slice(matchEnd, end);
+	if (start > 0) before = `…${before.replace(/^\S*\s+|^[\uDC00-\uDFFF]/, "")}`;
+	if (end < text.length) after = `${after.replace(/\s+\S*$|[\uD800-\uDBFF]$/, "")}…`;
+	return before + match + after;
+}
+
+function findInTexts(texts: readonly (string | null)[], { literal }: SearchTerm): string | null {
+	for (const text of texts) {
+		const match = text && literal.exec(text);
+		if (match) return snippetAround(text, match);
+	}
+	return null;
+}
+
+interface PageRow extends Omit<SearchResult, "snippet"> {
+	content: string | null;
+	fullDescription: string | null;
+	fullTitle: string | null;
 }
 
 export function createSearchRepo(db: Database) {
-	const countMatches = db.prepare<{ count: number }, [string, string]>(`
-		SELECT COUNT(*) AS count
-		FROM pages_fts
-		JOIN pages p ON p.id = pages_fts.rowid
-		WHERE p.crawl_id = ? AND pages_fts MATCH ?
-	`);
-	const searchMatches = db.prepare<SearchResult, [string, string, number]>(`
-		SELECT
-			p.id,
-			p.url,
-			SUBSTR(COALESCE(p.title, ''), 1, ${PAGE_TEXT_LIMITS.summaryTextCharacters}) AS title,
-			SUBSTR(COALESCE(p.description, ''), 1, ${PAGE_TEXT_LIMITS.summaryTextCharacters}) AS description,
-			p.domain,
-			SUBSTR(
-				COALESCE(
-					snippet(pages_fts, -1, '', '', '…', 32),
-					substr(
-						COALESCE(
-							NULLIF(p.search_content, ''),
-							NULLIF(p.description, ''),
-							NULLIF(p.title, ''),
-							p.url
-						),
-						1,
-						240
-					)
-				),
-				1,
-				${PAGE_TEXT_LIMITS.searchSnippetCharacters}
-			) AS snippet
+	const listPageIds = db.prepare<{ id: number }, [string]>(
+		"SELECT id FROM pages WHERE crawl_id = ? ORDER BY id",
+	);
+	const listIndexedPageIds = db.prepare<{ id: number }, [string, string]>(`
+		SELECT p.id
 		FROM pages_fts
 		JOIN pages p ON p.id = pages_fts.rowid
 		WHERE p.crawl_id = ? AND pages_fts MATCH ?
 		ORDER BY rank
-		LIMIT ?
+	`);
+	const getPage = db.prepare<PageRow, [number]>(`
+		SELECT id, url, domain,
+			SUBSTR(COALESCE(title, ''), 1, ${PAGE_TEXT_LIMITS.summaryTextCharacters}) AS title,
+			SUBSTR(COALESCE(description, ''), 1, ${PAGE_TEXT_LIMITS.summaryTextCharacters}) AS description,
+			search_content AS content, description AS fullDescription, title AS fullTitle
+		FROM pages WHERE id = ?
+	`);
+	// The index knows where another form of the word is, but reads the whole page to say so.
+	const getIndexedSnippet = db.prepare<{ snippet: string }, [number, string]>(`
+		SELECT SUBSTR(
+			COALESCE(snippet(pages_fts, -1, '', '', '…', 32), ''),
+			1,
+			${PAGE_TEXT_LIMITS.searchSnippetCharacters}
+		) AS snippet
+		FROM pages_fts WHERE rowid = ? AND pages_fts MATCH ?
 	`);
 
+	const indexedPageIds = (crawlId: string, query: string) =>
+		new Set(listIndexedPageIds.all(crawlId, query).map(({ id }) => id));
+
+	/** The indexed texts are in the order of the best snippet: the text of the page first, its URL last. */
+	function readPage(id: number) {
+		const row = getPage.get(id);
+		if (!row) throw new Error(`Page ${id} disappeared during a search`);
+		const { content, fullDescription, fullTitle, ...page } = row;
+		return { page, texts: [content, fullDescription, fullTitle, page.url] };
+	}
+
 	return {
-		/** Searches a crawl's stored pages for user text; the repo owns FTS query syntax. */
+		/**
+		 * Finds a crawl's stored pages that match every term of a user's text. Pages that match
+		 * through the index come first, by relevance, then the others in the order they were saved.
+		 */
 		search(
 			crawlId: string,
 			text: string,
 			limit: number,
 		): { count: number; results: SearchResult[] } {
-			const query = buildFtsQuery(text);
-			if (query === null) return { count: 0, results: [] };
-			return {
-				count: countMatches.get(crawlId, query)?.count ?? 0,
-				results: searchMatches.all(crawlId, query, limit),
+			const terms = parseTerms(text);
+			if (terms.length === 0) return { count: 0, results: [] };
+			const query = terms.map(({ indexed }) => indexed).join(" ");
+			const indexed = indexedPageIds(crawlId, query);
+			const indexedByTerm = terms.map((term) => ({
+				term,
+				ids: terms.length === 1 ? indexed : indexedPageIds(crawlId, term.indexed),
+			}));
+			const matchesInText = (id: number) => {
+				const { texts } = readPage(id);
+				return indexedByTerm.every(({ term, ids }) => ids.has(id) || findInTexts(texts, term));
 			};
+			const others = listPageIds
+				.all(crawlId)
+				.map(({ id }) => id)
+				.filter((id) => !indexed.has(id) && matchesInText(id));
+			const matches = [...indexed, ...others];
+			const results = matches.slice(0, limit).map((id) => {
+				const { page, texts } = readPage(id);
+				let snippet: string | null = null;
+				for (const term of terms) snippet ??= findInTexts(texts, term);
+				snippet ??= getIndexedSnippet.get(id, query)?.snippet ?? "";
+				return { ...page, snippet };
+			});
+			return { count: matches.length, results };
 		},
 	};
 }
