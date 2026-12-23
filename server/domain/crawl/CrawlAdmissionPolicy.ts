@@ -8,7 +8,7 @@ import type { RobotsPolicy, RobotsService } from "./RobotsService.js";
 import { admissibleLink, type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 export type CrawlAdmissionState = Pick<CrawlState, "remainingAdmissionCapacity" | "canAdmit">;
-export type CrawlAdmissionQueue = Pick<CrawlQueue, "enqueueNormalized" | "shortenPath">;
+export type CrawlAdmissionQueue = Pick<CrawlQueue, "depthOf" | "enqueueNormalized" | "shortenPath">;
 export type RobotsPolicyEvaluator = Pick<RobotsService, "evaluateIdentity">;
 
 /**
@@ -67,28 +67,47 @@ export class RobotsGate {
 	}
 }
 
+interface AdmissionContext {
+	options: CrawlOptions;
+	state: CrawlAdmissionState;
+	queue: CrawlAdmissionQueue;
+	robots: RobotsGate;
+}
+
+/** Queues the pages that a page links to, as far as the crawl may go there. */
 export async function admitDiscoveredLinks(
-	context: {
-		options: CrawlOptions;
-		state: CrawlAdmissionState;
-		queue: CrawlAdmissionQueue;
-		robots: RobotsGate;
-	},
-	parent: QueueItem,
+	context: AdmissionContext,
+	{ url: parentUrl }: Pick<QueueItem, "url">,
 	documentUrl: string,
 	links: readonly DocumentLink[],
 	signal?: AbortSignal,
 ): Promise<void> {
-	const { options, state, queue, robots } = context;
-	if (!links.length || parent.depth >= options.crawlDepth) return;
+	const { options, queue } = context;
+	if (!links.length) return;
 	const document = getCrawlUrlIdentity(documentUrl);
 	if ("error" in document) throw new Error(`Invalid effective document URL: ${document.error}`);
 
+	let depth: number;
+	do {
+		depth = queue.depthOf(parentUrl);
+		if (depth >= options.crawlDepth) return;
+		await admitLinks(context, { depth: depth + 1, parentUrl }, document, links, signal);
+		signal?.throwIfAborted();
+		// When a shorter path to the page showed up meanwhile, its links count again from there.
+	} while (queue.depthOf(parentUrl) < depth);
+}
+
+async function admitLinks(
+	{ options, state, queue, robots }: AdmissionContext,
+	path: Pick<FoundPage, "depth" | "parentUrl">,
+	document: CrawlUrlIdentity,
+	links: readonly DocumentLink[],
+	signal?: AbortSignal,
+): Promise<void> {
 	const found = (identity: CrawlUrlIdentity): FoundPage => ({
 		url: identity.canonicalUrl,
 		domain: identity.domainBudgetKey,
-		depth: parent.depth + 1,
-		parentUrl: parent.url,
+		...path,
 	});
 	/** Whether the crawl can take the page. One that already waits may count from here instead. */
 	const isNew = (page: FoundPage) => {

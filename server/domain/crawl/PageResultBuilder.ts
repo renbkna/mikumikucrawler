@@ -12,10 +12,13 @@ import { mergeRobotsDirectives } from "./PageDecisionPolicy.js";
 
 type SuccessfulFetchResult = Extract<FetchResult, { type: "success" }>;
 
+/** The event of a page without its parent. Only the saved page knows the path that counted. */
+export type PageEventContent = Omit<CrawlPageData, "parentUrl">;
+
 export interface BuiltPageResult {
 	robotsDirectives: ReturnType<typeof mergeRobotsDirectives>;
 	pageData: CompletedPageData;
-	eventPayload: CrawlPageData;
+	eventPayload: PageEventContent;
 }
 
 /**
@@ -45,9 +48,8 @@ export function buildPageResult(
 		readingTime,
 		language: truncateUtf8Text(language, PAGE_TEXT_LIMITS.languageBytes),
 	};
-	const eventPayload: CrawlPageData = {
+	const eventPayload: PageEventContent = {
 		url: item.url,
-		...(item.parentUrl ? { parentUrl: item.parentUrl } : {}),
 		...metadata,
 		domain: item.domain,
 		details,

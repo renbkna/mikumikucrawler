@@ -95,7 +95,8 @@ describe("crawl link admission", () => {
 
 	test("filters depth-limited work before robots evaluation", async () => {
 		const context = fixture();
-		const deepest = { ...parent, depth: 1 };
+		const deepest = { ...queueItem("https://example.com/deepest"), depth: 1 };
+		context.queue.restore([deepest]);
 		await admitDiscoveredLinks(context, deepest, parent.url, links("https://example.com/a"));
 		expect(context.robotsService.evaluateIdentity).not.toHaveBeenCalled();
 		expect(context.saved).toEqual([]);
@@ -143,8 +144,9 @@ describe("crawl link admission", () => {
 	});
 
 	test("a waiting page takes the shorter path even when no further page fits the crawl", async () => {
-		const context = fixture({ crawlDepth: 4, maxPages: 2 });
+		const context = fixture({ crawlDepth: 4, maxPages: 3 });
 		const far = { ...queueItem("https://example.com/far"), depth: 3 };
+		context.queue.restore([far]);
 		await admitDiscoveredLinks(context, far, far.url, links("https://example.com/waiting"));
 		context.robotsService.evaluateIdentity.mockClear();
 		await admitDiscoveredLinks(context, parent, parent.url, [
@@ -186,6 +188,7 @@ describe("crawl link admission", () => {
 			links("https://example.com/hub", "https://slow.example/"),
 		);
 		const far = { ...queueItem("https://example.com/far"), depth: 3 };
+		context.queue.restore([far]);
 		await admitDiscoveredLinks(context, far, far.url, links("https://example.com/hub"));
 		expect(context.saved).toEqual([
 			expect.objectContaining({ url: "https://example.com/hub", depth: 4 }),
@@ -195,6 +198,19 @@ describe("crawl link admission", () => {
 		expect(context.shortened).toEqual([
 			expect.objectContaining({ url: "https://example.com/hub", depth: 1, parentUrl: parent.url }),
 		]);
+	});
+
+	test("links count from the shorter path that shows up while robots.txt is looked up for them", async () => {
+		const context = fixture({ crawlDepth: 3 });
+		const hub = { ...queueItem("https://example.com/hub"), depth: 2 };
+		context.queue.restore([hub]);
+		context.robotsService.evaluateIdentity.mockImplementationOnce(async () => {
+			context.queue.shortenPath({ ...hub, depth: 1, parentUrl: parent.url });
+			return { type: "allowed" };
+		});
+		const urls = ["https://example.com/a", "https://example.com/b"];
+		await admitDiscoveredLinks(context, hub, hub.url, links(...urls));
+		expect(urls.map((url) => context.queue.depthOf(url))).toEqual([2, 2]);
 	});
 
 	test("parallel lookups cannot reorder or overfill the queue", async () => {

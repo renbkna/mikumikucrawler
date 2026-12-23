@@ -1,8 +1,4 @@
-import type {
-	CrawlLogLevel,
-	CrawlOptions,
-	CrawlPageData,
-} from "../../../shared/contracts/index.js";
+import type { CrawlLogLevel, CrawlOptions } from "../../../shared/contracts/index.js";
 import { documentKind } from "../../../shared/documentKind.js";
 import type { Logger } from "../../config/logging.js";
 import { CRAWL_QUEUE_CONSTANTS, RETRY_CONSTANTS } from "../../constants.js";
@@ -28,7 +24,7 @@ import type { FetchService } from "./FetchService.js";
 import type { HostSchedule } from "./HostSchedule.js";
 import { recordableStatus } from "./httpStatusPolicy.js";
 import { hasUsablePageContent, isClientErrorShell, isSoft404 } from "./PageDecisionPolicy.js";
-import { buildPageResult } from "./PageResultBuilder.js";
+import { buildPageResult, type PageEventContent } from "./PageResultBuilder.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 type PagePipelineState = CrawlAdmissionState & Pick<CrawlState, "stopSignal" | "tryDispatch">;
@@ -53,7 +49,7 @@ export interface PagePipelineDependencies {
 	itemTimeoutMs?: number;
 }
 
-type AttemptResult = NonPageCompletion | (PageSuccess & { eventPayload: CrawlPageData });
+type AttemptResult = NonPageCompletion | (PageSuccess & { eventPayload: PageEventContent });
 type Retry = { outcome: "rescheduled" };
 export type PageProcessResult = Retry | (AttemptResult & Acquisition);
 

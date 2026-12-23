@@ -1,6 +1,5 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
 import {
-	type CrawlPageData,
 	isCrawlPageDetails,
 	PAGE_TEXT_LIMITS,
 	parseCrawlEventEnvelope,
@@ -12,7 +11,7 @@ import { analyzeContent } from "../../../processors/analysisUtils.js";
 import type { ProcessedContent } from "../../../types.js";
 import type { CompletedPageData } from "../completion.js";
 import type { FetchResult } from "../FetchService.js";
-import { buildPageResult } from "../PageResultBuilder.js";
+import { buildPageResult, type PageEventContent } from "../PageResultBuilder.js";
 
 const options = { contentOnly: false };
 const item = queueItem("https://example.com/post");
@@ -39,11 +38,10 @@ function processed(overrides: Partial<ProcessedContent> = {}): ProcessedContent 
 }
 
 describe("page result projection", () => {
-	test("binary input retains extracted text and discovery provenance without inventing metadata", () => {
-		const parentUrl = "https://example.com/start";
+	test("binary input retains extracted text without inventing metadata", () => {
 		const result = buildPageResult(
 			options,
-			{ ...item, parentUrl },
+			item,
 			{ ...fetchResult, contentType: "application/pdf", content: Buffer.from("%PDF") },
 			processed({ metadata: {} }),
 		);
@@ -53,7 +51,7 @@ describe("page result projection", () => {
 			title: "",
 			description: "",
 		});
-		expect(result.eventPayload).toMatchObject({ parentUrl, title: "", description: "" });
+		expect(result.eventPayload).toMatchObject({ title: "", description: "" });
 	});
 
 	const longest = (text: string) => `${SITE}/${text.repeat(2000)}`.slice(0, MAX_URL_LENGTH);
@@ -66,7 +64,7 @@ describe("page result projection", () => {
 	])("a client accepts and storage can return a page with %s", (_, title, description, text) => {
 		const { eventPayload } = buildPageResult(
 			options,
-			{ ...item, url: longest("u"), parentUrl: longest("p") },
+			{ ...item, url: longest("u") },
 			{ ...fetchResult, contentType: `text/html; charset=${"c".repeat(5000)}` },
 			processed({ metadata: { title, description }, analysis: analyzeContent(text) }),
 		);
@@ -75,7 +73,7 @@ describe("page result projection", () => {
 			crawlId: "crawl",
 			sequence: 1,
 			timestamp: new Date(0).toISOString(),
-			payload: { ...eventPayload, id: 1, pageCount: 1 },
+			payload: { ...eventPayload, parentUrl: longest("p"), id: 1, pageCount: 1 },
 		};
 		expect<unknown>(parseCrawlEventEnvelope(JSON.stringify(event))).toEqual(event);
 		expect(isCrawlPageDetails(eventPayload.details)).toBe(true);
@@ -109,7 +107,7 @@ describe("page result projection", () => {
 		expect(
 			new TextEncoder().encode(result.eventPayload.details.language ?? "").byteLength,
 		).toBeLessThanOrEqual(PAGE_TEXT_LIMITS.languageBytes);
-		expectTypeOf(result.eventPayload).toEqualTypeOf<CrawlPageData>();
+		expectTypeOf(result.eventPayload).toEqualTypeOf<PageEventContent>();
 		expectTypeOf(result.pageData).toEqualTypeOf<CompletedPageData>();
 		expect(result.eventPayload).not.toHaveProperty("id");
 		expect(result.pageData).not.toHaveProperty("crawlId");

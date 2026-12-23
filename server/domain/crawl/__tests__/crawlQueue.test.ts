@@ -427,7 +427,7 @@ test("a bad later checkpoint never admits an earlier item or consumes its budget
 	expect(queue.nextReady(200).item).toEqual(next);
 });
 
-test("only a shorter path to a waiting page counts, and the page keeps its place", () => {
+test("only a shorter path to an unfinished page counts, and the page keeps its place", () => {
 	const shortenPath = mock(() => {});
 	const settings = { ...options, crawlDepth: 5, crawlDelay: 0 };
 	const queue = createQueue(settings, { shortenPath });
@@ -452,15 +452,31 @@ test("only a shorter path to a waiting page counts, and the page keeps its place
 	expect(active).toEqual(shortened);
 	if (!active) throw new Error("Expected active work");
 
-	// Its links are being read, so the path they count from is settled until it waits again.
+	// A page that is being requested counts from it too, and still leaves the queue when it is done.
 	queue.shortenPath({ ...first, ...via(1) });
-	expect(shortenPath).toHaveBeenCalledTimes(1);
-	queue.postpone(active);
-	queue.shortenPath({ ...first, ...via(1) });
+	expect(queue.depthOf(first.url)).toBe(1);
+	expect(shortenPath).toHaveBeenCalledTimes(2);
+	expect(queue.pendingCount).toBe(1);
 	queue.markDone(active);
-	expect(queue.nextReady(0).item).toEqual({ ...first, ...via(1) });
+	queue.shortenPath({ ...first, ...via(0) });
+	expect(shortenPath).toHaveBeenCalledTimes(2);
+	expect(() => queue.depthOf(first.url)).toThrow("not in the queue");
 	expect(queue.nextReady(0).item).toEqual(second);
 });
+
+test.each(["postpone", "tryScheduleRetry"] as const)(
+	"%s puts a page back with the shorter path found during its attempt",
+	(putBack) => {
+		const queue = createQueue({ ...options, crawlDelay: 0 });
+		queue.restore([{ ...found("page"), depth: 2, retries: 0, availableAt: 0 }]);
+		const active = queue.nextReady(0).item;
+		if (!active) throw new Error("Expected active work");
+		queue.shortenPath(found("page"));
+		queue[putBack](active, 0);
+		queue.markDone(active);
+		expect(queue.nextReady().item).toMatchObject(found("page"));
+	},
+);
 
 test("a shorter path that cannot be saved is not used", () => {
 	const queue = createQueue(options, {

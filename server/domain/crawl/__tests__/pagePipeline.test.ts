@@ -26,6 +26,7 @@ const defaultState: PagePipelineState = {
 };
 
 const defaultQueue: PagePipelineQueue = {
+	depthOf: () => 0,
 	enqueueNormalized: () => true,
 	shortenPath: () => undefined,
 	tryScheduleRetry: () => false,

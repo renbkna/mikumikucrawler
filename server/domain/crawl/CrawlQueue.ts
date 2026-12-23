@@ -3,6 +3,10 @@ import type { CrawlState } from "./CrawlState.js";
 import type { HostSchedule } from "./HostSchedule.js";
 import { getCrawlUrlIdentity } from "./UrlPolicy.js";
 
+/**
+ * An unfinished page at one moment. The queue can still learn a shorter path to it while an
+ * attempt works with this item.
+ */
 export interface QueueItem {
 	readonly url: string;
 	readonly domain: string;
@@ -27,11 +31,14 @@ interface QueuePersistence {
 
 export class CrawlQueue {
 	/**
-	 * Every unfinished item in dispatch order, like the durable queue. An active item stays until
-	 * its attempt is done, so an item that comes back unchanged keeps its place.
+	 * Every unfinished page in dispatch order, like the durable queue. An active page stays until
+	 * its attempt is done, so a page that comes back unchanged keeps its place.
 	 */
 	private readonly pending = new Map<string, QueueItem>();
+	/** The items as they were handed out, one for each running attempt. */
 	private readonly activeItems = new Map<string, QueueItem>();
+	/** Active pages that wait for another attempt once this one is done. */
+	private readonly returning = new Set<string>();
 	private discarded = false;
 
 	constructor(
@@ -48,8 +55,8 @@ export class CrawlQueue {
 
 	get pendingCount(): number {
 		let count = this.pending.size;
-		for (const item of this.activeItems.values()) {
-			if (this.pending.get(item.url) === item) count--;
+		for (const url of this.activeItems.keys()) {
+			if (this.pending.has(url) && !this.returning.has(url)) count--;
 		}
 		return count;
 	}
@@ -123,22 +130,29 @@ export class CrawlQueue {
 		return true;
 	}
 
+	/** Hops from the start to an unfinished page, on the shortest path known by now. */
+	depthOf(url: string): number {
+		const item = this.pending.get(url);
+		if (!item) throw new Error(`Page is not in the queue: ${url}`);
+		return item.depth;
+	}
+
 	/**
-	 * Lets a page that still waits count from this path when it is shorter than the known one. The
-	 * page keeps its place. Once it is being requested, its path is settled.
+	 * Lets an unfinished page count from this path when it is shorter than the known one. The page
+	 * keeps its place.
 	 */
 	shortenPath({ url, depth, parentUrl }: FoundPage): void {
-		const waiting = this.pending.get(url);
-		if (!waiting || waiting === this.activeItems.get(url) || depth >= waiting.depth) return;
-		const shortened = Object.freeze({ ...waiting, depth, parentUrl });
+		const known = this.pending.get(url);
+		if (!known || depth >= known.depth) return;
+		const shortened = Object.freeze({ ...known, depth, parentUrl });
 		this.persistence.shortenPath(shortened);
 		this.pending.set(url, shortened);
 	}
 
 	tryScheduleRetry(item: QueueItem, delayMs: number, redirectUrl: string | null = null): boolean {
-		this.requireActiveItem(item);
-		if (this.discarded) return false;
-		if (this.pending.get(item.url) !== item) {
+		const known = this.requireActiveItem(item);
+		if (!known) return false;
+		if (this.returning.has(item.url)) {
 			throw new Error(`Retry already scheduled for active item: ${item.url}`);
 		}
 		const availableAt = Date.now() + delayMs;
@@ -147,7 +161,7 @@ export class CrawlQueue {
 		}
 		if (item.retries >= this.options.retryLimit) return false;
 		const retryItem: QueueItem = Object.freeze({
-			...item,
+			...known,
 			...(redirectUrl !== null ? { redirectUrl } : {}),
 			retries: item.retries + 1,
 			availableAt,
@@ -156,6 +170,7 @@ export class CrawlQueue {
 		this.persistence.reschedule(retryItem);
 		this.pending.delete(retryItem.url);
 		this.pending.set(retryItem.url, retryItem);
+		this.returning.add(retryItem.url);
 		return true;
 	}
 
@@ -164,11 +179,14 @@ export class CrawlQueue {
 	 * its retries, its history and its place.
 	 */
 	postpone(item: QueueItem, availableAt = item.availableAt): void {
-		this.requireActiveItem(item);
-		if (this.discarded) return;
-		const postponed = Object.freeze({ ...item, availableAt });
-		if (availableAt !== item.availableAt) this.persistence.reschedule(postponed);
-		this.pending.set(postponed.url, postponed);
+		const known = this.requireActiveItem(item);
+		if (!known) return;
+		if (availableAt !== known.availableAt) {
+			const postponed = Object.freeze({ ...known, availableAt });
+			this.persistence.reschedule(postponed);
+			this.pending.set(postponed.url, postponed);
+		}
+		this.returning.add(item.url);
 	}
 
 	nextReady(now = Date.now()): { item: QueueItem | null; waitMs: number } {
@@ -189,16 +207,18 @@ export class CrawlQueue {
 		return { item: null, waitMs: Number.isFinite(minimumWait) ? minimumWait : 0 };
 	}
 
-	private requireActiveItem(item: QueueItem): void {
+	/** What the queue knows by now about the page of a running attempt. Nothing once discarded. */
+	private requireActiveItem(item: QueueItem): QueueItem | undefined {
 		if (this.activeItems.get(item.url) !== item) {
 			throw new Error(`Queue item is not the current active attempt: ${item.url}`);
 		}
+		return this.pending.get(item.url);
 	}
 
 	markDone(item: QueueItem): void {
 		this.requireActiveItem(item);
 		this.activeItems.delete(item.url);
-		if (this.pending.get(item.url) === item) this.pending.delete(item.url);
+		if (!this.returning.delete(item.url)) this.pending.delete(item.url);
 	}
 
 	discard(): void {

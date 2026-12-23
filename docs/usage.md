@@ -12,7 +12,7 @@ reduced motion skips the animation. **Quick launch** also skips the music.
 
 the heart meter shows saved pages against the configured limit. the live percentage tracks crawl progress. once the run finishes, the outcome and scanned count replace the percentage.
 
-- **Explorer** traces the link that put each URL in the queue. that is the first one found, unless a shorter path from the starting page shows up while the page still waits. crawl depth counts along the same path. select a node to inspect it and light up its discovery path. choose an ancestor in the path above the map to jump back to it. **Found on** opens the immediate source page.
+- **Explorer** traces the link that put each URL in the queue. that is the first one found, unless a shorter path from the starting page shows up before the page is finished. crawl depth counts along the same path. select a node to inspect it and light up its discovery path. choose an ancestor in the path above the map to jump back to it. **Found on** opens the immediate source page.
 - **Pages** searches across saved pages and shows up to 100 matches. a term matches the beginning and other forms of a word, and any part of text written without spaces, such as Japanese or Thai. PDF text is searchable, but the original PDF isn't stored.
 - **Issues** shows failures, skips and HTTP redirects. the inspector keeps the last redirect destination across retries. status and fetch time refer to the final attempt, including rendering and interrupted responses. browser history changes alone don't count as redirects.
 - **Activity** shows live requests, retries and errors. log messages are temporary.
