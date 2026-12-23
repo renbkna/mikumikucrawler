@@ -1,3 +1,4 @@
+import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import type { CrawlOptions } from "../../../shared/contracts/index.js";
 import type { ExtractedLink } from "../../types.js";
 import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
@@ -105,7 +106,12 @@ export async function admitDiscoveredLinks(
 			continue;
 		seen.add(identity.canonicalUrl);
 		batch.push(identity);
-		if (batch.length >= Math.min(capacity, options.maxConcurrentRequests)) await admitBatch();
+		if (batch.length >= Math.min(capacity, options.maxConcurrentRequests)) {
+			await admitBatch();
+			// Matching many links against long rules takes seconds, and known rules never wait for
+			// anything. Requests, timers and a stop have to get through in between.
+			await eventLoopTurn();
+		}
 	}
 	if (batch.length) await admitBatch();
 }

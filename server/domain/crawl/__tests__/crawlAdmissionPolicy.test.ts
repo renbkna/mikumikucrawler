@@ -207,6 +207,21 @@ describe("crawl link admission", () => {
 		expect(context.hosts.getDelay(parent.domain)).toBe(context.options.crawlDelay);
 	});
 
+	test("checking many links against known rules lets timers run in between", async () => {
+		const context = fixture({ maxConcurrentRequests: 5 });
+		const controller = new AbortController();
+		context.robotsService.evaluateIdentity.mockImplementation(async (identity) => {
+			// Rules are already cached, so nothing here waits for the network.
+			return { type: "disallowed", delayKey: identity.domainBudgetKey };
+		});
+		setTimeout(() => controller.abort(new Error("force stop")), 0);
+		const links = Array.from({ length: 100_000 }, (_, n) => ({ url: `${parent.url}/${n}` }));
+		await expect(
+			admitDiscoveredLinks(context, parent, parent.url, links, controller.signal),
+		).rejects.toThrow("force stop");
+		expect(context.robotsService.evaluateIdentity.mock.calls.length).toBeLessThan(links.length);
+	});
+
 	test("cancellation during robots lookup leaves no late admission or hostname write", async () => {
 		const context = fixture();
 		const controller = new AbortController();
