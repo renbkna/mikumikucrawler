@@ -1,4 +1,4 @@
-import { describe, expect, mock, test, vi } from "bun:test";
+import { describe, expect, mock, spyOn, test, vi } from "bun:test";
 import type { CrawlOptions } from "../../../../shared/contracts/index.js";
 import {
 	createCrawlOptionsFixture,
@@ -8,6 +8,7 @@ import {
 import type { RobotsPolicyEvaluator } from "../CrawlAdmissionPolicy.js";
 import { CrawlState } from "../CrawlState.js";
 import { FetchService } from "../FetchService.js";
+import { HostSchedule } from "../HostSchedule.js";
 import { PagePipeline, type PagePipelineDependencies } from "../PagePipeline.js";
 import type { DocumentNavigation } from "../rendering/contracts.js";
 
@@ -16,19 +17,19 @@ type PagePipelineQueue = PagePipelineDependencies["queue"];
 type PageFetcher = PagePipelineDependencies["fetchService"];
 
 const defaultState: PagePipelineState = {
-	adaptDomainDelay: () => undefined,
 	hasPageCapacity: () => true,
 	hasVisited: () => false,
 	isDomainBudgetExceeded: () => false,
 	remainingAdmissionCapacity: () => 10,
 	canAdmit: () => true,
-	setDomainDelay: () => undefined,
-	tryDispatchRedirect: () => ({ type: "ready" }),
+	stopSignal: new AbortController().signal,
+	tryDispatch: (_url, request, now) => request.tryLeave(now),
 };
 
 const defaultQueue: PagePipelineQueue = {
 	enqueueNormalized: () => true,
 	tryScheduleRetry: () => false,
+	postpone: () => undefined,
 };
 
 const defaultRobots: RobotsPolicyEvaluator = {
@@ -67,6 +68,7 @@ function createPipeline({
 	options?: Partial<CrawlOptions>;
 	state?: Partial<PagePipelineState>;
 	queue?: Partial<PagePipelineQueue>;
+	hosts?: HostSchedule;
 	fetchService: PageFetcher;
 	robotsService?: RobotsPolicyEvaluator;
 	eventSink?: PagePipelineDependencies["eventSink"];
@@ -77,6 +79,7 @@ function createPipeline({
 		options: createCrawlOptionsFixture({ maxPages: 10, ...options }),
 		state: { ...defaultState, ...state },
 		queue: { ...defaultQueue, ...queue },
+		hosts: new HostSchedule(0),
 		logger: silentLogger,
 		eventSink: { log: () => {} },
 		robotsService: defaultRobots,
@@ -148,18 +151,18 @@ describe("page pipeline contract", () => {
 	});
 
 	test.each([
-		["https://other.example/", false, "allowed", "ready", "Cross-origin"],
-		["https://other.example/", true, "disallowed", "ready", "disallowed by robots.txt"],
-		["https://other.example/", true, "blocked", "ready", "denied"],
+		["https://other.example/", false, "allowed", "left", "Cross-origin"],
+		["https://other.example/", true, "disallowed", "left", "disallowed by robots.txt"],
+		["https://other.example/", true, "blocked", "left", "denied"],
 		["https://other.example/", true, "allowed", "full", "budget exhausted"],
-		["https://example.com/landing", false, "allowed", "ready", "Page not found"],
-		["https://other.example/", true, "unavailable", "ready", "Page not found"],
+		["https://example.com/landing", false, "allowed", "left", "Page not found"],
+		["https://other.example/", true, "unavailable", "left", "Page not found"],
 	] as const)(
 		"static redirect to %s (external %p, robots %s, budget %s)",
 		async (destination, followExternalLinks, robots, budget, reason) => {
 			const item = queueItem("https://example.com/");
 			const log = mock<PagePipelineDependencies["eventSink"]["log"]>(() => {});
-			const dispatch = mock<PagePipelineState["tryDispatchRedirect"]>(() => ({ type: budget }));
+			const dispatched: string[] = [];
 			const fetchService = new FetchService({
 				logger: silentLogger,
 				dynamicRenderer: {
@@ -169,19 +172,23 @@ describe("page pipeline contract", () => {
 					},
 				},
 				httpClient: {
-					fetch: async ({ authorizeRedirect, onRedirect, signal }) => {
+					fetch: async ({ authorize, onRedirect, signal }) => {
+						await authorize?.(item.url, signal);
 						onRedirect?.(destination);
-						await authorizeRedirect?.(
-							{ fromUrl: item.url, toUrl: destination, statusCode: 302, hopNumber: 1 },
-							signal,
-						);
+						await authorize?.(destination, signal);
 						return new Response(null, { status: 404 });
 					},
 				},
 			});
 			const pipeline = createPipeline({
 				options: { followExternalLinks, respectRobots: true },
-				state: { tryDispatchRedirect: dispatch },
+				state: {
+					tryDispatch: (url, { host }) => {
+						expect(url).toBe(item.url);
+						dispatched.push(host);
+						return { type: dispatched.length > 1 ? budget : "left" };
+					},
+				},
 				fetchService,
 				eventSink: { log },
 				robotsService: {
@@ -201,7 +208,9 @@ describe("page pipeline contract", () => {
 				effectiveUrl: contacted ? destination : null,
 				chargedDomain: contacted ? new URL(destination).hostname : item.domain,
 			});
-			expect(dispatch).toHaveBeenCalledTimes(contacted || budget === "full" ? 1 : 0);
+			// A destination that a filter refuses never gets in line.
+			const lined = contacted || budget === "full" ? [new URL(destination).hostname] : [];
+			expect(dispatched).toEqual([item.domain, ...lined]);
 			const notices = log.mock.calls.filter(([message]) => message.startsWith("[Robots]"));
 			expect(notices).toHaveLength(robots === "unavailable" ? 1 : 0);
 			if (robots === "unavailable") expect(notices[0]?.[0]).toContain(`${destination}: denied`);
@@ -346,11 +355,9 @@ describe("page pipeline contract", () => {
 		const eventSink = {
 			log: mock(() => undefined),
 		};
-		const state = {
-			adaptDomainDelay: mock(() => undefined),
-		};
+		const hosts = new HostSchedule(200);
 		const pipeline = createPipeline({
-			state,
+			hosts,
 			fetchService: {
 				fetch: async () => ({
 					type: "blocked",
@@ -363,7 +370,7 @@ describe("page pipeline contract", () => {
 
 		const result = await pipeline.process(queueItem("https://www.youtube.com/watch?v=test"));
 
-		expect(state.adaptDomainDelay).toHaveBeenCalledWith("www.youtube.com", 403);
+		expect(hosts.getDelay("www.youtube.com")).toBe(400);
 		expect(result).toMatchObject({
 			outcome: "failure",
 			chargedDomain: "www.youtube.com",
@@ -739,7 +746,8 @@ describe("page pipeline contract", () => {
 
 	test("owns retry fallback timing for rate limits without retry-after", async () => {
 		const tryScheduleRetry = mock(() => true);
-		const adaptDomainDelay = mock(() => undefined);
+		const hosts = new HostSchedule(200);
+		const backOff = spyOn(hosts, "backOff");
 		const log = mock(() => {});
 		const item = queueItem("https://example.com/", { retries: 1 });
 		const pipeline = createPipeline({
@@ -747,9 +755,7 @@ describe("page pipeline contract", () => {
 				retryLimit: 2,
 			},
 			eventSink: { log },
-			state: {
-				adaptDomainDelay,
-			},
+			hosts,
 			queue: {
 				tryScheduleRetry,
 			},
@@ -765,7 +771,7 @@ describe("page pipeline contract", () => {
 			outcome: "rescheduled",
 		});
 		expect(tryScheduleRetry).toHaveBeenCalledWith(item, 2000, null);
-		expect(adaptDomainDelay).toHaveBeenCalledWith("example.com", 429, 2000);
+		expect(backOff).toHaveBeenCalledWith("example.com", 429, 2000);
 		expect(log).toHaveBeenCalledWith(`[Crawler] Rate limited: ${item.url} — retrying in 2s`);
 	});
 
@@ -822,6 +828,7 @@ describe("page pipeline contract", () => {
 					signal: AbortSignal | undefined,
 					navigation: DocumentNavigation,
 				) => {
+					await navigation.authorize("https://example.com/start", signal);
 					navigation.onRedirect("https://final.example/docs/index.html");
 					await navigation.authorize("https://final.example/docs/index.html", signal);
 					return {
@@ -854,21 +861,26 @@ describe("page pipeline contract", () => {
 	test("serializes redirects that converge on one destination delay lane", async () => {
 		const reserveTimes: number[] = [];
 		const options = createCrawlOptionsFixture({ followExternalLinks: true });
-		const state = new CrawlState(options, {
-			onDomainStateChanged: (record) => reserveTimes.push(record.nextAllowedAt),
+		const state = new CrawlState(options);
+		const hosts = new HostSchedule(options.crawlDelay, {
+			onChanged: (record) => {
+				if (record.delayKey === "shared.example") reserveTimes.push(record.nextAllowedAt);
+			},
 		});
 		const sources = ["one", "two"].map((source) => queueItem(`https://${source}.example/`));
 		for (const item of sources) state.recordAdmission(item.url, item.domain);
 		const pipeline = new PagePipeline({
 			options,
 			state,
+			hosts,
 			logger: silentLogger,
 			queue: defaultQueue,
 			robotsService: defaultRobots,
 			eventSink: { log: () => {} },
 			fetchService: {
-				fetch: async (_url, signal, navigation) => {
+				fetch: async (url, signal, navigation) => {
 					if (!navigation) throw new Error("destination authorizer missing");
+					await navigation.authorize(url, signal);
 					await navigation.authorize("https://shared.example/final", signal);
 					return { type: "unsupported", statusCode: 200, contentType: "application/zip" };
 				},
@@ -882,6 +894,35 @@ describe("page pipeline contract", () => {
 			options.crawlDelay,
 		);
 	});
+
+	const reopensAt = Date.now() + 5000;
+	test.each([
+		["far back in line", { type: "wait", waitMs: 120_000 }, undefined],
+		["at a closed host", { type: "closed", until: reopensAt }, reopensAt],
+	] as const)(
+		"a page %s that sent nothing yet frees its job without using a retry",
+		async (_, departure, availableAt) => {
+			const item = queueItem("https://slow.example/");
+			const postpone = mock<PagePipelineQueue["postpone"]>(() => {});
+			const tryScheduleRetry = mock(() => true);
+			const pipeline = createPipeline({
+				hosts: new HostSchedule(60_000),
+				queue: { postpone, tryScheduleRetry },
+				state: { tryDispatch: () => departure },
+				fetchService: {
+					fetch: async (url, signal, navigation) => {
+						await Promise.allSettled([navigation?.authorize(url, signal)]);
+						// The transport can be busy with other parts of the page, so it is told as well.
+						signal?.throwIfAborted();
+						throw new Error("The attempt went on");
+					},
+				},
+			});
+			expect(await pipeline.process(item)).toEqual({ outcome: "rescheduled" });
+			expect(postpone.mock.calls).toEqual([[item, availableAt]]);
+			expect(tryScheduleRetry).not.toHaveBeenCalled();
+		},
+	);
 
 	test("discovers links in navigation-only shells without saving an empty article", async () => {
 		const enqueueNormalized = mock(() => true);

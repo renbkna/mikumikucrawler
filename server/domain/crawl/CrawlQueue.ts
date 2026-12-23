@@ -1,5 +1,6 @@
 import type { CrawlOptions } from "../../../shared/contracts/index.js";
 import type { CrawlState } from "./CrawlState.js";
+import type { HostSchedule } from "./HostSchedule.js";
 import { getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 export interface QueueItem {
@@ -26,6 +27,10 @@ interface QueuePersistence {
 }
 
 export class CrawlQueue {
+	/**
+	 * Every unfinished item in dispatch order, like the durable queue. An active item stays until
+	 * its attempt is done, so an item that comes back unchanged keeps its place.
+	 */
 	private readonly pending = new Map<string, QueueItem>();
 	private readonly activeItems = new Map<string, QueueItem>();
 	private discarded = false;
@@ -33,6 +38,7 @@ export class CrawlQueue {
 	constructor(
 		private readonly options: CrawlOptions,
 		private readonly state: CrawlState,
+		private readonly hosts: Pick<HostSchedule, "tryStart">,
 		private readonly persistence: QueuePersistence,
 		private readonly onAdmission?: () => void,
 	) {}
@@ -42,7 +48,11 @@ export class CrawlQueue {
 	}
 
 	get pendingCount(): number {
-		return this.pending.size;
+		let count = this.pending.size;
+		for (const item of this.activeItems.values()) {
+			if (this.pending.get(item.url) === item) count--;
+		}
+		return count;
 	}
 
 	restore(records: readonly QueueItem[]): void {
@@ -122,7 +132,7 @@ export class CrawlQueue {
 	tryScheduleRetry(item: QueueItem, delayMs: number, redirectUrl: string | null = null): boolean {
 		this.requireActiveItem(item);
 		if (this.discarded) return false;
-		if (this.pending.has(item.url)) {
+		if (this.pending.get(item.url) !== item) {
 			throw new Error(`Retry already scheduled for active item: ${item.url}`);
 		}
 		const availableAt = Date.now() + delayMs;
@@ -138,25 +148,34 @@ export class CrawlQueue {
 		});
 
 		this.persistence.reschedule(retryItem);
+		this.pending.delete(retryItem.url);
 		this.pending.set(retryItem.url, retryItem);
 		return true;
+	}
+
+	/**
+	 * Takes back an item that gave up its turn. Nothing was learned about the page, so it keeps
+	 * its retries, its history and its place.
+	 */
+	postpone(item: QueueItem, availableAt = item.availableAt): void {
+		this.requireActiveItem(item);
+		if (this.discarded) return;
+		const postponed = Object.freeze({ ...item, availableAt });
+		if (availableAt !== item.availableAt) this.persistence.reschedule(postponed);
+		this.pending.set(postponed.url, postponed);
 	}
 
 	nextReady(now = Date.now()): { item: QueueItem | null; waitMs: number } {
 		let minimumWait = Number.POSITIVE_INFINITY;
 		for (const item of this.pending.values()) {
 			if (this.activeItems.has(item.url)) continue;
-			const waitMs = Math.max(
-				item.availableAt - now,
-				this.state.timeUntilDomainReady(item.domain, now),
-			);
+			const waitMs =
+				item.availableAt > now ? item.availableAt - now : this.hosts.tryStart(item.domain, now);
 			if (waitMs > 0) {
 				minimumWait = Math.min(minimumWait, waitMs);
 				continue;
 			}
 
-			this.state.reserveDomain(item.domain, now);
-			this.pending.delete(item.url);
 			this.activeItems.set(item.url, item);
 			return { item, waitMs: 0 };
 		}
@@ -173,6 +192,7 @@ export class CrawlQueue {
 	markDone(item: QueueItem): void {
 		this.requireActiveItem(item);
 		this.activeItems.delete(item.url);
+		if (this.pending.get(item.url) === item) this.pending.delete(item.url);
 	}
 
 	discard(): void {

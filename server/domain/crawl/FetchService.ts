@@ -204,7 +204,6 @@ export class FetchService {
 		navigation?: DocumentNavigation,
 	): Promise<FetchResult> {
 		let staticUrl = requestUrl;
-		let repeatDispatch = false;
 		if (this.deps.dynamicRenderer.isEnabled()) {
 			this.deps.onAcquisition?.("Browser", requestUrl);
 			using renderClock = new AcquisitionDeadline(this.deadlines.renderMs, signal);
@@ -218,7 +217,6 @@ export class FetchService {
 					renderSignal,
 					renderClock.wrap(navigation),
 					(status) => {
-						repeatDispatch = true;
 						receivedStatus = status;
 					},
 				);
@@ -244,7 +242,6 @@ export class FetchService {
 			}
 			if (dynamicResult?.type === "staticFallback") {
 				staticUrl = dynamicResult.targetUrl ?? requestUrl;
-				repeatDispatch ||= dynamicResult.reason === "content-unavailable";
 			} else if (dynamicResult) {
 				return this.dynamicFetchResult(requestUrl, dynamicResult, receivedStatus);
 			}
@@ -256,23 +253,14 @@ export class FetchService {
 		this.deps.logger.info(`[Fetch] Static crawl for ${staticUrl}`);
 		using clock = new AcquisitionDeadline(this.deadlines.documentMs, signal);
 		const documentSignal = clock.signal;
-		const destination = clock.wrap(navigation);
 		let response: Response;
 		try {
-			// A render that reached the site already used its dispatch slot.
-			if (repeatDispatch) await destination?.authorize(staticUrl, documentSignal);
 			response = await this.deps.httpClient.fetch({
 				url: staticUrl,
 				headers: FETCH_HEADERS,
 				signal: documentSignal,
 				allowLocalhostOnInitialRequest: staticUrl === this.deps.localSeedUrl,
-				...(destination
-					? {
-							onRedirect: destination.onRedirect,
-							authorizeRedirect: (hop, redirectSignal) =>
-								destination.authorize(hop.toUrl, redirectSignal),
-						}
-					: {}),
+				...clock.wrap(navigation),
 			});
 		} catch (error) {
 			signal?.throwIfAborted();

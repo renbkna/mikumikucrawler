@@ -8,6 +8,7 @@ import {
 } from "../CrawlAdmissionPolicy.js";
 import { CrawlQueue, type QueueItem } from "../CrawlQueue.js";
 import { CrawlState } from "../CrawlState.js";
+import { HostSchedule } from "../HostSchedule.js";
 import { getCrawlUrlIdentity } from "../UrlPolicy.js";
 
 const parent = queueItem("https://example.com/start");
@@ -19,8 +20,9 @@ function fixture(overrides: Partial<CrawlOptions> = {}) {
 		...overrides,
 	});
 	const state = new CrawlState(options);
+	const hosts = new HostSchedule(options.crawlDelay);
 	const saved: QueueItem[] = [];
-	const queue = new CrawlQueue(options, state, {
+	const queue = new CrawlQueue(options, state, hosts, {
 		enqueueMany: (items) => saved.push(...items),
 		reschedule: () => {},
 		clear: () => {},
@@ -31,7 +33,7 @@ function fixture(overrides: Partial<CrawlOptions> = {}) {
 		if (identity.canonicalUrl.endsWith("/blocked")) return { type: "disallowed", delayKey };
 		return { type: "allowed", delayKey, crawlDelayMs: 1200 };
 	});
-	return { options, state, queue, robotsService: { evaluateIdentity }, saved };
+	return { options, state, hosts, queue, robotsService: { evaluateIdentity }, saved };
 }
 
 describe("crawl link admission", () => {
@@ -47,9 +49,9 @@ describe("crawl link admission", () => {
 			delayKey: parent.domain,
 		});
 		await evaluateRobotsGate(context, identity);
-		expect(context.state.getDomainDelay(parent.domain)).toBe(context.options.crawlDelay);
+		expect(context.hosts.getDelay(parent.domain)).toBe(context.options.crawlDelay);
 		await evaluateRobotsGate(context, identity);
-		expect(context.state.getDomainDelay(parent.domain)).toBe(1200);
+		expect(context.hosts.getDelay(parent.domain)).toBe(1200);
 	});
 
 	test("invalid effective URLs fail before an admission can be mistaken for an internal link", async () => {
@@ -88,7 +90,7 @@ describe("crawl link admission", () => {
 			].map((url) => ({ url })),
 		);
 		expect(context.saved.map((item) => item.url)).toEqual(["https://other.example/first"]);
-		expect(context.state.getDomainDelay("other.example")).toBe(500);
+		expect(context.hosts.getDelay("other.example")).toBe(500);
 	});
 
 	test("filters depth-limited work before robots evaluation", async () => {
@@ -123,7 +125,7 @@ describe("crawl link admission", () => {
 		expect(
 			context.robotsService.evaluateIdentity.mock.calls.map(([identity]) => identity.canonicalUrl),
 		).toEqual(["https://example.com/page?b=2&a=1", "https://example.com/blocked"]);
-		expect(context.state.getDomainDelay("example.com")).toBe(1200);
+		expect(context.hosts.getDelay("example.com")).toBe(1200);
 	});
 
 	test("applies crawl-delay across ports and stops evaluating when the page budget is full", async () => {
@@ -133,7 +135,7 @@ describe("crawl link admission", () => {
 			{ url: "https://other.example/" },
 		]);
 		expect(context.robotsService.evaluateIdentity).toHaveBeenCalledTimes(1);
-		expect(context.state.getDomainDelay("example.com")).toBe(1200);
+		expect(context.hosts.getDelay("example.com")).toBe(1200);
 		expect(context.saved.map((item) => item.url)).toEqual(["http://example.com:8080/slow"]);
 	});
 
@@ -188,6 +190,6 @@ describe("crawl link admission", () => {
 			),
 		).rejects.toThrow("interrupted");
 		expect(context.saved).toEqual([]);
-		expect(context.state.getDomainDelay("example.com")).toBe(context.options.crawlDelay);
+		expect(context.hosts.getDelay("example.com")).toBe(context.options.crawlDelay);
 	});
 });

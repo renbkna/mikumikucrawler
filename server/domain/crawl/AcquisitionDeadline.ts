@@ -1,7 +1,9 @@
 import type { DocumentNavigation } from "./rendering/contracts.js";
 
-// Destination authorization can wait for robots and hostname scheduling. The outer
-// item deadline stays live while the acquisition clock is suspended.
+/**
+ * A time limit on the crawler's own work for a page. It stands still while the work waits for
+ * its turn, because how long others take says nothing about the page.
+ */
 export class AcquisitionDeadline {
 	private readonly controller = new AbortController();
 	readonly signal: AbortSignal;
@@ -9,6 +11,7 @@ export class AcquisitionDeadline {
 	private started = 0;
 	private waiting = 0;
 	private disposed = false;
+	private timedOut = false;
 
 	constructor(
 		private remaining: number,
@@ -20,31 +23,49 @@ export class AcquisitionDeadline {
 		this.arm();
 	}
 
-	private arm() {
-		this.started = performance.now();
-		this.timer = setTimeout(
-			() => this.controller.abort(new DOMException("Acquisition timed out", "TimeoutError")),
-			this.remaining,
-		);
+	/** Whether the limit itself ran out, rather than the work being cancelled. */
+	get expired(): boolean {
+		return this.timedOut;
 	}
 
+	private arm() {
+		this.started = performance.now();
+		this.timer = setTimeout(() => {
+			this.timedOut = true;
+			this.cancel(new DOMException("Acquisition timed out", "TimeoutError"));
+		}, this.remaining);
+	}
+
+	/** Ends the limited work early. */
+	cancel(reason: Error): void {
+		clearTimeout(this.timer);
+		this.controller.abort(reason);
+	}
+
+	/** Runs a wait for a turn without spending the limit. */
+	async suspend<T>(wait: () => Promise<T> | T): Promise<T> {
+		if (this.disposed) return wait();
+		this.signal.throwIfAborted();
+		if (this.waiting++ === 0) {
+			clearTimeout(this.timer);
+			this.remaining -= performance.now() - this.started;
+		}
+		try {
+			return await wait();
+		} finally {
+			if (--this.waiting === 0 && !this.disposed && !this.signal.aborted) this.arm();
+		}
+	}
+
+	/** The same navigation, with its waits taken out of this limit too. */
 	wrap(navigation?: DocumentNavigation): DocumentNavigation | undefined {
 		if (!navigation) return;
 		return {
 			onRedirect: navigation.onRedirect,
-			authorize: async (url, signal) => {
-				if (this.disposed) return navigation.authorize(url, signal);
-				this.signal.throwIfAborted();
-				if (this.waiting++ === 0) {
-					clearTimeout(this.timer);
-					this.remaining -= performance.now() - this.started;
-				}
-				try {
-					await navigation.authorize(url, signal ?? this.signal);
-				} finally {
-					if (--this.waiting === 0 && !this.disposed && !this.signal.aborted) this.arm();
-				}
-			},
+			authorize: (url, signal) =>
+				this.suspend(() =>
+					navigation.authorize(url, signal ?? (this.disposed ? undefined : this.signal)),
+				),
 		};
 	}
 

@@ -157,8 +157,8 @@ interface DynamicRouteRequestOptions {
 	signal?: AbortSignal | undefined;
 	allowLocalhostOnInitialRequest?: boolean;
 	budget?: DynamicRouteBudget;
-	authorizeDocumentRequest?: DestinationAuthorizer | undefined;
-	authorizeDocumentRedirect?: DestinationAuthorizer | undefined;
+	/** Asked right before each request for the crawled document leaves. */
+	authorizeDocument?: DestinationAuthorizer | undefined;
 	admitSubrequest?: DynamicSubrequestAdmission;
 	isMainDocument?: boolean;
 }
@@ -273,11 +273,21 @@ async function dispatchRoute(
 	}
 
 	let releaseSubrequest: WorkLease | undefined;
+	let redirected = false;
+	const authorizeSubrequest: DestinationAuthorizer = async (url, signal) => {
+		// The request itself was charged and admitted above. Its redirects are extra requests.
+		if (redirected) {
+			if (!budget.chargeRequest()) {
+				throw new DynamicRouteBudgetError("Dynamic redirect request budget exhausted");
+			}
+			await options.admitSubrequest?.waitForDispatch(url, signal);
+		}
+		redirected = true;
+	};
 	try {
 		if (!isMainDocument && options.admitSubrequest) {
 			releaseSubrequest = await options.admitSubrequest.acquire(requestUrl, options.signal);
 		}
-		await options.authorizeDocumentRequest?.(requestUrl, options.signal);
 		const response = await httpClient.fetch({
 			url: requestUrl,
 			...(options.onRedirect ? { onRedirect: options.onRedirect } : {}),
@@ -292,15 +302,7 @@ async function dispatchRoute(
 			// receives one without a document, so subframe redirects are followed here.
 			...(isMainDocument ? { redirect: "manual" as const } : {}),
 			...(options.allowLocalhostOnInitialRequest ? { allowLocalhostOnInitialRequest: true } : {}),
-			authorizeRedirect: async (hop, redirectSignal) => {
-				if (!isMainDocument) {
-					if (!budget.chargeRequest()) {
-						throw new DynamicRouteBudgetError("Dynamic redirect request budget exhausted");
-					}
-					await options.admitSubrequest?.waitForDispatch(hop.toUrl, redirectSignal);
-				}
-				await options.authorizeDocumentRedirect?.(hop.toUrl, redirectSignal);
-			},
+			authorize: isMainDocument ? options.authorizeDocument : authorizeSubrequest,
 		});
 		const contentType = response.headers.get("content-type") ?? "";
 		const isBrowserRedirect =
@@ -495,8 +497,6 @@ export async function configurePinnedBrowserPage(
 		});
 	});
 	let seedCapabilityAvailable = seedUrl !== undefined;
-	let initialMainDocumentAvailable = true;
-	let preauthorizedDocumentUrl: string | undefined;
 	// Each main-document load, such as the reload after accepting a consent wall, starts a
 	// fresh budget; loops stay bounded by the render deadline and subrequest admission.
 	let budget = createDynamicRouteBudget();
@@ -512,17 +512,11 @@ export async function configurePinnedBrowserPage(
 				isMainDocument = false;
 			}
 		}
-		if (isMainDocument && !initialMainDocumentAvailable) budget = createDynamicRouteBudget();
-		const documentBudget = budget;
-		const isInitialMainDocument = isMainDocument && initialMainDocumentAvailable;
-		if (isInitialMainDocument) {
-			initialMainDocumentAvailable = false;
-		}
-		const isPreauthorizedDocument = isMainDocument && preauthorizedDocumentUrl === request.url();
 		if (isMainDocument) {
+			budget = createDynamicRouteBudget();
 			onDocumentStatus?.(0);
-			preauthorizedDocumentUrl = undefined;
 		}
+		const documentBudget = budget;
 		const useSeedCapability =
 			seedCapabilityAvailable && isMainDocument && request.url() === seedUrl;
 		if (useSeedCapability) {
@@ -535,17 +529,7 @@ export async function configurePinnedBrowserPage(
 			...(isMainDocument && onRedirect ? { onRedirect } : {}),
 			...(isMainDocument && onDocumentStatus ? { onDocumentStatus } : {}),
 			...(isMainDocument && onDocumentResult ? { onDocumentResult } : {}),
-			authorizeDocumentRequest:
-				isMainDocument && !isInitialMainDocument && !isPreauthorizedDocument
-					? authorizeDocumentDestination
-					: undefined,
-			authorizeDocumentRedirect:
-				isMainDocument && authorizeDocumentDestination
-					? async (url, redirectSignal) => {
-							await authorizeDocumentDestination(url, redirectSignal);
-							preauthorizedDocumentUrl = url;
-						}
-					: undefined,
+			...(isMainDocument ? { authorizeDocument: authorizeDocumentDestination } : {}),
 			admitSubrequest,
 			isMainDocument,
 		});

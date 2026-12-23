@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { DomainStateRecord } from "../../domain/crawl/CrawlState.js";
+import type { DomainStateRecord } from "../../domain/crawl/HostSchedule.js";
 
 interface DomainStateRow {
 	delayKey: string;

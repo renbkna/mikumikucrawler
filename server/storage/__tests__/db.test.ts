@@ -12,6 +12,7 @@ import {
 } from "../../__tests__/storageFixture.js";
 import { CrawlQueue } from "../../domain/crawl/CrawlQueue.js";
 import { CrawlState } from "../../domain/crawl/CrawlState.js";
+import { HostSchedule } from "../../domain/crawl/HostSchedule.js";
 import { DurableStorageBudget } from "../DurableStorageBudget.js";
 import { createStorage, DatabaseOwnershipError } from "../db.js";
 
@@ -529,8 +530,8 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 				retryLimit: 1,
 			});
 			crawlRuns.createRun(id, options);
-			const state = new CrawlState(options, {
-				onDomainStateChanged: (record) => crawlDomainState.upsert(id, record),
+			const hosts = new HostSchedule(options.crawlDelay, {
+				onChanged: (record) => crawlDomainState.upsert(id, record),
 			});
 			const persistence = {
 				enqueueMany: (items: Parameters<typeof crawlQueue.enqueueMany>[1]) =>
@@ -539,7 +540,7 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 					crawlQueue.reschedule(id, item),
 				clear: () => crawlQueue.clear(id),
 			};
-			const queue = new CrawlQueue(options, state, persistence);
+			const queue = new CrawlQueue(options, new CrawlState(options), hosts, persistence);
 			queue.restore(crawlQueue.listPending(id));
 			const item = { domain: "example.com", depth: 1, retries: 0, availableAt: 100 };
 			queue.enqueueNormalized({ ...item, url: "https://example.com/b" });
@@ -553,6 +554,7 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 			const before = changes.get()?.n;
 			if (before === undefined) throw new Error("Missing SQLite change count");
 			expect(queue.nextReady(100).item?.url).toBe(options.target);
+			expect(hosts.enter("example.com").tryLeave(100)).toEqual({ type: "left" });
 			expect(changes.get()?.n).toBe(before + 1);
 			queue.enqueueNormalized({ ...item, url: "https://example.com/d" });
 			const pending = crawlQueue.listPending(id);
@@ -565,7 +567,8 @@ catch(error){if(!(error instanceof DatabaseOwnershipError))throw error;}`,
 			]);
 			const recovered = new CrawlQueue(
 				options,
-				new CrawlState(options, { initialDomainStates: crawlDomainState.listByCrawlId(id) }),
+				new CrawlState(options),
+				new HostSchedule(options.crawlDelay, { records: crawlDomainState.listByCrawlId(id) }),
 				persistence,
 			);
 			recovered.restore(pending);

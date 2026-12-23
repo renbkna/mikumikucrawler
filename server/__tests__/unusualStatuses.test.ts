@@ -32,7 +32,7 @@ test.each([
 	});
 	const id = crypto.randomUUID();
 	site.manager.create(id, crawlOptions({ respectRobots: false, maxConcurrentRequests: 1 }));
-	expect(await ended(site.storage, id)).toMatchObject({
+	expect(await ended(site, id)).toMatchObject({
 		status: "completed",
 		stopReason: null,
 		counters: { successCount: 2, failureCount: 1 },

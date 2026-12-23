@@ -1,0 +1,190 @@
+import { DOMAIN_DELAY_CONSTANTS } from "../../constants.js";
+import { isRateLimitedStatus, shouldAdaptDomainDelay } from "./httpStatusPolicy.js";
+import { isCanonicalDomainBudgetKey } from "./UrlPolicy.js";
+
+/** What a resumed crawl has to know about a hostname. */
+export interface DomainStateRecord {
+	delayKey: string;
+	delayMs: number;
+	nextAllowedAt: number;
+}
+
+interface HostClock {
+	/** The least time between two requests. */
+	readonly delayMs: number;
+	/** When the queue may start another page, which can still have to prepare its request. */
+	readonly startAt: number;
+	readonly lastLeftAt: number;
+	/** The server asked for no requests before this. */
+	readonly closedUntil: number;
+}
+
+export type Departure =
+	{ type: "left" } | { type: "wait"; waitMs: number } | { type: "closed"; until: number };
+
+/** A request that is ready to go and stands in line for its hostname. Dispose it to give up. */
+export interface HostRequest extends Disposable {
+	readonly host: string;
+	tryLeave(now?: number): Departure;
+}
+
+interface HostScheduleOptions {
+	records?: readonly DomainStateRecord[];
+	onChanged?: (record: DomainStateRecord) => void;
+	/** A line ended before or after its estimated time, so pages of its host may start again. */
+	onLineCleared?: () => void;
+}
+
+/**
+ * Decides when a request may leave for a hostname. The page delay is a promise about requests
+ * on the wire, and preparing one can take longer than the delay, for example to look up
+ * robots.txt or to open a browser page. So the queue only paces how pages start, and every
+ * document request asks again when it is ready to go.
+ */
+export class HostSchedule {
+	private readonly clocks = new Map<string, HostClock>();
+	private readonly lines = new Map<string, Set<HostRequest>>();
+	private readonly onChanged: HostScheduleOptions["onChanged"];
+	private readonly onLineCleared: HostScheduleOptions["onLineCleared"];
+
+	constructor(
+		private readonly pageDelayMs: number,
+		{ records = [], onChanged, onLineCleared }: HostScheduleOptions = {},
+	) {
+		this.onChanged = onChanged;
+		this.onLineCleared = onLineCleared;
+		for (const { delayKey, delayMs, nextAllowedAt } of records) {
+			const savedDelayMs = requireDelay(delayMs);
+			if (!Number.isSafeInteger(nextAllowedAt) || nextAllowedAt < 0) {
+				throw new Error(`Invalid persisted next-allowed timestamp for ${delayKey}`);
+			}
+			if (this.clocks.has(delayKey) || !isCanonicalDomainBudgetKey(delayKey)) {
+				throw new Error(`Invalid or duplicate persisted hostname: ${delayKey}`);
+			}
+			this.clocks.set(delayKey, {
+				delayMs: Math.max(savedDelayMs, pageDelayMs),
+				startAt: nextAllowedAt,
+				lastLeftAt: Number.NEGATIVE_INFINITY,
+				closedUntil: nextAllowedAt,
+			});
+		}
+	}
+
+	getDelay(host: string): number {
+		return this.clock(host).delayMs;
+	}
+
+	/** Zero unless the server closed the host for a while. */
+	closedUntil(host: string): number {
+		return this.clock(host).closedUntil;
+	}
+
+	/** Re-reading cached robots rules must neither restart a wait nor undo backoff. */
+	setDelay(host: string, delayMs: number, now = Date.now()): void {
+		const delay = requireDelay(delayMs);
+		const known = this.clocks.get(host);
+		if (known && delay <= known.delayMs) return;
+		const raised = Math.max(delay, this.pageDelayMs);
+		this.update(host, { delayMs: raised, startAt: now + raised });
+	}
+
+	/** The recurring delay after a refusal is bounded. A one-off server deadline can be later. */
+	backOff(host: string, statusCode: number, retryAfterMs?: number, now = Date.now()): void {
+		if (!shouldAdaptDomainDelay(statusCode)) return;
+		const current = this.getDelay(host);
+		const requested = isRateLimitedStatus(statusCode) ? retryAfterMs : undefined;
+		const delayMs = requireDelay(
+			Math.min(Math.max(current, requested ?? current * 2), DOMAIN_DELAY_CONSTANTS.MAX_MS),
+		);
+		const deadlineMs = Number.isSafeInteger(retryAfterMs) ? (retryAfterMs ?? 0) : 0;
+		const closedUntil = now + Math.max(delayMs, deadlineMs);
+		this.update(host, { delayMs, startAt: closedUntil, closedUntil });
+	}
+
+	/**
+	 * Starts a page of this host and returns zero, or returns how long the queue should wait.
+	 * Requests that are already in line go first.
+	 */
+	tryStart(host: string, now = Date.now()): number {
+		const clock = this.clock(host);
+		const waiting = this.lines.get(host)?.size;
+		if (waiting) return Math.max(timeUntilTurn(clock, waiting, now), clock.startAt - now);
+		if (clock.startAt > now) return clock.startAt - now;
+		// Nothing left yet, so there is nothing a resumed crawl would have to remember.
+		this.clocks.set(host, { ...clock, startAt: now + clock.delayMs });
+		return 0;
+	}
+
+	/** Puts a request in line that took `preparedMs` to get ready after its page was started. */
+	enter(host: string, preparedMs = 0): HostRequest {
+		const line = this.lines.get(host) ?? new Set<HostRequest>();
+		const giveUp = () => {
+			if (!line.delete(request) || line.size > 0) return;
+			this.lines.delete(host);
+			this.onLineCleared?.();
+		};
+		const request: HostRequest = {
+			host,
+			tryLeave: (now = Date.now()) => {
+				const clock = this.clock(host);
+				if (clock.closedUntil > now) return { type: "closed", until: clock.closedUntil };
+				const ahead = [...line].indexOf(request);
+				if (ahead < 0) throw new Error(`Request to ${host} is no longer in line`);
+				const waitMs = timeUntilTurn(clock, ahead, now);
+				if (waitMs > 0) return { type: "wait", waitMs };
+				// The next page should be ready when its turn comes, if it takes as long as this one.
+				this.update(host, { lastLeftAt: now, startAt: now + clock.delayMs - preparedMs });
+				giveUp();
+				return { type: "left" };
+			},
+			[Symbol.dispose]: giveUp,
+		};
+		line.add(request);
+		this.lines.set(host, line);
+		return request;
+	}
+
+	private clock(host: string): HostClock {
+		return (
+			this.clocks.get(host) ?? {
+				delayMs: this.pageDelayMs,
+				startAt: 0,
+				lastLeftAt: Number.NEGATIVE_INFINITY,
+				closedUntil: 0,
+			}
+		);
+	}
+
+	/** Times only move forward, and nothing changes unless the record was saved. */
+	private update(host: string, change: Partial<HostClock>): void {
+		const current = this.clock(host);
+		const next = {
+			...current,
+			...change,
+			startAt: Math.max(current.startAt, change.startAt ?? 0),
+			closedUntil: Math.max(current.closedUntil, change.closedUntil ?? 0),
+		};
+		this.onChanged?.(
+			Object.freeze({
+				delayKey: host,
+				delayMs: next.delayMs,
+				nextAllowedAt: Math.max(next.startAt, next.lastLeftAt + next.delayMs),
+			}),
+		);
+		this.clocks.set(host, next);
+	}
+}
+
+function timeUntilTurn({ lastLeftAt, delayMs }: HostClock, ahead: number, now: number): number {
+	const waitMs = Math.max(lastLeftAt + delayMs - now, 0) + ahead * delayMs;
+	return ahead > 0 ? Math.max(waitMs, 1) : waitMs;
+}
+
+function requireDelay(delayMs: number): number {
+	if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > DOMAIN_DELAY_CONSTANTS.MAX_MS) {
+		throw new Error(
+			`Domain delay must be finite and between 0 and ${DOMAIN_DELAY_CONSTANTS.MAX_MS}ms`,
+		);
+	}
+	return Math.ceil(delayMs);
+}

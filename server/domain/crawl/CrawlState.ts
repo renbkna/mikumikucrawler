@@ -5,7 +5,6 @@ import type {
 } from "../../../shared/contracts/index.js";
 import { createEmptyCrawlCounters, isCrawlCounters } from "../../../shared/contracts/index.js";
 import type { QueueStats } from "../../../shared/contracts/pageData.js";
-import { DOMAIN_DELAY_CONSTANTS } from "../../constants.js";
 import { CountMap } from "../../utils/CountMap.js";
 import {
 	type CommittedTerminal,
@@ -13,7 +12,7 @@ import {
 	type TerminalOutcome,
 	type TerminalRecord,
 } from "./completion.js";
-import { shouldAdaptDomainDelay } from "./httpStatusPolicy.js";
+import type { Departure, HostRequest } from "./HostSchedule.js";
 import { getCrawlUrlIdentity, isCanonicalDomainBudgetKey } from "./UrlPolicy.js";
 
 const FAILURE_CIRCUIT_BREAKER_THRESHOLD = 20;
@@ -21,9 +20,7 @@ const FAILURE_CIRCUIT_BREAKER_THRESHOLD = 20;
 interface CrawlStateRestore {
 	/** Durable counters of a resumed crawl; a new crawl starts from zero. */
 	initialCounters?: CrawlCounters;
-	initialDomainStates?: DomainStateRecord[];
 	startedAtMs?: number;
-	onDomainStateChanged?: (record: DomainStateRecord) => void;
 }
 
 interface QueueSnapshot {
@@ -31,16 +28,9 @@ interface QueueSnapshot {
 	queueLength: number;
 }
 
-export interface DomainStateRecord {
-	delayKey: string;
-	delayMs: number;
-	nextAllowedAt: number;
-}
-
 export class CrawlState {
 	private readonly terminalUrls = new Set<string>();
 	private readonly pendingDomains = new Map<string, string>();
-	private readonly domains = new Map<string, DomainStateRecord>();
 	private readonly domainPageCounts = new CountMap<string>();
 	private readonly domainAdmissionCounts = new CountMap<string>();
 	private readonly redirectReservations = new Map<string, string>();
@@ -49,57 +39,34 @@ export class CrawlState {
 
 	private readonly counters: CrawlCounters;
 	private requestedStopReason: string | null = null;
+	private readonly stopController = new AbortController();
 
 	get stopReason(): string | null {
 		return this.requestedStopReason;
 	}
 
 	private readonly startedAtMs: number;
-	private readonly onDomainStateChanged: CrawlStateRestore["onDomainStateChanged"];
 
 	constructor(
 		private readonly options: CrawlOptions,
-		{
-			initialCounters,
-			initialDomainStates = [],
-			startedAtMs = Date.now(),
-			onDomainStateChanged,
-		}: CrawlStateRestore = {},
+		{ initialCounters, startedAtMs = Date.now() }: CrawlStateRestore = {},
 	) {
 		this.startedAtMs = startedAtMs;
-		this.onDomainStateChanged = onDomainStateChanged;
 		if (initialCounters !== undefined && !isCrawlCounters(initialCounters)) {
 			throw new Error("Cannot restore crawl state from invalid counters");
 		}
 		this.counters = initialCounters ? { ...initialCounters } : createEmptyCrawlCounters();
 		if (this.counters.pagesScanned > options.maxPages)
 			throw new Error("Persisted counters exceed the crawl page budget");
-		for (const record of initialDomainStates) {
-			const delayMs = this.requireDomainDelay(record.delayMs);
-			if (!Number.isSafeInteger(record.nextAllowedAt) || record.nextAllowedAt < 0) {
-				throw new Error(`Invalid persisted next-allowed timestamp for ${record.delayKey}`);
-			}
-			if (this.domains.has(record.delayKey) || !isCanonicalDomainBudgetKey(record.delayKey)) {
-				throw new Error(`Invalid or duplicate persisted hostname: ${record.delayKey}`);
-			}
-			this.domains.set(record.delayKey, {
-				...record,
-				delayMs: Math.max(delayMs, this.options.crawlDelay),
-			});
-		}
 	}
 
-	private requireDomainDelay(delayMs: number): number {
-		if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > DOMAIN_DELAY_CONSTANTS.MAX_MS) {
-			throw new Error(
-				`Domain delay must be finite and between 0 and ${DOMAIN_DELAY_CONSTANTS.MAX_MS}ms`,
-			);
-		}
-		return Math.ceil(delayMs);
+	/** Aborts when the crawl has to end early, also while active pages may still finish. */
+	get stopSignal(): AbortSignal {
+		return this.stopController.signal;
 	}
 
 	get isStopRequested(): boolean {
-		return this.requestedStopReason !== null;
+		return this.stopSignal.aborted;
 	}
 
 	hasPageCapacity(): boolean {
@@ -195,12 +162,12 @@ export class CrawlState {
 		this.restoreDomainAdmission(domain);
 	}
 
-	// Until dispatch, a timeout charges the last host contacted. Keep its slot reserved.
-	tryDispatchRedirect(
-		url: string,
-		domain: string,
-		now = Date.now(),
-	): { type: "ready" } | { type: "full" } | { type: "wait"; waitMs: number } {
+	/**
+	 * Charges the budget of the request's host and takes its turn there, or changes nothing.
+	 * Until it leaves, a failure still charges the last host contacted, so that slot stays reserved.
+	 */
+	tryDispatch(url: string, request: HostRequest, now = Date.now()): Departure | { type: "full" } {
+		const domain = request.host;
 		const source = this.requirePendingAdmission(url);
 		const current = this.redirectReservations.get(url);
 		const needsSlot = domain !== source && domain !== current;
@@ -210,9 +177,8 @@ export class CrawlState {
 			this.domainOccupancy(domain) >= this.options.maxPagesPerDomain
 		)
 			return { type: "full" };
-		const waitMs = this.timeUntilDomainReady(domain, now);
-		if (waitMs > 0) return { type: "wait", waitMs };
-		this.reserveDomain(domain, now);
+		const departure = request.tryLeave(now);
+		if (departure.type !== "left") return departure;
 		if (current !== domain) {
 			this.releaseRedirectReservation(url);
 			if (domain !== source) {
@@ -220,7 +186,7 @@ export class CrawlState {
 				this.redirectReservationCounts.increment(domain);
 			}
 		}
-		return { type: "ready" };
+		return departure;
 	}
 
 	/** Release attempt-scoped reservations while retaining the queued admission for retry/resume. */
@@ -245,58 +211,7 @@ export class CrawlState {
 	requestStop(reason: string, options: { overrideReason?: boolean } = {}): void {
 		this.requestedStopReason =
 			options.overrideReason || this.stopReason === null ? reason : this.stopReason;
-	}
-
-	/** Re-reading cached robots rules must neither restart a wait nor undo backoff. */
-	setDomainDelay(domain: string, delayMs: number, now = Date.now()): void {
-		const delay = this.requireDomainDelay(delayMs);
-		const current = this.domains.get(domain);
-		if (current && delay <= current.delayMs) return;
-		this.updateDomain(domain, Math.max(delay, this.options.crawlDelay), now);
-	}
-
-	getDomainDelay(domain: string): number {
-		return this.domains.get(domain)?.delayMs ?? this.options.crawlDelay;
-	}
-
-	timeUntilDomainReady(domain: string, now = Date.now()): number {
-		return Math.max((this.domains.get(domain)?.nextAllowedAt ?? 0) - now, 0);
-	}
-
-	reserveDomain(domain: string, now = Date.now()): void {
-		this.updateDomain(domain, this.getDomainDelay(domain), now);
-	}
-
-	private updateDomain(delayKey: string, delayMs: number, now: number, minimumWaitMs = 0): void {
-		const nextAllowedAt = Math.max(
-			this.domains.get(delayKey)?.nextAllowedAt ?? 0,
-			now + Math.max(delayMs, minimumWaitMs),
-		);
-		const record = Object.freeze({ delayKey, delayMs, nextAllowedAt });
-		this.onDomainStateChanged?.(record);
-		this.domains.set(delayKey, record);
-	}
-
-	adaptDomainDelay(domain: string, statusCode: number, retryAfterMs?: number): void {
-		if (!shouldAdaptDomainDelay(statusCode)) {
-			return;
-		}
-
-		const currentDelay = this.getDomainDelay(domain);
-		const proposedDelay =
-			statusCode === 403
-				? Math.max(currentDelay * 2, this.options.crawlDelay)
-				: Math.max(currentDelay, retryAfterMs ?? currentDelay * 2);
-		const nextDelay = Number.isFinite(proposedDelay)
-			? Math.min(proposedDelay, DOMAIN_DELAY_CONSTANTS.MAX_MS)
-			: DOMAIN_DELAY_CONSTANTS.MAX_MS;
-		// The recurring delay is bounded. A one-off server deadline can be later.
-		this.updateDomain(
-			domain,
-			this.requireDomainDelay(nextDelay),
-			Date.now(),
-			Number.isSafeInteger(retryAfterMs) ? retryAfterMs : undefined,
-		);
+		this.stopController.abort();
 	}
 
 	/** A zero per-domain limit means domains are unbudgeted. */

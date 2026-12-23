@@ -6,10 +6,15 @@ import type {
 } from "../../../shared/contracts/index.js";
 import { documentKind } from "../../../shared/documentKind.js";
 import type { Logger } from "../../config/logging.js";
-import { CRAWL_QUEUE_CONSTANTS, DOMAIN_DELAY_CONSTANTS, RETRY_CONSTANTS } from "../../constants.js";
+import {
+	CRAWL_QUEUE_CONSTANTS,
+	DOMAIN_DELAY_CONSTANTS,
+	RETRY_CONSTANTS,
+	TIMEOUT_CONSTANTS,
+} from "../../constants.js";
 import { OutboundPolicyError } from "../../outbound/HttpClient.js";
 import { processContent } from "../../processors/ContentProcessor.js";
-import { OperationTimeoutError, runWithTimeout } from "../../utils/timeout.js";
+import { AcquisitionDeadline } from "./AcquisitionDeadline.js";
 import {
 	admitDiscoveredLinks,
 	type CrawlAdmissionQueue,
@@ -21,22 +26,19 @@ import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
 import type { CrawlState } from "./CrawlState.js";
 import type { Acquisition, NonPageCompletion, PageSuccess } from "./completion.js";
 import type { FetchService } from "./FetchService.js";
+import type { HostSchedule } from "./HostSchedule.js";
 import { recordableStatus } from "./httpStatusPolicy.js";
 import { hasUsablePageContent, isClientErrorShell, isSoft404 } from "./PageDecisionPolicy.js";
 import { buildPageResult } from "./PageResultBuilder.js";
-import type { DestinationAuthorizer } from "./rendering/contracts.js";
+import type { DocumentNavigation } from "./rendering/contracts.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 type PagePipelineState = CrawlAdmissionState &
 	Pick<
 		CrawlState,
-		| "adaptDomainDelay"
-		| "hasPageCapacity"
-		| "hasVisited"
-		| "isDomainBudgetExceeded"
-		| "tryDispatchRedirect"
+		"hasPageCapacity" | "hasVisited" | "isDomainBudgetExceeded" | "stopSignal" | "tryDispatch"
 	>;
-type PagePipelineQueue = CrawlAdmissionQueue & Pick<CrawlQueue, "tryScheduleRetry">;
+type PagePipelineQueue = CrawlAdmissionQueue & Pick<CrawlQueue, "tryScheduleRetry" | "postpone">;
 type PageFetcher = Pick<FetchService, "fetch">;
 
 interface EventSink {
@@ -46,6 +48,7 @@ interface EventSink {
 export interface PagePipelineDependencies {
 	options: CrawlOptions;
 	state: PagePipelineState;
+	hosts: HostSchedule;
 	queue: PagePipelineQueue;
 	fetchService: PageFetcher;
 	robotsService: RobotsPolicyEvaluator;
@@ -56,9 +59,21 @@ export interface PagePipelineDependencies {
 	itemTimeoutMs?: number;
 }
 
-interface AttemptContext extends Acquisition {
+interface Attempt extends Acquisition {
 	chargedDomain: string;
 	destination: string;
+	readonly startedAt: number;
+	/** Whether any request of this attempt left. */
+	contacted: boolean;
+	readonly deadline: AcquisitionDeadline;
+}
+
+/** Ends an attempt whose turn will not come soon. Its page goes back to the queue untried. */
+class AttemptPostponed extends Error {
+	constructor(readonly availableAt?: number) {
+		super("The page gave up its turn");
+		this.name = "AttemptPostponed";
+	}
 }
 
 type AttemptResult = NonPageCompletion | (PageSuccess & { eventPayload: CrawlPageData });
@@ -70,6 +85,15 @@ function retryDelayMs(result: { retryAfterMs?: number }, retries: number): numbe
 		result.retryAfterMs ??
 		Math.min(RETRY_CONSTANTS.BASE_DELAY * 2 ** retries, RETRY_CONSTANTS.MAX_DELAY)
 	);
+}
+
+/**
+ * Waiting saves the requests that led to this one from being sent again. A page that sent none
+ * loses nothing by going back, and would keep a job and a browser page from others meanwhile.
+ */
+function isWorthWaiting(waitMs: number, closed: boolean, contacted: boolean, delayMs: number) {
+	if (contacted) return !closed || waitMs <= DOMAIN_DELAY_CONSTANTS.MAX_MS;
+	return !closed && waitMs <= Math.max(delayMs, TIMEOUT_CONSTANTS.DOCUMENT_FETCH);
 }
 
 function requireCrawlUrlIdentity(url: string): CrawlUrlIdentity {
@@ -96,58 +120,101 @@ export class PagePipeline {
 		return { outcome, chargedDomain, reason: message, effectiveUrl: null };
 	}
 
-	private createDestinationAuthorizer(
+	private createNavigation(
 		item: QueueItem,
-		sourceIdentity: CrawlUrlIdentity,
-		context: AttemptContext,
-	): DestinationAuthorizer {
-		const { options, state } = this.deps;
-		return async (destinationUrl, signal) => {
-			const destination = getCrawlUrlIdentity(destinationUrl);
-			if ("error" in destination) {
-				throw new OutboundPolicyError("crawl-policy", destination.error);
-			}
-			if (!options.followExternalLinks && destination.originKey !== sourceIdentity.originKey) {
-				throw new OutboundPolicyError(
-					"crawl-policy",
-					`Cross-origin document navigation requires external links enabled: ${destinationUrl}`,
-				);
-			}
-
-			const robots = await evaluateRobotsGate(this.deps, destination, signal);
-			if (robots.type === "blocked") {
-				throw new OutboundPolicyError("crawl-policy", robots.reason);
-			}
-			if (robots.type === "disallowed") {
-				throw new OutboundPolicyError(
-					"crawl-policy",
-					`Document destination is disallowed by robots.txt: ${destinationUrl}`,
-				);
-			}
-			if (robots.type === "unavailable") {
-				this.deps.eventSink.log(
-					`[Robots] Continuing because document-destination robots.txt is unavailable for ${destinationUrl}: ${robots.reason}`,
-				);
-			}
-
-			while (true) {
-				signal?.throwIfAborted();
-				const dispatch = state.tryDispatchRedirect(item.url, destination.domainBudgetKey);
-				if (dispatch.type === "ready") break;
-				if (dispatch.type === "full")
-					throw new OutboundPolicyError(
-						"crawl-policy",
-						`Document destination domain budget exhausted: ${destination.domainBudgetKey}`,
-					);
-				await sleep(
-					Math.min(dispatch.waitMs, DOMAIN_DELAY_CONSTANTS.MAX_MS),
-					undefined,
-					signal ? { signal } : undefined,
-				);
-			}
-			context.chargedDomain = destination.domainBudgetKey;
-			context.destination = destination.canonicalUrl;
+		source: CrawlUrlIdentity,
+		attempt: Attempt,
+	): DocumentNavigation {
+		return {
+			onRedirect(url) {
+				attempt.redirectUrl = url;
+			},
+			authorize: async (url, signal = attempt.deadline.signal) => {
+				const destination = getCrawlUrlIdentity(url);
+				if ("error" in destination) {
+					throw new OutboundPolicyError("crawl-policy", destination.error);
+				}
+				// The queued page itself was checked before the attempt began to fetch it.
+				if (attempt.contacted) await this.checkDestination(source, destination, url, signal);
+				await this.takeTurn(item, attempt, destination.domainBudgetKey, signal);
+				attempt.contacted = true;
+				attempt.chargedDomain = destination.domainBudgetKey;
+				attempt.destination = destination.canonicalUrl;
+			},
 		};
+	}
+
+	private async checkDestination(
+		source: CrawlUrlIdentity,
+		destination: CrawlUrlIdentity,
+		url: string,
+		signal: AbortSignal,
+	): Promise<void> {
+		if (!this.deps.options.followExternalLinks && destination.originKey !== source.originKey) {
+			throw new OutboundPolicyError(
+				"crawl-policy",
+				`Cross-origin document navigation requires external links enabled: ${url}`,
+			);
+		}
+		const robots = await evaluateRobotsGate(this.deps, destination, signal);
+		if (robots.type === "blocked") {
+			throw new OutboundPolicyError("crawl-policy", robots.reason);
+		}
+		if (robots.type === "disallowed") {
+			throw new OutboundPolicyError(
+				"crawl-policy",
+				`Document destination is disallowed by robots.txt: ${url}`,
+			);
+		}
+		if (robots.type === "unavailable") {
+			this.deps.eventSink.log(
+				`[Robots] Continuing because document-destination robots.txt is unavailable for ${url}: ${robots.reason}`,
+			);
+		}
+	}
+
+	/** Resolves in the moment the request may leave, however long others are in front of it. */
+	private async takeTurn(
+		item: QueueItem,
+		attempt: Attempt,
+		host: string,
+		signal: AbortSignal,
+	): Promise<void> {
+		const { state, hosts } = this.deps;
+		// Only the first request of a page was paced by the queue when the page started.
+		using request = hosts.enter(host, attempt.contacted ? 0 : Date.now() - attempt.startedAt);
+		for (;;) {
+			signal.throwIfAborted();
+			const dispatch = state.tryDispatch(item.url, request);
+			if (dispatch.type === "left") return;
+			if (dispatch.type === "full") {
+				throw new OutboundPolicyError(
+					"crawl-policy",
+					`Document destination domain budget exhausted: ${host}`,
+				);
+			}
+			if (state.stopSignal.aborted) throw this.postpone(attempt);
+			const closed = dispatch.type === "closed";
+			const waitMs = closed ? dispatch.until - Date.now() : dispatch.waitMs;
+			if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host))) {
+				if (!closed) throw this.postpone(attempt);
+				this.deps.eventSink.log(
+					`[Crawler] Postponed: ${item.url} — ${host} asked to wait ${Math.ceil(waitMs / 1000)}s`,
+				);
+				throw this.postpone(attempt, dispatch.until);
+			}
+			const wake = AbortSignal.any([signal, state.stopSignal]);
+			await attempt.deadline.suspend(() =>
+				sleep(waitMs, undefined, { signal: wake }).catch(() => undefined),
+			);
+		}
+	}
+
+	/** Cancels the whole attempt, because its transport may be waiting on more than this request. */
+	private postpone(attempt: Attempt, availableAt?: number): AttemptPostponed {
+		const reason = new AttemptPostponed(availableAt);
+		attempt.deadline.cancel(reason);
+		return reason;
 	}
 
 	async process(item: QueueItem, signal?: AbortSignal): Promise<PageProcessResult> {
@@ -155,36 +222,44 @@ export class PagePipeline {
 		if (this.deps.state.hasVisited(item.url)) {
 			throw new Error(`Queued URL is already terminal: ${item.url}`);
 		}
-		const context: AttemptContext = {
+		using deadline = new AcquisitionDeadline(this.itemTimeoutMs, signal);
+		const attempt: Attempt = {
 			chargedDomain: item.domain,
 			destination: item.url,
 			redirectUrl: item.redirectUrl ?? null,
 			statusCode: null,
 			responseMs: null,
+			startedAt: Date.now(),
+			contacted: false,
+			deadline,
 		};
-		const result = await this.runAttempt(item, context, signal);
+		const result = await this.runAttempt(item, attempt, signal).finally(() =>
+			// A page script can still be asking for its turn when its page is done.
+			deadline.cancel(new Error(`Finished ${item.url}`)),
+		);
 		if (result.outcome === "rescheduled") return result;
-		const { statusCode, responseMs, redirectUrl } = context;
+		const { statusCode, responseMs, redirectUrl } = attempt;
 		return { ...result, statusCode, responseMs, redirectUrl };
 	}
 
 	private async runAttempt(
 		item: QueueItem,
-		context: AttemptContext,
+		attempt: Attempt,
 		signal?: AbortSignal,
 	): Promise<AttemptResult | Retry> {
+		const { deadline } = attempt;
 		try {
-			return await runWithTimeout({
-				timeoutMs: this.itemTimeoutMs,
-				operationName: `Processing ${item.url}`,
-				...(signal ? { signal } : {}),
-				run: (attemptSignal) => this.processAttempt(item, attemptSignal, context),
-			});
+			return await this.processAttempt(item, attempt);
 		} catch (error) {
 			signal?.throwIfAborted();
-			if (!(error instanceof OperationTimeoutError)) throw error;
+			const { reason } = deadline.signal;
+			if (reason instanceof AttemptPostponed) {
+				this.deps.queue.postpone(item, reason.availableAt);
+				return { outcome: "rescheduled" };
+			}
+			if (!deadline.expired) throw error;
 			const delayMs = retryDelayMs({}, item.retries);
-			if (this.deps.queue.tryScheduleRetry(item, delayMs, context.redirectUrl)) {
+			if (this.deps.queue.tryScheduleRetry(item, delayMs, attempt.redirectUrl)) {
 				this.deps.eventSink.log(
 					`[Crawler] Processing timeout: ${item.url} — retrying in ${Math.round(delayMs / 1000)}s`,
 				);
@@ -192,19 +267,16 @@ export class PagePipeline {
 			}
 			return this.finishWithoutPage(
 				"failure",
-				context.chargedDomain,
+				attempt.chargedDomain,
 				`[Crawler] Processing timeout terminal failure: ${item.url}`,
 				"error",
 			);
 		}
 	}
 
-	private async processAttempt(
-		item: QueueItem,
-		signal: AbortSignal,
-		context: AttemptContext,
-	): Promise<AttemptResult | Retry> {
-		const { options, state, queue, eventSink } = this.deps;
+	private async processAttempt(item: QueueItem, attempt: Attempt): Promise<AttemptResult | Retry> {
+		const { options, state, hosts, queue, eventSink } = this.deps;
+		const { signal } = attempt.deadline;
 		signal.throwIfAborted();
 		if (!state.hasPageCapacity()) {
 			return this.finishWithoutPage("skip", null, `[Limit] Max pages reached: ${item.url}`);
@@ -237,16 +309,11 @@ export class PagePipeline {
 
 		const started = performance.now();
 		const fetchResult = await this.deps.fetchService
-			.fetch(item.url, signal, {
-				authorize: this.createDestinationAuthorizer(item, identity, context),
-				onRedirect(url) {
-					context.redirectUrl = url;
-				},
-			})
+			.fetch(item.url, signal, this.createNavigation(item, identity, attempt))
 			.finally(() => {
-				context.responseMs = Math.round(performance.now() - started);
+				attempt.responseMs = Math.round(performance.now() - started);
 			});
-		context.statusCode = recordableStatus(fetchResult.statusCode);
+		attempt.statusCode = recordableStatus(fetchResult.statusCode);
 		const releasePdfWork = fetchResult.type === "success" ? fetchResult.releasePdfWork : undefined;
 		try {
 			const terminal = (
@@ -256,7 +323,7 @@ export class PagePipeline {
 			) => ({
 				...this.finishWithoutPage(
 					outcome,
-					context.chargedDomain,
+					attempt.chargedDomain,
 					message,
 					outcome === "failure" ? "error" : undefined,
 				),
@@ -265,7 +332,7 @@ export class PagePipeline {
 					fetchResult.type === "success"
 						? fetchResult.effectiveUrl
 						: fetchResult.statusCode
-							? context.destination
+							? attempt.destination
 							: null,
 			});
 			signal.throwIfAborted();
@@ -277,8 +344,8 @@ export class PagePipeline {
 							? "Response interrupted"
 							: "Transient failure";
 				const delayMs = retryDelayMs(fetchResult, item.retries);
-				state.adaptDomainDelay(context.chargedDomain, fetchResult.statusCode, delayMs);
-				if (!signal.aborted && queue.tryScheduleRetry(item, delayMs, context.redirectUrl)) {
+				hosts.backOff(attempt.chargedDomain, fetchResult.statusCode, delayMs);
+				if (!signal.aborted && queue.tryScheduleRetry(item, delayMs, attempt.redirectUrl)) {
 					eventSink.log(
 						`[Crawler] ${label}: ${item.url} — retrying in ${Math.round(delayMs / 1000)}s`,
 					);
@@ -293,7 +360,7 @@ export class PagePipeline {
 			}
 
 			if (fetchResult.type === "permanentFailure" || fetchResult.type === "blocked") {
-				state.adaptDomainDelay(context.chargedDomain, fetchResult.statusCode);
+				hosts.backOff(attempt.chargedDomain, fetchResult.statusCode);
 				if (fetchResult.type === "blocked" && fetchResult.reason) {
 					return terminal("failure", fetchResult.reason, `[Crawler] ${fetchResult.reason}`);
 				}
@@ -372,7 +439,7 @@ export class PagePipeline {
 			eventSink.log(`[Crawler] Crawled ${item.url}`, "success");
 			return {
 				outcome: "success",
-				chargedDomain: context.chargedDomain,
+				chargedDomain: attempt.chargedDomain,
 				page: pageResult.pageData,
 				eventPayload: pageResult.eventPayload,
 			};

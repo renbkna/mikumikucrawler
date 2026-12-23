@@ -33,7 +33,10 @@ test("a resumed crawl is shown running when only the answer was lost", async () 
 	await withServedController(routes, async (page, { manager, storage }) => {
 		const id = crypto.randomUUID();
 		storage.repos.crawlRuns.createRun(id, crawlOptions());
-		storage.repos.crawlRuns.transition(id, "paused", { stopReason: "Pause requested" });
+		storage.repos.crawlRuns.transition(id, "paused", {
+			stopReason: "Pause requested",
+			eventSequence: 0,
+		});
 		await loseNextResponse(page, "**/resume");
 		try {
 			const resumed = await page.evaluate(`c.resumeCrawl(${JSON.stringify(id)})`);
@@ -64,7 +67,10 @@ test.each([
 	await withServedController(routes, async (page, { manager, storage }) => {
 		const id = crypto.randomUUID();
 		storage.repos.crawlRuns.createRun(id, crawlOptions());
-		storage.repos.crawlRuns.transition(id, "paused", { stopReason: "Pause requested" });
+		storage.repos.crawlRuns.transition(id, "paused", {
+			stopReason: "Pause requested",
+			eventSequence: 0,
+		});
 		await page.evaluate(`window.id = ${JSON.stringify(id)}; c.refreshResumableSessions()`);
 		await page.waitForFunction("c.resumableSessions.length === 1");
 		await loseNextResponse(page, "**/resume");

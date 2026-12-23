@@ -13,6 +13,7 @@ import { CrawlQueue, type QueueItem } from "../domain/crawl/CrawlQueue.js";
 import { CrawlState } from "../domain/crawl/CrawlState.js";
 import { DynamicRenderer } from "../domain/crawl/DynamicRenderer.js";
 import { FetchService } from "../domain/crawl/FetchService.js";
+import { HostSchedule } from "../domain/crawl/HostSchedule.js";
 import { PagePipeline, type PageProcessResult } from "../domain/crawl/PagePipeline.js";
 import type { RobotsService } from "../domain/crawl/RobotsService.js";
 import type { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
@@ -81,10 +82,12 @@ export class CrawlRuntime {
 		this.sequence = initial.eventSequence;
 		this.state = new CrawlState(options, {
 			initialCounters: initial.counters,
-			initialDomainStates: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
 			...(startedAt === null ? {} : { startedAtMs: Date.parse(startedAt) }),
-			onDomainStateChanged: (record) =>
-				this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
+		});
+		const hosts = new HostSchedule(options.crawlDelay, {
+			records: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
+			onChanged: (record) => this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
+			onLineCleared: () => this.wakeScheduler?.(),
 		});
 		const seed = deps.allowLocalhostSeed ? { localSeedUrl: options.target } : {};
 		const transport = { logger: deps.logger, httpClient: deps.httpClient, ...seed };
@@ -111,6 +114,7 @@ export class CrawlRuntime {
 		this.queue = new CrawlQueue(
 			options,
 			this.state,
+			hosts,
 			{
 				enqueueMany: (items) =>
 					this.withStorage(() => deps.repos.crawlQueue.enqueueMany(id, items)),
@@ -122,6 +126,7 @@ export class CrawlRuntime {
 		this.pipeline = new PagePipeline({
 			options,
 			state: this.state,
+			hosts,
 			queue: this.queue,
 			fetchService,
 			robotsService: deps.robotsService,

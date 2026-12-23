@@ -2,6 +2,7 @@ import type { CrawlOptions } from "../../../shared/contracts/index.js";
 import type { ExtractedLink } from "../../types.js";
 import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
 import type { CrawlState } from "./CrawlState.js";
+import type { HostSchedule } from "./HostSchedule.js";
 import type { RobotsPolicy, RobotsService } from "./RobotsService.js";
 import {
 	type CrawlUrlIdentity,
@@ -9,16 +10,13 @@ import {
 	normalizeDiscoveredLink,
 } from "./UrlPolicy.js";
 
-export type CrawlAdmissionState = Pick<
-	CrawlState,
-	"remainingAdmissionCapacity" | "setDomainDelay" | "canAdmit"
->;
+export type CrawlAdmissionState = Pick<CrawlState, "remainingAdmissionCapacity" | "canAdmit">;
 export type CrawlAdmissionQueue = Pick<CrawlQueue, "enqueueNormalized">;
 export type RobotsPolicyEvaluator = Pick<RobotsService, "evaluateIdentity">;
 
-function applyDelay(state: Pick<CrawlState, "setDomainDelay">, policy: RobotsPolicy) {
+function applyDelay(hosts: Pick<HostSchedule, "setDelay">, policy: RobotsPolicy) {
 	if (policy.type === "allowed" && policy.crawlDelayMs !== undefined)
-		state.setDomainDelay(policy.delayKey, policy.crawlDelayMs);
+		hosts.setDelay(policy.delayKey, policy.crawlDelayMs);
 }
 
 /**
@@ -28,7 +26,7 @@ function applyDelay(state: Pick<CrawlState, "setDomainDelay">, policy: RobotsPol
 export async function evaluateRobotsGate(
 	context: {
 		options: Pick<CrawlOptions, "respectRobots">;
-		state: Pick<CrawlState, "setDomainDelay">;
+		hosts: Pick<HostSchedule, "setDelay">;
 		robotsService: RobotsPolicyEvaluator;
 	},
 	identity: CrawlUrlIdentity,
@@ -38,7 +36,7 @@ export async function evaluateRobotsGate(
 	if (!context.options.respectRobots) return { type: "allowed" } as const;
 	const policy = await context.robotsService.evaluateIdentity(identity, signal, evaluation);
 	signal?.throwIfAborted();
-	applyDelay(context.state, policy);
+	applyDelay(context.hosts, policy);
 	return policy;
 }
 
@@ -46,6 +44,7 @@ export async function admitDiscoveredLinks(
 	context: {
 		options: CrawlOptions;
 		state: CrawlAdmissionState;
+		hosts: Pick<HostSchedule, "setDelay">;
 		queue: CrawlAdmissionQueue;
 		robotsService: RobotsPolicyEvaluator;
 	},
@@ -76,7 +75,7 @@ export async function admitDiscoveredLinks(
 		for (const { identity, policy } of policies) {
 			if (policy?.type === "blocked" || policy?.type === "disallowed") continue;
 			if (!state.canAdmit(identity.canonicalUrl, identity.domainBudgetKey)) continue;
-			if (policy) applyDelay(state, policy);
+			if (policy) applyDelay(context.hosts, policy);
 			queue.enqueueNormalized({
 				url: identity.canonicalUrl,
 				domain: identity.domainBudgetKey,

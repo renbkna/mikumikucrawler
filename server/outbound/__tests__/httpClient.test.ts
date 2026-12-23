@@ -232,7 +232,7 @@ describe("outbound HTTP contract", () => {
 		expect(response.url).toBe("https://final.example/docs/");
 	});
 
-	test("returns an authorized absolute redirect for controlled browser navigation", async () => {
+	test("hands a redirect to a controlled browser, which then asks for the destination itself", async () => {
 		const resolver: Resolver = {
 			resolveHost: async () => ["93.184.216.34"],
 			assertPublicHostname: mock(async () => {}),
@@ -240,31 +240,55 @@ describe("outbound HTTP contract", () => {
 		const fetchMock = mock(
 			async () => new Response(null, { status: 302, headers: { location: "/final" } }),
 		);
-		const authorizeRedirect = mock(async () => {});
+		const authorize = mock(async (_url: string) => {});
 		const client = new PinnedHttpClient(resolver, fetchMock as unknown as typeof fetch);
 
 		const response = await client.fetch({
 			url: "https://example.com/start",
 			redirect: "manual",
-			authorizeRedirect,
+			authorize,
 		});
 
 		expect(response.status).toBe(302);
 		expect(response.url).toBe("https://example.com/start");
 		expect(response.headers.get("location")).toBe("https://example.com/final");
-		expect(authorizeRedirect).toHaveBeenCalledWith(
-			{
-				fromUrl: "https://example.com/start",
-				toUrl: "https://example.com/final",
-				statusCode: 302,
-				hopNumber: 1,
-			},
-			undefined,
-		);
+		expect(authorize.mock.calls.map(([url]) => url)).toEqual(["https://example.com/start"]);
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
-	test("authorizes every redirect before dispatching its destination", async () => {
+	test("asks for permission after the address lookup, so nothing delays an allowed request", async () => {
+		const events: string[] = [];
+		const resolver: Resolver = {
+			resolveHost: async (hostname) => {
+				events.push(`resolve ${hostname}`);
+				return ["93.184.216.34"];
+			},
+			assertPublicHostname: async () => {},
+		};
+		const client = new PinnedHttpClient(resolver, (async (_url: string, init: RequestInit) => {
+			const host = new Headers(init.headers).get("host");
+			events.push(`request ${host}`);
+			return host === "example.com"
+				? new Response(null, { status: 302, headers: { location: "https://other.example/" } })
+				: new Response("ok");
+		}) as unknown as typeof fetch);
+		await client.fetch({
+			url: "https://example.com/start",
+			authorize: (url) => {
+				events.push(`authorize ${url}`);
+			},
+		});
+		expect(events).toEqual([
+			"resolve example.com",
+			"authorize https://example.com/start",
+			"request example.com",
+			"resolve other.example",
+			"authorize https://other.example/",
+			"request other.example",
+		]);
+	});
+
+	test("a refused redirect destination gets no request", async () => {
 		const resolver: Resolver = {
 			resolveHost: async () => ["93.184.216.34"],
 			assertPublicHostname: async () => {},
@@ -279,8 +303,9 @@ describe("outbound HTTP contract", () => {
 		await expect(
 			client.fetch({
 				url: "https://example.com/start",
-				authorizeRedirect: ({ toUrl }) => {
-					throw new OutboundPolicyError("crawl-policy", `denied ${toUrl}`);
+				authorize: (url) => {
+					if (url === "https://other.example/")
+						throw new OutboundPolicyError("crawl-policy", `denied ${url}`);
 				},
 			}),
 		).rejects.toThrow("denied https://other.example/");

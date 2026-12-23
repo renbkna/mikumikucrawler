@@ -48,13 +48,6 @@ export function isOutboundPolicyError(error: unknown): error is OutboundPolicyEr
 	return error instanceof OutboundPolicyError;
 }
 
-interface RedirectHop {
-	fromUrl: string;
-	toUrl: string;
-	statusCode: number;
-	hopNumber: number;
-}
-
 /** Methods that carry a request body; only rendered pages' own scripts send them. */
 export type BodyMethod = "POST" | "PUT";
 
@@ -72,8 +65,11 @@ type HttpClientRequest = HttpClientRequestMethod & {
 	allowLocalhostOnInitialRequest?: boolean;
 	/** Observe a normalized HTTP Location independently of whether it can be followed. */
 	onRedirect?: (url: string) => void;
-	/** Must authorize a normalized, public redirect destination before it is requested. */
-	authorizeRedirect?: (hop: RedirectHop, signal?: AbortSignal) => Promise<void> | void;
+	/**
+	 * Asked for the first request and for each followed redirect, once the address passed the
+	 * network policy and right before the request leaves. It may refuse or take its time.
+	 */
+	authorize?: ((url: string, signal?: AbortSignal) => Promise<void> | void) | undefined;
 };
 
 /** Headers that describe a request body; a redirect that drops the body drops them too. */
@@ -215,6 +211,7 @@ export class PinnedHttpClient implements HttpClient {
 				allowLocalhost: redirectCount === 0 && request.allowLocalhostOnInitialRequest === true,
 				signal: request.signal,
 			});
+			await request.authorize?.(currentUrl, request.signal);
 
 			let response: Response | undefined;
 			let lastError: unknown;
@@ -277,15 +274,6 @@ export class PinnedHttpClient implements HttpClient {
 				validatedRedirectUrl = new URL(normalizedRedirectUrl);
 
 				await this.resolver.assertPublicHostname(validatedRedirectUrl.hostname, request.signal);
-				await request.authorizeRedirect?.(
-					{
-						fromUrl: currentUrl,
-						toUrl: normalizedRedirectUrl,
-						statusCode: response.status,
-						hopNumber: redirectCount + 1,
-					},
-					request.signal,
-				);
 			} catch (error) {
 				await disposeResponseBody(response);
 				throw error;

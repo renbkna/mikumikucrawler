@@ -319,9 +319,12 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("blocks an unauthorized client-side main-frame navigation before dispatch", async () => {
-		const fetch = mock(
-			async () => new Response("<html>ok</html>", { headers: { "content-type": "text/html" } }),
-		);
+		const sent: string[] = [];
+		const fetch: HttpClient["fetch"] = async ({ url, authorize }) => {
+			await authorize?.(url);
+			sent.push(url);
+			return new Response("<html>ok</html>", { headers: { "content-type": "text/html" } });
+		};
 		const authorizeDestination = mock(async (url: string) => {
 			if (url === "https://blocked.example/final") {
 				throw new OutboundPolicyError("crawl-policy", "destination denied");
@@ -340,8 +343,11 @@ describe("dynamic renderer network contract", () => {
 		});
 		await handler(blocked.route);
 
-		expect(authorizeDestination).toHaveBeenCalledWith("https://blocked.example/final", undefined);
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(authorizeDestination.mock.calls.map(([url]) => url)).toEqual([
+			"https://source.example/start",
+			"https://blocked.example/final",
+		]);
+		expect(sent).toEqual(["https://source.example/start"]);
 		expect(blocked.calls.abort).toHaveBeenCalledTimes(1);
 		expect(onDocumentResult).toHaveBeenLastCalledWith(
 			{
@@ -353,7 +359,7 @@ describe("dynamic renderer network contract", () => {
 		);
 	});
 
-	test("does not authorize an HTTP redirect destination twice when the browser follows it", async () => {
+	test("asks once for every document request, also when the browser follows a redirect", async () => {
 		const finalResponse = new Response("<html>final</html>", {
 			status: 451,
 			headers: {
@@ -362,13 +368,8 @@ describe("dynamic renderer network contract", () => {
 			},
 		});
 		const fetch = mock(async (request: Parameters<HttpClient["fetch"]>[0]) => {
+			await request.authorize?.(request.url);
 			if (request.url === "https://source.example/start") {
-				await request.authorizeRedirect?.({
-					fromUrl: request.url,
-					toUrl: "https://final.example/page",
-					statusCode: 302,
-					hopNumber: 1,
-				});
 				return new Response(null, {
 					status: 302,
 					headers: { location: "https://final.example/page" },
@@ -376,7 +377,7 @@ describe("dynamic renderer network contract", () => {
 			}
 			return finalResponse;
 		});
-		const authorizeDestination = mock(async () => undefined);
+		const authorizeDestination = mock(async (_url: string) => undefined);
 		const onDocumentResult = mock(() => undefined);
 		const handler = await captureRouteHandler({
 			httpClient: { fetch },
@@ -387,8 +388,10 @@ describe("dynamic renderer network contract", () => {
 		await handler(createRoute({ url: "https://source.example/start" }).route);
 		await handler(createRoute({ url: "https://final.example/page" }).route);
 
-		expect(authorizeDestination).toHaveBeenCalledTimes(1);
-		expect(authorizeDestination).toHaveBeenCalledWith("https://final.example/page", undefined);
+		expect(authorizeDestination.mock.calls.map(([url]) => url)).toEqual([
+			"https://source.example/start",
+			"https://final.example/page",
+		]);
 		expect(fetch).toHaveBeenCalledTimes(2);
 		expect(onDocumentResult).toHaveBeenLastCalledWith(
 			{ type: "raw", url: "https://final.example/page", response: finalResponse },
@@ -431,10 +434,10 @@ describe("dynamic renderer network contract", () => {
 
 	test("keeps iframe documents out of main-document policy and result ownership", async () => {
 		const childFrame = {} as Frame;
-		const fetch = mock(
-			async (_request: Parameters<HttpClient["fetch"]>[0]) =>
-				new Response("<html>frame</html>", { headers: { "content-type": "text/html" } }),
-		);
+		const fetch = mock(async (request: Parameters<HttpClient["fetch"]>[0]) => {
+			await request.authorize?.(request.url);
+			return new Response("<html>frame</html>", { headers: { "content-type": "text/html" } });
+		});
 		const authorizeDestination = mock(async () => undefined);
 		const onDocumentResult = mock(() => undefined);
 		const handler = await captureRouteHandler({
@@ -924,14 +927,10 @@ describe("dynamic renderer network contract", () => {
 		});
 		const httpClient: HttpClient = {
 			fetch: async (request) => {
-				dispatchTimes.push(Date.now());
-				await request.authorizeRedirect?.({
-					fromUrl: request.url,
-					toUrl: "https://same.example/final.js",
-					statusCode: 302,
-					hopNumber: 1,
-				});
-				dispatchTimes.push(Date.now());
+				for (const url of [request.url, "https://same.example/final.js"]) {
+					await request.authorize?.(url);
+					dispatchTimes.push(Date.now());
+				}
 				return new Response("ok");
 			},
 		};
@@ -952,18 +951,9 @@ describe("dynamic renderer network contract", () => {
 		});
 		const httpClient: HttpClient = {
 			fetch: async (request) => {
-				await request.authorizeRedirect?.({
-					fromUrl: request.url,
-					toUrl: "https://example.com/one",
-					statusCode: 302,
-					hopNumber: 1,
-				});
-				await request.authorizeRedirect?.({
-					fromUrl: "https://example.com/one",
-					toUrl: "https://example.com/two",
-					statusCode: 302,
-					hopNumber: 2,
-				});
+				await request.authorize?.(request.url);
+				await request.authorize?.("https://example.com/one");
+				await request.authorize?.("https://example.com/two");
 				return new Response("must not run");
 			},
 		};
@@ -1438,13 +1428,14 @@ test("navigation carries browser settings, seed identity and document callbacks 
 		{
 			fetch: async (request) => {
 				requests.push(request);
+				await request.authorize?.(request.url, request.signal);
 				if (request.url === seed) request.onRedirect?.(songUrl);
 				return htmlResponse();
 			},
 		},
 		seed,
 	);
-	const authorize = mock(async () => {});
+	const authorize = mock(async (_url: string, _signal?: AbortSignal) => {});
 	const onRedirect = mock(() => {});
 	const dismiss = mock(async () => {});
 	page.goto.mockImplementationOnce(async (url) => {
@@ -1470,7 +1461,7 @@ test("navigation carries browser settings, seed identity and document callbacks 
 		]);
 		expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
 		expect(onRedirect).toHaveBeenCalledWith(songUrl);
-		expect(authorize).toHaveBeenCalledWith(songUrl, requests[1]?.signal);
+		expect(authorize.mock.calls).toEqual(requests.map(({ url, signal }) => [url, signal]));
 		expect(requests[0]?.headers).toMatchObject({ "user-agent": config.userAgent });
 		expect(page.goto).toHaveBeenCalledWith(seed, { waitUntil: "domcontentloaded", timeout: 0 });
 		expect(dismiss).toHaveBeenCalledTimes(1);

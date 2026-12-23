@@ -51,7 +51,7 @@ function renderedService(
 }
 
 describe("fetch service contract", () => {
-	test("static fetches dispatch once and consult the navigation owner at each redirect", async () => {
+	test("static fetches ask the navigation owner about every request", async () => {
 		const events: string[] = [];
 		const url = "https://example.com/";
 		const next = "https://example.com/next";
@@ -59,10 +59,7 @@ describe("fetch service contract", () => {
 			onAcquisition: (mode, requested) => events.push(`${mode} ${requested}`),
 			httpClient: {
 				fetch: async (request) => {
-					await request.authorizeRedirect?.(
-						{ fromUrl: url, toUrl: next, statusCode: 302, hopNumber: 1 },
-						request.signal,
-					);
+					for (const hop of [url, next]) await request.authorize?.(hop, request.signal);
 					return new Response("unexpected");
 				},
 			},
@@ -72,15 +69,16 @@ describe("fetch service contract", () => {
 				onRedirect() {},
 				authorize: (destination) => {
 					events.push(`permission ${destination}`);
+					if (destination === url) return;
 					throw new OutboundPolicyError("crawl-policy", "destination denied");
 				},
 			}),
 		).toEqual({ type: "blocked", statusCode: 0, reason: "destination denied" });
-		expect(events).toEqual([`HTTP ${url}`, `permission ${next}`]);
+		expect(events).toEqual([`HTTP ${url}`, `permission ${url}`, `permission ${next}`]);
 	});
 
 	test.each([false, true])(
-		"static fallback repeats dispatch only after a response (received: %p)",
+		"the static request after a render waits for its own turn (response received: %p)",
 		async (received) => {
 			const url = "https://example.com/";
 			const events: string[] = [];
@@ -97,7 +95,8 @@ describe("fetch service contract", () => {
 					},
 				},
 				httpClient: {
-					fetch: async () => {
+					fetch: async (request) => {
+						await request.authorize?.(request.url, request.signal);
 						events.push("dispatch");
 						return new Response(null);
 					},
@@ -111,7 +110,7 @@ describe("fetch service contract", () => {
 					},
 				}),
 			).toEqual({ type: "unsupported", statusCode: 200, contentType: "" });
-			expect(events).toEqual(["Browser", "HTTP", ...(received ? ["wait"] : []), "dispatch"]);
+			expect(events).toEqual(["Browser", "HTTP", "wait", "dispatch"]);
 		},
 	);
 
@@ -210,11 +209,8 @@ describe("fetch service contract", () => {
 			deadlines: { renderMs: 30, documentMs: 30 },
 			httpClient: {
 				fetch: async (request) => {
-					if (!request.authorizeRedirect) throw new Error("Missing authorization");
-					await request.authorizeRedirect(
-						{ fromUrl: request.url, toUrl: `${request.url}next`, statusCode: 302, hopNumber: 1 },
-						request.signal,
-					);
+					if (!request.authorize) throw new Error("Missing authorization");
+					await request.authorize(request.url, request.signal);
 					request.signal?.throwIfAborted();
 					return new Response("{}", { headers: { "content-type": "application/json" } });
 				},
@@ -389,6 +385,7 @@ describe("fetch service contract", () => {
 		const service = createFetchService({
 			httpClient: {
 				fetch: async (request) => {
+					await request.authorize?.(request.url, request.signal);
 					events.push(`fetch ${request.url}`);
 					return new Response("{}", { headers: { "content-type": "application/json" } });
 				},

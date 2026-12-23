@@ -1,0 +1,178 @@
+import { expect, test } from "bun:test";
+import { redirect, SITE, type SiteRoutes } from "./crawlFixture.js";
+import { startQueuedCrawl } from "./virtualCrawl.js";
+
+const OTHER = "https://other.test";
+const json = () => Response.json({ text: "A small document." });
+const pages = (...paths: string[]): SiteRoutes => Object.fromEntries(paths.map((p) => [p, json]));
+const robots = (rules: string, delayMs = 0) => ({
+	"/robots.txt": async () => {
+		if (delayMs > 0) await Bun.sleep(delayMs);
+		return new Response(`User-agent: *\n${rules}`);
+	},
+});
+const slashRedirects = (...paths: string[]): SiteRoutes =>
+	Object.fromEntries(
+		paths.flatMap((path) => [
+			[path, () => redirect(`${path}/`, 301)],
+			[`${path}/`, json],
+		]),
+	);
+const noRetries = (count: number) =>
+	Array.from({ length: count }, () => expect.objectContaining({ outcome: "success", retries: 0 }));
+
+// README, "Page delay": the time between page requests to the same hostname.
+test.serial(
+	"pages that waited for robots.txt together still leave one page delay apart",
+	async () => {
+		await using crawl = startQueuedCrawl(
+			{ ...pages("/a", "/b", "/c", "/d", "/e", "/f"), ...robots("Disallow: /private", 1000) },
+			[`${SITE}/a`, `${SITE}/b`, `${SITE}/c`, `${SITE}/d`, `${SITE}/e`, `${SITE}/f`],
+			{ crawlDelay: 200 },
+		);
+		expect(await crawl.finish()).toMatchObject({
+			status: "completed",
+			counters: { successCount: 6 },
+		});
+		expect(crawl.requests).toEqual([
+			[0, "/robots.txt"],
+			[1000, "/a"],
+			[1200, "/b"],
+			[1400, "/c"],
+			[1600, "/d"],
+			[1800, "/e"],
+			[2000, "/f"],
+		]);
+	},
+);
+
+test.serial(
+	"a redirect goes before pages that have not started, so none runs out of time",
+	async () => {
+		await using crawl = startQueuedCrawl(
+			{ ...slashRedirects("/a", "/b", "/c", "/d", "/e"), ...robots("Crawl-delay: 60") },
+			[`${SITE}/a`, `${SITE}/b`, `${SITE}/c`, `${SITE}/d`, `${SITE}/e`],
+		);
+		expect(await crawl.finish()).toMatchObject({ status: "completed" });
+		expect(crawl.requests.map(([at, path]) => [at / 60_000, path])).toEqual([
+			[0, "/robots.txt"],
+			...["/a", "/a/", "/b", "/b/", "/c", "/c/", "/d", "/d/", "/e", "/e/"].map((path, i) => [
+				i,
+				path,
+			]),
+		]);
+		expect(crawl.results()).toEqual(noRetries(5));
+	},
+);
+
+test.serial("waiting for the site's crawl delay does not use up the time of a page", async () => {
+	// Four turns of 60 s are longer than the 180 s a page may work.
+	await using crawl = startQueuedCrawl(
+		{
+			"/1": () => redirect("/2"),
+			"/2": () => redirect("/3"),
+			"/3": () => redirect("/4"),
+			"/4": () => redirect("/5"),
+			"/5": json,
+			...robots("Crawl-delay: 60"),
+		},
+		[`${SITE}/1`],
+	);
+	await crawl.finish();
+	expect(crawl.requests.map(([, path]) => path)).toEqual([
+		"/robots.txt",
+		"/1",
+		"/2",
+		"/3",
+		"/4",
+		"/5",
+	]);
+	expect(crawl.results()).toEqual(noRetries(1));
+});
+
+// docs/configuration.md: a valid Retry-After delays further requests to that hostname.
+test.serial(
+	"a host closed by Retry-After gets no request from pages that were already started",
+	async () => {
+		const LIMITED = "http://site.test:8080/limited";
+		await using crawl = startQueuedCrawl(
+			{
+				// Another port has its own robots.txt but is the same hostname.
+				"http://site.test:8080/robots.txt": () => new Response("", { status: 404 }),
+				[LIMITED]: () => new Response("", { status: 429, headers: { "retry-after": "120" } }),
+				...pages("/a", "/b", `${OTHER}/1`, `${OTHER}/2`, `${OTHER}/3`),
+				...robots("Disallow: /private", 1000),
+				[`${OTHER}/robots.txt`]: () => new Response("", { status: 404 }),
+			},
+			[`${SITE}/a`, `${SITE}/b`, LIMITED, `${OTHER}/1`, `${OTHER}/2`, `${OTHER}/3`],
+			{ crawlDelay: 200, maxConcurrentRequests: 3 },
+		);
+		await crawl.advanceTo(100_000);
+		expect(crawl.requests.filter(([, url]) => !url.startsWith(OTHER))).toEqual([
+			[0, "/robots.txt"],
+			[400, "http://site.test:8080/robots.txt"],
+			[400, LIMITED],
+		]);
+		// The pages went back to the queue as they were, and their jobs went on with the other site.
+		expect(crawl.pending()).toEqual([
+			expect.objectContaining({ url: `${SITE}/a`, retries: 0 }),
+			expect.objectContaining({ url: `${SITE}/b`, retries: 0 }),
+		]);
+		expect(crawl.results()).toHaveLength(4);
+
+		expect(await crawl.finish()).toMatchObject({ status: "completed" });
+		expect(crawl.requests.slice(-2)).toEqual([
+			[120_400, "/a"],
+			[180_400, "/b"],
+		]);
+	},
+);
+
+test.serial(
+	"a page that redirects to a host closed for long is tried again when it opens",
+	async () => {
+		await using crawl = startQueuedCrawl(
+			{
+				"/busy": () => new Response("", { status: 503, headers: { "retry-after": "600" } }),
+				[`${OTHER}/moved`]: () => redirect(`${SITE}/new`),
+				"/new": json,
+			},
+			[`${SITE}/busy`, `${OTHER}/moved`],
+			{ respectRobots: false, crawlDelay: 200 },
+		);
+		expect(await crawl.finish()).toMatchObject({ status: "completed" });
+		expect(crawl.requests).toEqual([
+			[0, "/busy"],
+			[0, `${OTHER}/moved`],
+			[600_000, `${OTHER}/moved`],
+			[600_000, "/new"],
+		]);
+		expect(crawl.results().find(({ url }) => url === `${OTHER}/moved`)).toMatchObject({
+			outcome: "success",
+			retries: 0,
+			effectiveUrl: `${SITE}/new`,
+		});
+	},
+);
+
+test.serial("a pause does not wait for a slow host and keeps the page in the queue", async () => {
+	await using crawl = startQueuedCrawl({ ...slashRedirects("/a"), ...robots("Crawl-delay: 60") }, [
+		`${SITE}/a`,
+	]);
+	await crawl.advanceTo(1000);
+	expect(crawl.requests.map(([, path]) => path)).toEqual(["/robots.txt", "/a"]);
+	await crawl.manager.stop(crawl.id, "pause");
+	expect(crawl.elapsed()).toBe(1000);
+	expect(crawl.manager.get(crawl.id)?.status).toBe("paused");
+	expect(crawl.pending()).toEqual([expect.objectContaining({ url: `${SITE}/a`, retries: 0 })]);
+
+	crawl.manager.resume(crawl.id);
+	expect(await crawl.finish()).toMatchObject({
+		status: "completed",
+		counters: { successCount: 1 },
+	});
+	expect(crawl.requests.slice(2)).toEqual([
+		[60_000, "/a"],
+		[120_000, "/a/"],
+	]);
+});

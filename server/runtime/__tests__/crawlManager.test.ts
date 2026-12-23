@@ -412,13 +412,9 @@ describe("crawl manager contract", () => {
 		const storage = createInMemoryStorage();
 		const httpClient: HttpClient = {
 			fetch: async (request) => {
+				await request.authorize?.(request.url);
 				request.onRedirect?.("https://final.example/page");
-				await request.authorizeRedirect?.({
-					fromUrl: request.url,
-					toUrl: "https://final.example/page",
-					statusCode: 302,
-					hopNumber: 1,
-				});
+				await request.authorize?.("https://final.example/page");
 				storage.repos.crawlQueue.enqueueMany = () => {
 					throw new Error("queue write failed");
 				};
@@ -1948,7 +1944,8 @@ describe("crawl manager contract", () => {
 	test("pause preserves crawl-delay for links discovered after pause request", async () => {
 		let releaseHome!: () => void;
 		const httpClient: HttpClient = {
-			fetch: async ({ url }) => {
+			fetch: async ({ url, authorize }) => {
+				await authorize?.(url);
 				if (url.endsWith("/")) {
 					return new Promise<Response>((resolve) => {
 						releaseHome = () =>
