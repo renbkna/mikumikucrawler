@@ -96,6 +96,50 @@ test("a crawl that disappears from the server ends in its tab", async () => {
 	});
 });
 
+test("a crawl that runs again after its stream closed is followed to its end", async () => {
+	const home = Promise.withResolvers<void>();
+	const next = Promise.withResolvers<void>();
+	const routes = {
+		"/": async () => {
+			await home.promise;
+			return sitePage("Home", link("/next"));
+		},
+		"/next": async () => {
+			await next.promise;
+			return sitePage("Next", "Second page");
+		},
+	};
+	await withServedController(routes, async (page, { manager, storage }) => {
+		try {
+			await page.clock.install();
+			// Snapshot reads fail for a while, so the tab asks again even though the crawl has paused.
+			await page.route("**/snapshot", (route) =>
+				route.fulfill({ status: 429, json: { error: "Too many requests" } }),
+			);
+			const id = await startCrawl(page);
+			await page.waitForFunction("c.connectionState === 'connected'");
+			const paused = manager.stop(id);
+			home.resolve();
+			await paused;
+			await page.waitForFunction("c.runPhase === 'paused'");
+
+			// Another tab resumes the crawl.
+			expect(manager.resume(id).type).toBe("resumed");
+			await page.unroute("**/snapshot");
+			await page.clock.runFor(5_000);
+			await page.waitForFunction("c.runPhase === 'running'");
+			next.resolve();
+			await settled(storage, id, "completed");
+			await page.clock.runFor(5_000);
+			await page.waitForFunction("c.runPhase === 'completed' && c.canStart");
+			expect(await page.evaluate("c.storedPageCount")).toBe(2);
+		} finally {
+			home.resolve();
+			next.resolve();
+		}
+	});
+});
+
 test("live recovery coalesces requests and retires callbacks across same-crawl resume and unmount", async () => {
 	await withController(async (page) => {
 		await startExample(page);

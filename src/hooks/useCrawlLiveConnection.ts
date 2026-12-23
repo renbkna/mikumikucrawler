@@ -49,6 +49,7 @@ export function useCrawlLiveConnection({
 		subscriptionRef.current = null;
 		subscription.controller.abort();
 		subscription.stream.close();
+		setConnection("disconnected");
 	});
 
 	// A stop response may advance the sequence past the final event before SSE delivers it.
