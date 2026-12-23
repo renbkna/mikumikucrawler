@@ -70,3 +70,24 @@ test("an open event stream and a stalled advertisement do not withhold the page'
 	expect(result).toMatchObject({ outcome: "success", reason: null });
 	expect(text).toContain("The loaded article");
 });
+
+test("a stylesheet counts as loaded without being downloaded, so a lazy part of an app mounts", async () => {
+	const { text, requested } = await renderOnce({
+		// Bundlers load the styles of a lazy part first, across origins too, and drop it on an error.
+		"/": () =>
+			shell(
+				`<script>
+					const styles = ["/part.css", "https://cdn.test/part.css"].map((href) => {
+						const link = Object.assign(document.createElement("link"), { rel: "stylesheet", crossOrigin: "", href });
+						document.head.append(link);
+						return new Promise((resolve, reject) => Object.assign(link, { onload: resolve, onerror: reject }));
+					});
+					Promise.all(styles).then(() => {
+						document.querySelector("main").textContent = "The lazily loaded article.";
+					});
+				</script>`,
+			),
+	});
+	expect(text).toContain("The lazily loaded article.");
+	expect(requested).toEqual(["/"]);
+});

@@ -271,8 +271,14 @@ async function dispatchRoute(
 		return { type: "aborted", reason: "policy" };
 	}
 
-	if (["image", "stylesheet", "font", "media"].includes(request.resourceType())) {
+	if (["image", "font", "media"].includes(request.resourceType())) {
 		return { type: "aborted", reason: "policy" };
+	}
+	if (request.resourceType() === "stylesheet") {
+		// No layout is needed, so nothing is downloaded. Bundled apps load the styles of a lazy
+		// part before its code and give up the part when they fail, so they must count as loaded.
+		await route.fulfill({ status: 200, headers: { "content-type": "text/css" } });
+		return { type: "fulfilled" };
 	}
 
 	const requestMethod = requestMethodPolicy(request);
