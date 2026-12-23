@@ -57,9 +57,11 @@ including the retired `crawlMethod` and `saveMedia` fields, return HTTP 422.
 
 HTTP 429 and 503 responses with a valid `Retry-After` delay further requests
 to that hostname, including after a pause. this also applies when robots.txt gets
-such a response. if robots.txt still fails after that delay, the crawl continues
-without its rules. the 30-second limit on locally calculated retry delays does
-not shorten a server deadline.
+such a response. the 30-second limit on locally calculated retry delays does not
+shorten a server deadline.
+
+if robots.txt still fails after that delay, the crawl continues with the last
+rules the server has read from that site since it started, or without rules.
 
 page-level robots rules apply to generic directives and those addressed to
 the configured crawler. inactive templates do not supply metadata or media.

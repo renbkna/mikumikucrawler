@@ -18,8 +18,7 @@ export type RobotsPolicyEvaluator = Pick<RobotsService, "evaluateIdentity">;
 function applyDelay(hosts: Pick<HostSchedule, "setDelay" | "close">, policy: RobotsPolicy) {
 	if (policy.type === "allowed" && policy.crawlDelayMs !== undefined)
 		hosts.setDelay(policy.delayKey, policy.crawlDelayMs);
-	if (policy.type === "unavailable" && policy.retryAt !== undefined)
-		hosts.close(policy.delayKey, policy.retryAt);
+	if (policy.retryAt !== undefined) hosts.close(policy.delayKey, policy.retryAt);
 }
 
 /**

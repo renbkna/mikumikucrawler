@@ -60,6 +60,31 @@ test.serial("a robots.txt that always asks to come back later cannot stall the c
 	]);
 });
 
+test.serial("an outage of robots.txt does not open pages that its rules exclude", async () => {
+	let rules = () => new Response("User-agent: *\nDisallow: /private");
+	let busy: () => Response = refuse(503, 2400);
+	await using crawl = startQueuedCrawl(
+		{ "/robots.txt": () => rules(), "/busy": () => busy(), "/private": json },
+		[`${SITE}/busy`, `${SITE}/private`],
+		{ crawlDelay: 200, retryLimit: 1 },
+	);
+	await crawl.advanceTo(1000);
+	rules = refuse(503, 60);
+	busy = json;
+	expect(await crawl.finish()).toMatchObject({
+		status: "completed",
+		counters: { successCount: 1, skippedCount: 1 },
+	});
+	// Known rules decide what is excluded, and the deadline of the failed answer still counts.
+	expect(crawl.requests).toEqual([
+		[0, "/robots.txt"],
+		[0, "/busy"],
+		[2_400_000, "/robots.txt"],
+		[2_460_000, "/robots.txt"],
+		[2_460_000, "/busy"],
+	]);
+});
+
 test.serial("a host closed by Retry-After is not asked for its robots.txt either", async () => {
 	await using crawl = startQueuedCrawl(
 		{

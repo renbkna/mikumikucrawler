@@ -16,28 +16,17 @@ import type { CrawlUrlIdentity } from "./UrlPolicy.js";
 type RobotsResult = ReturnType<typeof robotsParserModule>;
 export const ROBOTS_UNAVAILABLE_CACHE_TTL_MS = 5_000;
 
-export type RobotsPolicy =
-	| {
-			type: "allowed";
-			crawlDelayMs?: number;
-			delayKey: string;
-	  }
-	| {
-			type: "disallowed";
-			delayKey: string;
-	  }
-	| {
-			type: "unavailable";
-			delayKey: string;
-			reason: string;
-			/** Epoch milliseconds before which the server asked for no further requests. */
-			retryAt?: number;
-	  }
-	| {
-			type: "blocked";
-			delayKey: string;
-			reason: string;
-	  };
+type RobotsDecision =
+	| { type: "allowed"; crawlDelayMs?: number }
+	| { type: "disallowed" }
+	| { type: "unavailable"; reason: string }
+	| { type: "blocked"; reason: string };
+
+export type RobotsPolicy = RobotsDecision & {
+	delayKey: string;
+	/** Epoch milliseconds before which the server asked for no further requests. */
+	retryAt?: number;
+};
 
 type UnavailableRules = { type: "unavailable"; reason: string; retryAt?: number };
 
@@ -59,6 +48,8 @@ export class RobotsService {
 	private readonly cache = new LRUCache<string, RobotsResult | false>({
 		max: MEMORY_CONSTANTS.ROBOTS_CACHE_MAX_SIZE,
 		ttl: MEMORY_CONSTANTS.ROBOTS_CACHE_TTL_MS,
+		// Rules that are due to be read again stay in force until that succeeds.
+		noDeleteOnStaleGet: true,
 	});
 	private readonly inFlightRules = new Map<string, Promise<RobotsRulesResult>>();
 	// A failure stays readable after its lifetime, to tell whether its deadline was already kept.
@@ -137,13 +128,15 @@ export class RobotsService {
 			if (isOutboundPolicyError(error)) {
 				return { type: "blocked", reason };
 			}
-			this.logger.debug(`[Robots] Failed to fetch robots.txt for ${originKey}: ${reason}`);
 			return { type: "unavailable", reason };
 		}
 	}
 
-	private cachedRules(originKey: string): RobotsRulesResult | undefined {
-		const cached = this.cache.get(originKey);
+	private cachedRules(
+		originKey: string,
+		{ allowStale = false } = {},
+	): RobotsRulesResult | undefined {
+		const cached = this.cache.get(originKey, { allowStale });
 		if (cached === undefined) return undefined;
 		return cached === false ? { type: "no-rules" } : { type: "rules", rules: cached };
 	}
@@ -157,6 +150,7 @@ export class RobotsService {
 		const waited =
 			previous !== undefined && Date.now() - previous < MEMORY_CONSTANTS.ROBOTS_CACHE_TTL_MS;
 		const { type, reason, retryAt } = failure;
+		this.logger.debug(`[Robots] Failed to read robots.txt for ${requestKey}: ${reason}`);
 		if (retryAt === undefined || waited) {
 			const result = { type, reason };
 			this.unavailableCache.set(requestKey, result);
@@ -224,33 +218,36 @@ export class RobotsService {
 		signal?: AbortSignal,
 		options?: RobotsEvaluationOptions,
 	): Promise<RobotsPolicy> {
-		const rulesResult = await this.fetchRulesForOrigin(identity.originKey, signal, options);
-		const delayKey = identity.domainBudgetKey;
-		if (rulesResult.type === "blocked" || rulesResult.type === "unavailable") {
-			return { ...rulesResult, delayKey };
-		}
-		if (rulesResult.type === "no-rules") return { type: "allowed", delayKey };
-
-		const { rules } = rulesResult;
-		// An invalid optional delay never invalidates an explicit access decision.
-		if (rules.isAllowed(identity.canonicalUrl, config.robotsProductToken) === false) {
-			return { type: "disallowed", delayKey };
-		}
-		const crawlDelaySeconds = rules.getCrawlDelay(config.robotsProductToken);
-		const crawlDelayMs = toBoundedRobotsDelayMs(crawlDelaySeconds);
-		if (crawlDelayMs === null) {
-			return {
-				type: "unavailable",
-				delayKey,
-				reason: `robots.txt crawl-delay must be between 0 and ${DOMAIN_DELAY_CONSTANTS.MAX_MS}ms`,
-			};
-		}
+		const { originKey, canonicalUrl, domainBudgetKey } = identity;
+		const lookup = await this.fetchRulesForOrigin(originKey, signal, options);
+		const failure = lookup.type === "unavailable" ? lookup : undefined;
+		// RFC 9309, 2.4: rules may be used beyond their lifetime while robots.txt cannot be read.
+		const known = failure && this.cachedRules(originKey, { allowStale: true });
 		return {
-			type: "allowed",
-			delayKey,
-			...(crawlDelayMs === undefined ? {} : { crawlDelayMs }),
+			...applyRules(known ?? lookup, canonicalUrl),
+			delayKey: domainBudgetKey,
+			...(failure?.retryAt === undefined ? {} : { retryAt: failure.retryAt }),
 		};
 	}
+}
+
+function applyRules(result: RobotsRulesResult, url: string): RobotsDecision {
+	if (result.type === "no-rules") return { type: "allowed" };
+	if (result.type !== "rules") return { type: result.type, reason: result.reason };
+	// An invalid optional delay never invalidates an explicit access decision.
+	if (result.rules.isAllowed(url, config.robotsProductToken) === false) {
+		return { type: "disallowed" };
+	}
+	const crawlDelayMs = toBoundedRobotsDelayMs(
+		result.rules.getCrawlDelay(config.robotsProductToken),
+	);
+	if (crawlDelayMs === null) {
+		return {
+			type: "unavailable",
+			reason: `robots.txt crawl-delay must be between 0 and ${DOMAIN_DELAY_CONSTANTS.MAX_MS}ms`,
+		};
+	}
+	return { type: "allowed", ...(crawlDelayMs === undefined ? {} : { crawlDelayMs }) };
 }
 
 /** A site that asks for more than the slowest pace gets the slowest pace; null means nonsense. */

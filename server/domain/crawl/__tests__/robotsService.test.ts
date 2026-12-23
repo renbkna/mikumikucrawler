@@ -366,6 +366,42 @@ Disallow: /same
 		expect(await evaluateUrl(service, "https://example.com/page")).not.toHaveProperty("retryAt");
 	});
 
+	test.serial.each([
+		["HTTP 503", () => new Response("", { status: 503 }), "disallowed", 2000],
+		["HTTP 403", () => new Response("", { status: 403 }), "disallowed", 2000],
+		["a file that is too large", () => new Response("x".repeat(600_000)), "disallowed", 2000],
+		["a network error", () => Promise.reject(new Error("offline")), "disallowed", 2000],
+		["HTTP 404", () => new Response("", { status: 404 }), "allowed", undefined],
+		["new rules", () => new Response("User-agent: *\nCrawl-delay: 5"), "allowed", 5000],
+	] as const)(
+		"when known rules are read again and the answer is %s",
+		async (_, refresh, privatePage, crawlDelayMs) => {
+			vi.useFakeTimers();
+			try {
+				vi.advanceTimersByTime(1);
+				const fetch = mock<HttpClient["fetch"]>(async () => refresh());
+				fetch.mockResolvedValueOnce(
+					new Response("User-agent: *\nDisallow: /private\nCrawl-delay: 2"),
+				);
+				const service = new RobotsService({ fetch }, silentLogger);
+				expect((await evaluateUrl(service, "https://example.com/private")).type).toBe("disallowed");
+				vi.advanceTimersByTime(31 * 60_000);
+				expect((await evaluateUrl(service, "https://example.com/private")).type).toBe(privatePage);
+				expect(await evaluateUrl(service, "https://example.com/public")).toEqual({
+					type: "allowed",
+					delayKey: "example.com",
+					...(crawlDelayMs === undefined ? {} : { crawlDelayMs }),
+				});
+				expect(fetch).toHaveBeenCalledTimes(2);
+				// A site whose rules were never read stays open to the documented choice.
+				fetch.mockImplementation(async () => new Response("", { status: 503 }));
+				expect((await evaluateUrl(service, "https://other.example/")).type).toBe("unavailable");
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
 	test("without a request only known rules answer", async () => {
 		const fetch = mock(async () => new Response("User-agent: *\nDisallow: /private"));
 		const service = new RobotsService({ fetch }, silentLogger);
