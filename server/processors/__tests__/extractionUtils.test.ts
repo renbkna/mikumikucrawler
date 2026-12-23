@@ -32,6 +32,24 @@ describe("page extraction", () => {
 		expect(extractMainContent($)).toBe("coop alpha beta A B last");
 		expect($.html()).toBe(before);
 	});
+	test.each([
+		["center", "Schedule<center>Concert</center>Tickets"],
+		["dir", "Schedule<dir>Concert</dir>Tickets"],
+		["hgroup", "Schedule<hgroup>Concert</hgroup>Tickets"],
+		["legend", "<fieldset>Schedule<legend>Concert</legend>Tickets</fieldset>"],
+		["listing", "Schedule<listing>Concert</listing>Tickets"],
+		["menu", "Schedule<menu>Concert</menu>Tickets"],
+		["option", "<select><option>Schedule<option>Concert<option>Tickets</select>"],
+		[
+			"optgroup",
+			"<select><optgroup>Schedule</optgroup><optgroup>Concert</optgroup><optgroup>Tickets</select>",
+		],
+		["plaintext", "Schedule Concert<plaintext>Tickets"],
+		["search", "Schedule<search>Concert</search>Tickets"],
+		["xmp", "Schedule<xmp>Concert</xmp>Tickets"],
+	])("words around a <%s> block stay separate", (_, html) => {
+		expect(extractMainContent(cheerio.load(html))).toBe("Schedule Concert Tickets");
+	});
 	test("only visible candidate spans compete, with focused content winning ties", () => {
 		const $ = cheerio.load(
 			'<article>skip me!</article><main>pick<span> me!</span></main><aside><main>invisible candidate with much more text</main></aside><div style="display:none"><article>hidden content</article></div>',

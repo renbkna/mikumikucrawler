@@ -21,8 +21,9 @@ export const MAIN_CONTENT_NOISE_SELECTOR = [
 	NAVIGATION_SELECTOR,
 	".ads,.advertisement",
 ].join(",");
+// Blocks and cells by the default style sheet of the HTML standard, and the line break.
 const BLOCK_ELEMENTS = new Set(
-	"address article aside blockquote br caption dd details dialog div dl dt fieldset figcaption figure form h1 h2 h3 h4 h5 h6 hr li main ol p pre section summary table td th tr ul".split(
+	"address article aside blockquote br caption center dd details dialog dir div dl dt fieldset figcaption figure form h1 h2 h3 h4 h5 h6 hgroup hr legend li listing main menu ol optgroup option p plaintext pre search section summary table td th tr ul xmp".split(
 		" ",
 	),
 );
