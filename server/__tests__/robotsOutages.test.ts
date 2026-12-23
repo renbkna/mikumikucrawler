@@ -22,13 +22,13 @@ test.serial.each([429, 503])(
 		);
 		await crawl.advanceTo(29_999);
 		expect(crawl.requests).toEqual([[0, "/robots.txt"]]);
-		expect(crawl.pending()).toMatchObject([
-			{ url: `${SITE}/a`, retries: 0 },
-			{ url: `${SITE}/private`, retries: 0 },
+		// Both wait for the same moment, so neither has to come first.
+		const waiting = { retries: 0, availableAt: crawl.startedAt + 30_000 };
+		const pending = crawl.pending().sort((a, b) => a.url.localeCompare(b.url));
+		expect(pending).toMatchObject([
+			{ url: `${SITE}/a`, ...waiting },
+			{ url: `${SITE}/private`, ...waiting },
 		]);
-		for (const { availableAt } of crawl.pending()) {
-			expect(availableAt).toBe(crawl.startedAt + 30_000);
-		}
 		answer = () => new Response("User-agent: *\nDisallow: /private");
 		expect(await crawl.finish()).toMatchObject({
 			status: "completed",
