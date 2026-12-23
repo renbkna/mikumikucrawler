@@ -12,7 +12,6 @@ import {
 	type CompletedPageData,
 	deriveTerminalCounters,
 	type PageCompletion,
-	type TerminalCounterEffects,
 	type TerminalRecord,
 } from "../../domain/crawl/completion.js";
 import { isCanonicalDomainBudgetKey } from "../../domain/crawl/UrlPolicy.js";
@@ -136,18 +135,17 @@ export function createCrawlItemPersistence(db: Database) {
 			const pageId = page
 				? insertPage.get({ ...page, crawlId: input.crawlId, url, domain: queueItem.domain })?.id
 				: undefined;
-			const effects: TerminalCounterEffects = {
+			const counters = deriveTerminalCounters(countersFromColumns(run), outcome, {
 				discoveredLinks: linksFound,
 				...(page ? { dataBytes: page.contentLength, mediaFiles: page.mediaCount } : {}),
-			};
-			const counters = deriveTerminalCounters(countersFromColumns(run), input.outcome, effects);
+			});
 			updateProgress.run({
 				...counters,
 				totalDataBytes: kilobytesToBytes(counters.totalDataKb),
 				eventSequence: input.eventSequence,
 				crawlId: input.crawlId,
 			});
-			const committed = { result, url, outcome, counters, effects, chargedDomain };
+			const committed = { result, url, outcome, counters, chargedDomain };
 			if (!page) return { type: "no-page", ...committed };
 			if (pageId === undefined) {
 				throw new Error("Persisted page completion did not return its page id");

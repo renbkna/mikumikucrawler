@@ -1,7 +1,6 @@
 import type { CrawlCounters, CrawlResult } from "../../../shared/contracts/index.js";
 import { bytesToKilobytes } from "../../../shared/text.js";
 
-/** Completion data and counter policy shared by runtime state and durable transactions. */
 export type TerminalOutcome = CrawlResult["outcome"];
 export type Acquisition = Pick<CrawlResult, "statusCode" | "responseMs" | "redirectUrl">;
 
@@ -36,10 +35,9 @@ export interface TerminalCounterEffects {
 	discoveredLinks?: number;
 }
 
-/** Durable facts consumed as one transition by the in-memory crawl state. */
+/** What a transaction committed. The in-memory crawl state takes it over as it is. */
 export interface CommittedTerminal extends TerminalRecord {
 	counters: CrawlCounters;
-	effects: TerminalCounterEffects;
 }
 
 function requireCounterIncrement(count: number, label: string): number {
@@ -52,7 +50,7 @@ function requireCounterIncrement(count: number, label: string): number {
 export function deriveTerminalCounters(
 	current: CrawlCounters,
 	outcome: TerminalOutcome,
-	effects: TerminalCounterEffects = {},
+	effects: TerminalCounterEffects,
 ): CrawlCounters {
 	const counters = { ...current };
 	const dataBytes = requireCounterIncrement(effects.dataBytes ?? 0, "data byte");

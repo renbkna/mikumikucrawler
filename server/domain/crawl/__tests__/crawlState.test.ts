@@ -55,7 +55,6 @@ function complete(
 		url,
 		outcome,
 		counters: deriveTerminalCounters(state.snapshotCounters(), outcome, effects),
-		effects,
 		chargedDomain,
 	});
 }
@@ -275,31 +274,26 @@ describe("CrawlState", () => {
 	});
 
 	describe("committed completion ownership", () => {
-		test("unadmitted and mismatched commits cannot partially settle a URL", () => {
+		test("a commit settles an admitted URL once, with the counters it stored", () => {
 			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
 			const url = "https://source.example/page";
 			const commit = {
 				url,
 				outcome: "success" as const,
-				counters: makeCounters(1),
-				effects: {},
+				counters: { ...makeCounters(1), linksFound: 7 },
 				chargedDomain: "destination.example",
 			};
 			expect(() => state.applyCommittedTerminal(commit)).toThrow("Missing crawl admission");
 			expect(state.snapshotCounters()).toEqual(makeCounters());
 			state.recordAdmission(url, "source.example");
 			expect(dispatch(state, url, "destination.example")).toEqual({ type: "left" });
-			expect(() => state.applyCommittedTerminal({ ...commit, counters: makeCounters(2) })).toThrow(
-				"diverged",
-			);
-			expect(state.snapshotCounters()).toEqual(makeCounters());
 			expect(state.canAdmit("https://source.example/other", "source.example")).toBe(false);
 			expect(state.canAdmit("https://destination.example/other", "destination.example")).toBe(
 				false,
 			);
 			state.applyCommittedTerminal(commit);
 			expect(() => state.applyCommittedTerminal(commit)).toThrow("already-terminal");
-			expect(state.snapshotCounters()).toEqual(makeCounters(1));
+			expect(state.snapshotCounters()).toEqual(commit.counters);
 			expect(state.canAdmit("https://source.example/other", "source.example")).toBe(true);
 			// Ending an old attempt cannot release the now-settled destination charge.
 			state.releaseAttempt(url);
@@ -319,7 +313,6 @@ describe("CrawlState", () => {
 						url,
 						outcome: "success",
 						counters: makeCounters(2),
-						effects: {},
 						chargedDomain,
 					}),
 				).toThrow();

@@ -6,12 +6,7 @@ import type {
 import { createEmptyCrawlCounters, isCrawlCounters } from "../../../shared/contracts/index.js";
 import type { QueueStats } from "../../../shared/contracts/pageData.js";
 import { CountMap } from "../../utils/CountMap.js";
-import {
-	type CommittedTerminal,
-	deriveTerminalCounters,
-	type TerminalOutcome,
-	type TerminalRecord,
-} from "./completion.js";
+import type { CommittedTerminal, TerminalOutcome, TerminalRecord } from "./completion.js";
 import type { Departure, HostRequest } from "./HostSchedule.js";
 import { getCrawlUrlIdentity, isCanonicalDomainBudgetKey } from "./UrlPolicy.js";
 
@@ -36,7 +31,7 @@ export class CrawlState {
 	private readonly redirectReservationCounts = new CountMap<string>();
 	private consecutiveFailures = 0;
 
-	private readonly counters: CrawlCounters;
+	private counters: CrawlCounters;
 	private requestedStopReason: string | null = null;
 	private readonly stopController = new AbortController();
 
@@ -237,13 +232,8 @@ export class CrawlState {
 		return domain;
 	}
 
-	applyCommittedTerminal(commit: CommittedTerminal): void {
-		const { url, outcome, chargedDomain } = commit;
+	applyCommittedTerminal({ url, outcome, chargedDomain, counters }: CommittedTerminal): void {
 		const sourceDomain = this.requirePendingAdmission(url);
-		const nextCounters = deriveTerminalCounters(this.counters, outcome, commit.effects);
-		if (!Bun.deepEquals(nextCounters, commit.counters, true)) {
-			throw new Error("Runtime counters diverged from the committed crawl aggregate");
-		}
 		if (chargedDomain !== null) {
 			if (!isCanonicalDomainBudgetKey(chargedDomain)) {
 				throw new Error(`Invalid committed domain: ${chargedDomain}`);
@@ -266,7 +256,7 @@ export class CrawlState {
 		}
 		this.pendingDomains.delete(url);
 		this.terminalUrls.add(url);
-		Object.assign(this.counters, nextCounters);
+		this.counters = { ...counters };
 		this.observeOutcome(outcome);
 	}
 
