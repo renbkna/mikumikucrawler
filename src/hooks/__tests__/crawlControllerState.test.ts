@@ -155,7 +155,7 @@ describe("crawl controller state", () => {
 		expect(canStartCommand(state, "resume")).toBe(canStart);
 	});
 
-	test("a pending launch connects before a started frame and preserves a newer draft", () => {
+	test("a pending launch shows starting until its started frame and preserves a newer draft", () => {
 		const draft = { ...options, target: "https://next.example/" };
 		const launching = reduce(createInitialCrawlControllerState(), {
 			type: "crawlOptionsChanged",
@@ -167,17 +167,11 @@ describe("crawl controller state", () => {
 			data: summary({ status: "pending" }),
 		}).state;
 		expect(accepted).toMatchObject({
-			connectionState: "connecting",
 			runPhase: "starting",
 			crawlOptions: draft,
 			activeCrawlOptions: options,
 		});
-		const connected = reduce(accepted, {
-			type: "connectionChanged",
-			connectionState: "connected",
-		}).state;
-		expect(connected.connectionState).toBe("connected");
-		const started = reduce(connected, {
+		const started = reduce(accepted, {
 			type: "sseEventReceived",
 			envelope: event("crawl.started", {
 				resume: false,
@@ -832,7 +826,6 @@ describe("crawl controller state", () => {
 		expect(crawlProgress(next)).toBe(100);
 		expect(next).toMatchObject({
 			runPhase: "completed",
-			connectionState: "disconnected",
 			lastSequence: 3,
 			stats: counters(3),
 		});
@@ -851,7 +844,6 @@ describe("crawl controller state", () => {
 		expect(crawlProgress(transition.state)).toBe(100);
 		expect(transition.state).toMatchObject({
 			runPhase: phase,
-			connectionState: "disconnected",
 			pendingCommand: null,
 			stats: counters(3),
 		});
@@ -899,7 +891,6 @@ describe("crawl controller state", () => {
 		});
 		expect(transition.state).toMatchObject({
 			runPhase: "paused",
-			connectionState: "disconnected",
 			pendingCommand: null,
 			stats: counters(2),
 		});
@@ -1059,7 +1050,6 @@ describe("crawl controller state", () => {
 		expect(deleted).toMatchObject({
 			activeCrawlId: null,
 			activeCrawlOptions: null,
-			connectionState: "connected",
 			runPhase: "idle",
 			stats: counters(),
 			queueStats: null,

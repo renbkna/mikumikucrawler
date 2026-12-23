@@ -49,7 +49,6 @@ export interface CrawlControllerState {
 	crawlOptions: CrawlOptions;
 	activeCrawlOptions: CrawlOptions | null;
 	activeCrawlId: string | null;
-	connectionState: ConnectionState;
 	/** The last phase a snapshot or event proved. `displayedRunPhase` adds a stop that is still pending. */
 	runPhase: RunPhase;
 	stats: CrawlCounters;
@@ -104,7 +103,6 @@ export function createInitialCrawlControllerState(): CrawlControllerState {
 		crawlOptions: INITIAL_CRAWL_OPTIONS,
 		activeCrawlOptions: null,
 		activeCrawlId: null,
-		connectionState: "connected",
 		runPhase: "idle",
 		stats: createEmptyCrawlCounters(),
 		results: [],
@@ -215,7 +213,6 @@ function synchronizeCrawlSummary(
 		queueStats: retainedQueueStats(state, stats, runPhase),
 		stats,
 		runPhase: snapshotSettled ? runPhase : advancePhase(state.runPhase, runPhase),
-		connectionState: snapshotSettled ? "disconnected" : state.connectionState,
 		pendingCommand: snapshotSettled ? afterSettlement(state.pendingCommand) : state.pendingCommand,
 		lastSequence: crawl.eventSequence,
 	};
@@ -278,7 +275,6 @@ export type CrawlControllerAction =
 	| { type: "logsCleared" }
 	| { type: "logAppended"; message: string; level: ControllerLog["level"] }
 	| { type: "crawlRecoverySnapshotSynchronized"; snapshot: CrawlRecoverySnapshot }
-	| { type: "connectionChanged"; connectionState: ConnectionState }
 	| { type: "commandStarted"; kind: CommandKind }
 	| { type: "commandSucceeded"; kind: CommandKind }
 	| {
@@ -333,7 +329,6 @@ function applySettledEvent(
 				queueStats: retainedQueueStats(state, stats, runPhase),
 				runPhase,
 				stopReason,
-				connectionState: "disconnected",
 				pendingCommand: afterSettlement(state.pendingCommand),
 			},
 			effects: toast ? [toast] : [],
@@ -543,8 +538,6 @@ function reduceState(
 			return appendLog(state, action.message, action.level);
 		case "crawlRecoverySnapshotSynchronized":
 			return synchronizeSnapshot(state, action.snapshot);
-		case "connectionChanged":
-			return { ...state, connectionState: action.connectionState };
 		case "commandStarted":
 			if (!canStartCommand(state, action.kind)) return state;
 			return {
@@ -561,7 +554,6 @@ function reduceState(
 			const crawl = "crawl" in data ? data.crawl : data;
 			const next = resetLiveState(state);
 			next.activeCrawlId = crawl.id;
-			next.connectionState = "connecting";
 			if (kind === "resume") {
 				// Restore the session as the next launch's defaults only if there is no separate draft.
 				if (

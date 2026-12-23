@@ -6,6 +6,7 @@ import {
 } from "../../shared/contracts/index.js";
 import { getCrawlRecoverySnapshot, subscribeToCrawlEvents } from "../api/crawls";
 import {
+	type ConnectionState,
 	type CrawlControllerAction,
 	type CrawlControllerState,
 	isActiveRunPhase,
@@ -15,25 +16,25 @@ const DURABLE_RECOVERY_RETRY_MS = 5_000;
 
 type LiveState = Pick<CrawlControllerState, "activeCrawlId" | "lastSequence">;
 
-/** Owns the selected stream, bounded recovery concurrency, polling and stale callback rejection. */
+/** Owns the selected stream and its state, bounded recovery concurrency, polling and stale callback rejection. */
 export function useCrawlLiveConnection({
 	activeCrawlId,
-	connectionState,
 	runPhase,
 	readState,
 	dispatch,
 	getLifetimeSignal,
 	onRecoveryError,
-}: Pick<CrawlControllerState, "activeCrawlId" | "connectionState" | "runPhase"> & {
+}: Pick<CrawlControllerState, "activeCrawlId" | "runPhase"> & {
 	readState(): LiveState;
 	dispatch(action: CrawlControllerAction): void;
 	getLifetimeSignal(): AbortSignal;
 	onRecoveryError(message: string): void;
 }) {
+	const [connection, setConnection] = useState<ConnectionState>("disconnected");
 	const subscriptionRef = useRef<{
 		crawlId: string;
 		controller: AbortController;
-		connection: ReturnType<typeof subscribeToCrawlEvents>;
+		stream: ReturnType<typeof subscribeToCrawlEvents>;
 	} | null>(null);
 	const durableSyncRef = useRef<{
 		crawlId: string;
@@ -47,7 +48,7 @@ export function useCrawlLiveConnection({
 		if (!subscription || (crawlId !== undefined && subscription.crawlId !== crawlId)) return;
 		subscriptionRef.current = null;
 		subscription.controller.abort();
-		subscription.connection.close();
+		subscription.stream.close();
 	});
 
 	// A stop response may advance the sequence past the final event before SSE delivers it.
@@ -117,30 +118,27 @@ export function useCrawlLiveConnection({
 		}
 	});
 
-	const connectToEvents = useEffectEvent((crawlId: string) => {
+	const connect = useEffectEvent((crawlId: string) => {
 		const lifetimeSignal = getLifetimeSignal();
 		if (lifetimeSignal.aborted) return;
 		closeSubscription();
 		cancelDurableSync();
 		setRetryCrawlId(null);
 		durableSyncErrorCrawlIdRef.current = null;
-		dispatch({ type: "connectionChanged", connectionState: "connecting" });
+		setConnection("connecting");
 		const subscriptionController = new AbortController();
 		const isCurrent = () => !lifetimeSignal.aborted && !subscriptionController.signal.aborted;
-		const connection = subscribeToCrawlEvents(crawlId, {
+		const stream = subscribeToCrawlEvents(crawlId, {
 			onOpen: () => {
 				if (!isCurrent()) return;
-				dispatch({ type: "connectionChanged", connectionState: "connected" });
+				setConnection("connected");
 				// The server subscribes before it answers, so a snapshot read now covers every
 				// event published before this stream began delivering.
 				void synchronizeDurableSnapshot(crawlId);
 			},
 			onError: () => {
 				if (!isCurrent()) return;
-				dispatch({
-					type: "connectionChanged",
-					connectionState: "disconnected",
-				});
+				setConnection("disconnected");
 				void synchronizeDurableSnapshot(crawlId);
 			},
 			onInvalidEvent: () => {
@@ -151,7 +149,7 @@ export function useCrawlLiveConnection({
 				if (isCurrent()) applyEnvelope(event);
 			},
 		});
-		subscriptionRef.current = { crawlId, controller: subscriptionController, connection };
+		subscriptionRef.current = { crawlId, controller: subscriptionController, stream };
 		void synchronizeDurableSnapshot(crawlId);
 	});
 	useEffect(() => {
@@ -160,7 +158,7 @@ export function useCrawlLiveConnection({
 		// after failed reads until durable state arrives or the selection changes.
 		if (
 			!crawlId ||
-			(retryCrawlId !== crawlId && (connectionState === "connected" || !isActiveRunPhase(runPhase)))
+			(retryCrawlId !== crawlId && (connection === "connected" || !isActiveRunPhase(runPhase)))
 		) {
 			return;
 		}
@@ -184,7 +182,7 @@ export function useCrawlLiveConnection({
 			cancelled = true;
 			if (retryTimer) clearTimeout(retryTimer);
 		};
-	}, [activeCrawlId, connectionState, runPhase, retryCrawlId]);
+	}, [activeCrawlId, connection, runPhase, retryCrawlId]);
 
 	useEffect(
 		() => () => {
@@ -193,5 +191,5 @@ export function useCrawlLiveConnection({
 		},
 		[],
 	);
-	return connectToEvents;
+	return { connect, connection };
 }

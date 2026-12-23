@@ -65,9 +65,8 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 		runPhase: state.runPhase,
 	});
 
-	const connectToEvents = useCrawlLiveConnection({
+	const { connect: connectToEvents, connection } = useCrawlLiveConnection({
 		activeCrawlId: state.activeCrawlId,
-		connectionState: state.connectionState,
 		runPhase: state.runPhase,
 		readState: () => stateRef.current,
 		dispatch,
@@ -282,7 +281,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 		isSearchingPages: pageSearch.isLoading,
 		pageSearchError: pageSearch.error,
 		...availability,
-		connectionState: state.connectionState,
+		connectionState: connection,
 		resumableSessions: state.resumableSessions.items,
 		resumableSessionsLoading: state.resumableSessions.isLoading,
 		resumableSessionsError: state.resumableSessions.error,
