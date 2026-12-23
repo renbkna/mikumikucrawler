@@ -1,9 +1,9 @@
-import { getEncoding } from "encoding-sniffer";
 import { type DocumentKind, documentKind } from "../../../shared/documentKind.js";
 import type { Logger } from "../../config/logging.js";
 import { DYNAMIC_RENDER_TIMEOUT_MS, FETCH_HEADERS, TIMEOUT_CONSTANTS } from "../../constants.js";
 import { type HttpClient, isOutboundPolicyError } from "../../outbound/HttpClient.js";
 import { maxProcessableDocumentBytes } from "../../processors/contentTypes.js";
+import { decodeDocument } from "../../processors/documentDecoding.js";
 import { getErrorMessage } from "../../utils/helpers.js";
 import { disposeResponseBody, readLimitedResponseBody } from "../../utils/responseBody.js";
 import type { AcquireWork, WorkLease } from "../../utils/WorkPermitPool.js";
@@ -119,33 +119,9 @@ async function readResponseContent(
 		content:
 			kind === "pdf"
 				? Buffer.from(body.bytes.buffer, body.bytes.byteOffset, body.bytes.byteLength)
-				: decodeDocumentBytes(body.bytes, contentType, kind),
+				: decodeDocument(body.bytes, contentType, kind),
 		contentLength: body.bytes.byteLength,
 	};
-}
-
-function decodeDocumentBytes(
-	bytes: Uint8Array,
-	contentType: string,
-	kind: "html" | "json",
-): string {
-	const match = /(?:^|;)\s*charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]*))/i.exec(contentType);
-	const declared = match?.[1] ?? match?.[2] ?? match?.[3];
-	const encoding =
-		kind === "html"
-			? getEncoding(bytes, {
-					defaultEncoding: "utf-8",
-					...(declared ? { transportLayerEncodingLabel: declared } : {}),
-				})
-			: declared;
-	if (encoding) {
-		try {
-			return new TextDecoder(encoding).decode(bytes);
-		} catch {
-			// Unsupported labels fall back to the platform's replacement-mode UTF-8 decoder.
-		}
-	}
-	return new TextDecoder("utf-8").decode(bytes);
 }
 
 /** Facts about a final document response, whichever transport produced it. */

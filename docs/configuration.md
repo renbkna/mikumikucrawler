@@ -74,7 +74,8 @@ doesn't consume the network timeout.
 ## stored content
 
 for static HTML, a byte order mark takes priority over the HTTP charset,
-then the document's encoding declaration. undeclared text defaults to UTF-8.
+then the encoding declared in the first 256 KiB of the document's head.
+undeclared text defaults to UTF-8.
 
 **Skip original source** still retains extracted text. JSON documents retain
 their text, including large numeric identifiers. a top-level JSON string is
