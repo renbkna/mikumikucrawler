@@ -12,13 +12,36 @@ Report: written at the end. Until then this file is the working memory.
 
 ## Done
 
-- Gate: static checks run together and tests use one worker per core. Same 1,023 tests with coverage.
-- Chromium can no longer open connections of its own. Every page, redirect and hint goes through the client that refuses private addresses (`browserEgress.test.ts`).
-- Crawls saved by 2.0.0 stay readable: a database the 2.0.0 code wrote is opened, searched, exported and resumed by a test.
-- Redirects of rendered pages go through the crawler's own client, hop by hop: robots, page delay, limits and cookies apply, and the page behind them is rendered (`renderedRedirects.test.ts`).
-- Three user journeys run through the real server, database, event stream and browser (`userJourneys.browser.test.ts`): a first crawl with default settings; pause, closed tab, resume; server killed mid-crawl, restarted, resumed.
+Every fix has a test that failed before it. A second agent tried to refute each lane, and what it found was fixed too.
+
+**Crawls that no longer break**
+
+- One page that answers with an odd status such as LinkedIn's 999, or one link to a host like `example.com...`, ended the whole crawl. Now it is one failed page or no link at all. Crawls that 2.0.0 paused with such links resume.
+- A full disk or one failed write deleted the queue. Now the crawl is interrupted and can be resumed.
+- Resuming a crawl that was paused during an outage deleted its queue. Now it works through it.
+- If the answer to a launch or resume got lost, the crawl ran on without any control in the app. Now the app finds it again.
+- A client that read a lot could no longer press Pause. Reads and commands have separate limits now.
+
+**Politeness**
+
+- Every request, redirects included, asks one owner right before it leaves (`HostSchedule.ts`). 2.0.0 could send several pages at once after a slow robots.txt, and redirects could starve until pages failed.
+- `Retry-After` on robots.txt is honoured. Known rules stay in force while robots.txt can't be read. A delay above 60 s counts as 60 s instead of none.
+- Redirects to excluded places are skipped pages, not failures, so 20 of them no longer stop a healthy crawl.
+
+**Reading pages**
+
+- Redirects of rendered pages go through the crawler's own client, hop by hop, and the page behind them is rendered.
+- PDFs are read off the server's thread: a heavy one no longer freezes the API, and force stop ends it. Chinese and Japanese PDFs keep their text, and words with a font change stay whole.
+- Search finds words inside Japanese, Chinese and Thai sentences and English words typed halfway. Word counts work for those languages.
+- XHTML, late charset declarations, `<meta name="Description">` and older block elements are read correctly.
+
+**Under the hood**
+
+- Gate: static checks run together, tests use one worker per core.
+- Crawls saved by 2.0.0 stay readable: databases the 2.0.0 code wrote are opened, searched, exported and resumed by tests.
+- Three user journeys run through the real server, database, event stream and browser (`userJourneys.browser.test.ts`).
 - Dependencies moved to releases that are at least 7 days old. Two overrides give cheerio a parse5 without a known fault that lost pages with broken characters.
-- `bun run bench`: a generated 200-host site, crawled end to end over HTTP, SSE and SQLite, then rendered, then watched live in the real UI. `--root` measures another checkout.
+- `bun run bench`: a generated 200-host site, crawled end to end, rendered, then watched live in the real UI. `--root` measures another checkout.
 
 ## Measured
 
@@ -28,10 +51,10 @@ Report: written at the end. Until then this file is the working memory.
 
 ## Next
 
-1. Running since 21:19 UTC: five writers, one per code area (rendering, politeness, text extraction, storage and API, client logic). Each fixes the findings of the bug hunt with a test that failed first, then another agent tries to refute the change.
-1. The bug hunt itself is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-1. Next wave: memory limits against hostile robots.txt, HTML and PDF files, streams whose reader vanished, then the rest of the architecture plan.
-1. Split the slowest test files: `crawlScenarios`, `launch.browser`, `useCrawlController.browser`.
+1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
+2. Running: rendering (pop-ups, stalled bodies, consent, app chunks), then the settled fixes of the client and politeness lanes.
+3. Running: memory limits for hostile HTML and PDF files, and the smaller gaps in text extraction.
+4. Then: robots.txt limits, shutdown with a vanished client, the architecture plan (one owner per decision between fetch, pipeline, queue and storage), measurements on a quiet machine, large test files split, docs.
 
 ## For the visuals session
 
@@ -66,9 +89,18 @@ I can't send you messages: that needs the owner's approval on their own device. 
   - In forced colours pressed buttons look unpressed. One shared rule for `button[aria-pressed="true"]:not(.map-node, .edition)` with system colours fixes it.
 - The inspector requests the content of every new page while it follows. On a fast crawl that alone used up the limit of 100 requests a minute, and **Pause crawl** was refused. I separate the limits on the server. `usePageContent.ts` should also wait about 2 s between pages it only follows, and load a page the user selects at once.
 
+- `ToastRegion.browser.test.ts` line 123, "a focused toast pauses…", fails now and then under load, on 2.0.0 too: its clock runs in real time with 50 ms of slack. Pause the clock after `install`.
+- `inspectHtml` in `pageDocument.ts` parses XHTML sources as HTML, so a self-closing script swallows the page in Reader and Links. `isXhtml` in `shared/documentKind.ts` tells them apart. Links in `<template shadowrootmode>` are missing from the Links view.
+- When a search refresh is refused, the hook now keeps the last results and reports the error. The status line shows only the error.
+
 ## For you to decide
 
-Nothing yet.
+1. **Counters.** Redirects to places your settings exclude now count as skipped, not failed. Japanese, Chinese and Thai pages show real word counts. Saved crawls keep their old numbers. I recommend keeping both.
+2. **Resume starts the count of 20 failures again.** Otherwise Resume deletes the queue it just offered. Unit tests of 2.0.0 demanded the old rule, so it may have been meant. Reverting "Work through the kept queue…" restores it.
+3. **Export format, unchanged.** `crawledAt` has no time zone, and Excel shows Japanese CSV files garbled because the file lacks a UTF-8 mark. I recommend changing both, but scripts that read your exports would notice.
+4. **Crawl delays above 60 s** are capped at 60 s, which is still faster than such a site asks for. Obeying any delay could make a crawl take days.
+5. **One new log line** in Activity: "Postponed: … asked to wait …". Please check the wording.
+6. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
 
 ## Learned
 
