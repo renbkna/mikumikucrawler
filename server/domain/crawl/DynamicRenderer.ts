@@ -18,16 +18,16 @@ import {
 	waitForReadableBody,
 } from "./rendering/browserPage.js";
 import { dismissConsentPrompt } from "./rendering/consentPrompt.js";
-import type {
-	CrawlRenderer,
-	DocumentNavigation,
-	DynamicRenderAttempt,
+import {
+	type CrawlRenderer,
+	type DocumentNavigation,
+	type DynamicRenderAttempt,
+	unrestrictedNavigation,
 } from "./rendering/contracts.js";
 import { MainDocument } from "./rendering/mainDocument.js";
 import {
 	configurePinnedBrowserPage,
 	createDynamicBrowserContextOptions,
-	type DynamicRouteResult,
 } from "./rendering/pinnedBrowserNetwork.js";
 
 const RENDERER_UNAVAILABLE: DynamicRenderAttempt = {
@@ -144,40 +144,11 @@ export class DynamicRenderer implements CrawlRenderer {
 		);
 	}
 
-	private async configurePage(
-		page: Page,
-		url: string,
-		pageLifetime: AbortSignal,
-		signal?: AbortSignal,
-		onDocumentResult?: (result: DynamicRouteResult, url: string) => void,
-		navigation?: DocumentNavigation,
-		onDocumentStatus?: (statusCode: number) => void,
-	): Promise<void> {
-		await page.setViewportSize(DYNAMIC_RENDERER_CONSTANTS.VIEWPORT);
-		await configurePinnedBrowserPage(page, {
-			httpClient: this.httpClient,
-			pageLifetime,
-			...(signal ? { signal } : {}),
-			...(url === this.localSeedUrl ? { seedUrl: url } : {}),
-			...(onDocumentResult ? { onDocumentResult } : {}),
-			...(onDocumentStatus ? { onDocumentStatus } : {}),
-			...(navigation
-				? { authorizeDocumentDestination: navigation.authorize, onRedirect: navigation.onRedirect }
-				: {}),
-		});
-
-		page.on("dialog", (dialog) => {
-			dialog.dismiss().catch((err) => {
-				this.logger.debug(`Failed to dismiss dialog: ${getErrorMessage(err)}`);
-			});
-		});
-	}
-
 	async render(
 		url: string,
 		signal?: AbortSignal,
-		navigation?: DocumentNavigation,
-		onDocumentStatus?: (statusCode: number) => void,
+		navigation: DocumentNavigation = unrestrictedNavigation,
+		onDocumentStatus: (statusCode: number) => void = () => {},
 	): Promise<DynamicRenderAttempt> {
 		signal?.throwIfAborted();
 		if (!this.isEnabled()) return RENDERER_UNAVAILABLE;
@@ -194,22 +165,22 @@ export class DynamicRenderer implements CrawlRenderer {
 		return this.host.withPage(
 			signal,
 			() => this.openPage(signal),
-			(page) => this.renderPage(page, url, signal, navigation, onDocumentStatus),
-			navigation?.queued,
+			(page) => this.renderPage(page, url, navigation, onDocumentStatus, signal),
+			navigation.queued,
 		);
 	}
 
 	private async renderPage(
 		page: Page,
 		url: string,
+		navigation: DocumentNavigation,
+		onDocumentStatus: (statusCode: number) => void,
 		signal?: AbortSignal,
-		navigation?: DocumentNavigation,
-		onDocumentStatus?: (statusCode: number) => void,
 	): Promise<DynamicRenderAttempt> {
 		let abortCleanup: Promise<void> | undefined;
 		// Ends once the result is decided: later route results count for nothing.
 		const lifetime = new AbortController();
-		const main = new MainDocument(url, navigation, onDocumentStatus);
+		const main = new MainDocument(url, navigation, onDocumentStatus, lifetime.signal);
 		const contentUnavailable = (): DynamicRenderAttempt => ({
 			type: "staticFallback",
 			reason: "content-unavailable",
@@ -231,32 +202,25 @@ export class DynamicRenderer implements CrawlRenderer {
 				using _stopNavigation = onAbort(clock.signal, () => {
 					abortCleanup ??= this.closePageSafely(page);
 				});
-				await this.configurePage(
-					page,
-					url,
-					lifetime.signal,
-					clock.signal,
-					(result, routedUrl) => {
-						if (
-							lifetime.signal.aborted ||
-							main.outcome ||
-							(result.type === "raw" && clock.signal.aborted)
-						) {
-							if (result.type === "raw") void disposeResponseBody(result.response);
-							return;
-						}
-						main.report(result, routedUrl);
+				await page.setViewportSize(DYNAMIC_RENDERER_CONSTANTS.VIEWPORT);
+				await configurePinnedBrowserPage(page, {
+					httpClient: this.httpClient,
+					signal: clock.signal,
+					pageLifetime: lifetime.signal,
+					document: {
+						allowLocalhost: url === this.localSeedUrl,
+						authorize: (target, targetSignal) =>
+							clock.suspend(() => main.authorize(target, targetSignal)),
+						onRedirect: (target) => main.reportRedirect(target),
+						onStatus: (status) => main.reportStatus(status),
+						onResult: (result, routedUrl) => main.report(result, routedUrl),
 					},
-					navigation &&
-						clock.wrap({
-							...navigation,
-							authorize: (target, targetSignal) => main.authorize(target, targetSignal),
-							onRedirect: (target) => main.reportRedirect(target),
-						}),
-					(status) => {
-						if (!lifetime.signal.aborted) main.reportStatus(status);
-					},
-				);
+				});
+				page.on("dialog", (dialog) => {
+					dialog.dismiss().catch((err) => {
+						this.logger.debug(`Failed to dismiss dialog: ${getErrorMessage(err)}`);
+					});
+				});
 				signal?.throwIfAborted();
 
 				const refused = await Promise.race([

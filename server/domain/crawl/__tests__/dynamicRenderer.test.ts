@@ -22,13 +22,42 @@ import {
 	createDynamicRouteBudget,
 	createDynamicSubrequestAdmission,
 	fulfillRouteWithPinnedHttpClient,
+	type MainDocumentRoute,
 } from "../rendering/pinnedBrowserNetwork.js";
 
 const crawledPage = { mainFrame: () => mainFrame } as unknown as Page;
 const mainFrame = { page: () => crawledPage } as unknown as Frame;
 const createCdpSession = async () => ({ on: () => {}, send: async () => {} });
 
-async function captureRouteHandler(options: Parameters<typeof configurePinnedBrowserPage>[1]) {
+const documentRoute = (overrides: Partial<MainDocumentRoute> = {}): MainDocumentRoute => ({
+	allowLocalhost: false,
+	authorize: () => {},
+	onRedirect: () => {},
+	onStatus: () => {},
+	onResult: () => {},
+	...overrides,
+});
+
+/** Answers one route by itself. A document is the crawled one unless stated otherwise. */
+const answerRoute = (
+	route: Route,
+	httpClient: HttpClient,
+	overrides: Partial<Parameters<typeof fulfillRouteWithPinnedHttpClient>[1]> = {},
+) =>
+	fulfillRouteWithPinnedHttpClient(route, {
+		httpClient,
+		signal: new AbortController().signal,
+		pageLifetime: new AbortController().signal,
+		budget: createDynamicRouteBudget(),
+		subrequests: createDynamicSubrequestAdmission(4, 0),
+		document: route.request().resourceType() === "document" ? documentRoute() : undefined,
+		...overrides,
+	});
+
+async function captureRouteHandler(
+	httpClient: HttpClient,
+	document: Partial<MainDocumentRoute> = {},
+) {
 	let handler: ((route: Route) => Promise<void>) | undefined;
 	const context = {
 		newCDPSession: createCdpSession,
@@ -39,7 +68,12 @@ async function captureRouteHandler(options: Parameters<typeof configurePinnedBro
 		routeWebSocket: mock(async () => undefined),
 	};
 	crawledPage.context = () => context as unknown as BrowserContext;
-	await configurePinnedBrowserPage(crawledPage, options);
+	await configurePinnedBrowserPage(crawledPage, {
+		httpClient,
+		signal: new AbortController().signal,
+		pageLifetime: new AbortController().signal,
+		document: documentRoute(document),
+	});
 	if (!handler) throw new Error("Expected browser route handler");
 	return handler;
 }
@@ -284,7 +318,12 @@ describe("dynamic renderer network contract", () => {
 		};
 
 		const page = { context: () => context, mainFrame: () => mainFrame } as unknown as Page;
-		await configurePinnedBrowserPage(page, { httpClient });
+		await configurePinnedBrowserPage(page, {
+			httpClient,
+			signal: new AbortController().signal,
+			pageLifetime: new AbortController().signal,
+			document: documentRoute(),
+		});
 		if (!initScript) throw new Error("Expected a browser initialization script");
 		const realm = {
 			RTCPeerConnection: class {},
@@ -304,21 +343,20 @@ describe("dynamic renderer network contract", () => {
 		expect(routeWebSocket).toHaveBeenCalledWith("**/*", expect.any(Function));
 	});
 
-	test("grants localhost capability only to the exact seed document request", async () => {
+	test("grants localhost capability only to the first document of the page", async () => {
 		const fetch = mock(async (_request: Parameters<HttpClient["fetch"]>[0]) => new Response("ok"));
 		const httpClient: HttpClient = { fetch };
-		const handler = await captureRouteHandler({
-			httpClient,
-			seedUrl: "http://localhost:3000/",
-		});
+		const handler = await captureRouteHandler(httpClient, { allowLocalhost: true });
 
 		await handler(createRoute({ url: "http://localhost:3000/", resourceType: "document" }).route);
 		await handler(
 			createRoute({ url: "http://localhost:3000/app.js", resourceType: "script" }).route,
 		);
+		await handler(createRoute({ url: "http://localhost:3000/", resourceType: "document" }).route);
 
-		expect(fetch.mock.calls[0]?.[0]).toMatchObject({ allowLocalhostOnInitialRequest: true });
-		expect(fetch.mock.calls[1]?.[0]).not.toHaveProperty("allowLocalhostOnInitialRequest");
+		expect(
+			fetch.mock.calls.map(([request]) => request.allowLocalhostOnInitialRequest ?? false),
+		).toEqual([true, false, false]);
 	});
 
 	test("blocks an unauthorized client-side main-frame navigation before dispatch", async () => {
@@ -334,11 +372,10 @@ describe("dynamic renderer network contract", () => {
 			}
 		});
 		const onDocumentResult = mock(() => undefined);
-		const handler = await captureRouteHandler({
-			httpClient: { fetch },
-			onDocumentResult,
-			authorizeDocumentDestination: authorizeDestination,
-		});
+		const handler = await captureRouteHandler(
+			{ fetch },
+			{ onResult: onDocumentResult, authorize: authorizeDestination },
+		);
 
 		await handler(createRoute({ url: "https://source.example/start" }).route);
 		const blocked = createRoute({
@@ -382,11 +419,10 @@ describe("dynamic renderer network contract", () => {
 		});
 		const authorizeDestination = mock(async (_url: string) => undefined);
 		const onDocumentResult = mock(() => undefined);
-		const handler = await captureRouteHandler({
-			httpClient: { fetch },
-			onDocumentResult,
-			authorizeDocumentDestination: authorizeDestination,
-		});
+		const handler = await captureRouteHandler(
+			{ fetch },
+			{ onResult: onDocumentResult, authorize: authorizeDestination },
+		);
 
 		await handler(createRoute({ url: "https://source.example/start" }).route);
 		await handler(createRoute({ url: "https://final.example/page" }).route);
@@ -411,7 +447,7 @@ describe("dynamic renderer network contract", () => {
 			fetch: async () =>
 				new Response("<main>ok</main>", { headers: { "content-type": "text/html" } }),
 		};
-		const handler = await captureRouteHandler({ httpClient });
+		const handler = await captureRouteHandler(httpClient);
 		const route = handler;
 		const load = async (url: string, resourceType: string) => {
 			const created = createRoute({ url, resourceType });
@@ -437,7 +473,7 @@ describe("dynamic renderer network contract", () => {
 
 	test("a pop-up is refused, and a browser that is already gone cannot fail the refusal", async () => {
 		const fetch = mock(async () => new Response("must not run"));
-		const handler = await captureRouteHandler({ httpClient: { fetch } });
+		const handler = await captureRouteHandler({ fetch });
 		const otherPage = { page: () => ({}) } as unknown as Frame;
 		const frames = [
 			() => otherPage,
@@ -467,11 +503,10 @@ describe("dynamic renderer network contract", () => {
 		});
 		const authorizeDestination = mock(async () => undefined);
 		const onDocumentResult = mock(() => undefined);
-		const handler = await captureRouteHandler({
-			httpClient: { fetch },
-			onDocumentResult,
-			authorizeDocumentDestination: authorizeDestination,
-		});
+		const handler = await captureRouteHandler(
+			{ fetch },
+			{ onResult: onDocumentResult, authorize: authorizeDestination },
+		);
 
 		await handler(
 			createRoute({
@@ -501,7 +536,7 @@ describe("dynamic renderer network contract", () => {
 		});
 		const httpClient: HttpClient = { fetch };
 
-		const result = await fulfillRouteWithPinnedHttpClient(route, httpClient);
+		const result = await answerRoute(route, httpClient);
 
 		expect(fetch).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -536,7 +571,7 @@ describe("dynamic renderer network contract", () => {
 		const controller = new AbortController();
 		const fetch = mock<HttpClient["fetch"]>(async () => new Response("ok"));
 
-		await fulfillRouteWithPinnedHttpClient(route, { fetch }, { signal: controller.signal });
+		await answerRoute(route, { fetch }, { signal: controller.signal });
 
 		const forwarded = fetch.mock.calls[0]?.[0].signal;
 		expect(forwarded?.aborted).toBe(false);
@@ -548,7 +583,7 @@ describe("dynamic renderer network contract", () => {
 		const page = new AbortController();
 		const signals: (AbortSignal | undefined)[] = [];
 		const load = (resourceType: string, fetch: () => Promise<Response>) =>
-			fulfillRouteWithPinnedHttpClient(
+			answerRoute(
 				createRoute({ url: "https://example.com/data", resourceType }).route,
 				{
 					fetch: ({ signal }) => {
@@ -590,7 +625,7 @@ describe("dynamic renderer network contract", () => {
 			),
 		};
 
-		await expect(fulfillRouteWithPinnedHttpClient(route, httpClient)).resolves.toEqual({
+		await expect(answerRoute(route, httpClient)).resolves.toEqual({
 			type: "fulfilled",
 		});
 		expect(httpClient.fetch).toHaveBeenCalledWith(expect.objectContaining({ redirect: "manual" }));
@@ -622,7 +657,7 @@ describe("dynamic renderer network contract", () => {
 		});
 		const httpClient: HttpClient = { fetch };
 
-		await fulfillRouteWithPinnedHttpClient(route, httpClient);
+		await answerRoute(route, httpClient);
 
 		expect(calls.abort).not.toHaveBeenCalled();
 		expect(calls.fulfill).toHaveBeenCalledTimes(1);
@@ -658,7 +693,7 @@ describe("dynamic renderer network contract", () => {
 		if (!response.body) throw new Error("Missing response body");
 		using read = spyOn(response.body, "getReader");
 		const fetch = mock(async () => response);
-		expect(await fulfillRouteWithPinnedHttpClient(route, { fetch })).toMatchObject({
+		expect(await answerRoute(route, { fetch })).toMatchObject({
 			type: "aborted",
 			reason: "response-budget",
 		});
@@ -672,7 +707,7 @@ describe("dynamic renderer network contract", () => {
 		const script = " ".repeat(1536 * 1024);
 		const html = `<html><script>${script}</script></html>`;
 		const { route, calls } = createRoute({ url: "https://example.com/video" });
-		const result = await fulfillRouteWithPinnedHttpClient(route, {
+		const result = await answerRoute(route, {
 			fetch: async () => new Response(html, { headers: { "content-type": "text/html" } }),
 		});
 		expect(result.type).toBe("fulfilled");
@@ -719,7 +754,7 @@ describe("dynamic renderer network contract", () => {
 		if (!response.body) throw new Error("Missing response body");
 		using read = spyOn(response.body, "getReader");
 		const fetch = mock(async () => response);
-		expect(await fulfillRouteWithPinnedHttpClient(route, { fetch })).toMatchObject({
+		expect(await answerRoute(route, { fetch })).toMatchObject({
 			type: "aborted",
 			reason: "response-too-large",
 		});
@@ -739,7 +774,7 @@ describe("dynamic renderer network contract", () => {
 		Object.defineProperty(response.body, "cancel", { value: cancel });
 		const httpClient: HttpClient = { fetch: mock(async () => response) };
 
-		const result = await fulfillRouteWithPinnedHttpClient(route, httpClient);
+		const result = await answerRoute(route, httpClient);
 
 		expect(result).toEqual({
 			type: "aborted",
@@ -767,7 +802,7 @@ describe("dynamic renderer network contract", () => {
 			const onDocumentResult = mock(() => {
 				expect(calls.abort).not.toHaveBeenCalled();
 			});
-			const handler = await captureRouteHandler({ httpClient, onDocumentResult });
+			const handler = await captureRouteHandler(httpClient, { onResult: onDocumentResult });
 			await handler(route);
 			expect(onDocumentResult).toHaveBeenCalledWith(
 				{ type: "raw", response, url: "https://example.com/data.json" },
@@ -795,7 +830,7 @@ describe("dynamic renderer network contract", () => {
 			});
 			const httpClient: HttpClient = { fetch: mock(async () => new Response("must not run")) };
 
-			const result = await fulfillRouteWithPinnedHttpClient(route, httpClient);
+			const result = await answerRoute(route, httpClient);
 
 			expect({ resourceType, method, result }).toEqual({
 				resourceType,
@@ -823,9 +858,9 @@ describe("dynamic renderer network contract", () => {
 			);
 			const budget = createDynamicRouteBudget(1, 1024);
 
-			await expect(fulfillRouteWithPinnedHttpClient(route, { fetch }, { budget })).resolves.toEqual(
-				{ type: "fulfilled" },
-			);
+			await expect(answerRoute(route, { fetch }, { budget })).resolves.toEqual({
+				type: "fulfilled",
+			});
 			const request = fetch.mock.calls[0]?.[0];
 			expect(request?.method).toBe(method);
 			expect(new TextDecoder().decode(request?.body)).toBe('{"page":2}');
@@ -844,15 +879,17 @@ describe("dynamic renderer network contract", () => {
 		const second = createRoute({ url: "https://example.com/data", resourceType: "fetch" });
 		const third = createRoute({ url: "https://example.com/extra", resourceType: "fetch" });
 
-		await expect(
-			fulfillRouteWithPinnedHttpClient(first.route, httpClient, { budget }),
-		).resolves.toEqual({ type: "fulfilled" });
-		await expect(
-			fulfillRouteWithPinnedHttpClient(second.route, httpClient, { budget }),
-		).resolves.toEqual({ type: "aborted", reason: "response-budget" });
-		await expect(
-			fulfillRouteWithPinnedHttpClient(third.route, httpClient, { budget }),
-		).resolves.toEqual({ type: "aborted", reason: "request-budget" });
+		await expect(answerRoute(first.route, httpClient, { budget })).resolves.toEqual({
+			type: "fulfilled",
+		});
+		await expect(answerRoute(second.route, httpClient, { budget })).resolves.toEqual({
+			type: "aborted",
+			reason: "response-budget",
+		});
+		await expect(answerRoute(third.route, httpClient, { budget })).resolves.toEqual({
+			type: "aborted",
+			reason: "request-budget",
+		});
 
 		expect(first.calls.fulfill).toHaveBeenCalledTimes(1);
 		expect(second.calls.abort).toHaveBeenCalledTimes(1);
@@ -868,7 +905,7 @@ describe("dynamic renderer network contract", () => {
 		const httpClient: HttpClient = { fetch: mock(async () => new Response("unused")) };
 		const { route } = createRoute({ url: "https://example.com/" });
 		await expect(
-			fulfillRouteWithPinnedHttpClient(route, httpClient, {
+			answerRoute(route, httpClient, {
 				budget: createDynamicRouteBudget(0, 0),
 			}),
 		).resolves.toEqual({ type: "aborted", reason: "request-budget" });
@@ -886,7 +923,7 @@ describe("dynamic renderer network contract", () => {
 		];
 
 		const results = await Promise.all(
-			routes.map(({ route }) => fulfillRouteWithPinnedHttpClient(route, httpClient, { budget })),
+			routes.map(({ route }) => answerRoute(route, httpClient, { budget })),
 		);
 
 		expect(results).toContainEqual({ type: "fulfilled" });
@@ -906,7 +943,7 @@ describe("dynamic renderer network contract", () => {
 		const budget = createDynamicRouteBudget(5, 5);
 		const controller = new AbortController();
 		const load = (response: Response, signal?: AbortSignal) =>
-			fulfillRouteWithPinnedHttpClient(
+			answerRoute(
 				createRoute({ url: "https://example.com/data", resourceType: "fetch" }).route,
 				{ fetch: async () => response },
 				{ budget, ...(signal ? { signal } : {}) },
@@ -924,7 +961,7 @@ describe("dynamic renderer network contract", () => {
 	test("a download refused for its declared size leaves the budget to the rest of the page", async () => {
 		const budget = createDynamicRouteBudget(2, 5);
 		const load = (response: Response) =>
-			fulfillRouteWithPinnedHttpClient(
+			answerRoute(
 				createRoute({ url: "https://example.com/data", resourceType: "fetch" }).route,
 				{ fetch: async () => response },
 				{ budget },
@@ -941,7 +978,7 @@ describe("dynamic renderer network contract", () => {
 			fetch: mock(async () => new Response(new Uint8Array([1, 2, 3]))),
 		};
 
-		await expect(fulfillRouteWithPinnedHttpClient(route, httpClient)).resolves.toEqual({
+		await expect(answerRoute(route, httpClient)).resolves.toEqual({
 			type: "aborted",
 			reason: "unsupported-content",
 			contentType: "",
@@ -994,10 +1031,7 @@ describe("dynamic renderer network contract", () => {
 			},
 		};
 
-		await fulfillRouteWithPinnedHttpClient(route, httpClient, {
-			admitSubrequest: admission,
-			isMainDocument: false,
-		});
+		await answerRoute(route, httpClient, { subrequests: admission });
 
 		expect((dispatchTimes[1] ?? 0) - (dispatchTimes[0] ?? 0)).toBeGreaterThanOrEqual(15);
 	});
@@ -1017,9 +1051,10 @@ describe("dynamic renderer network contract", () => {
 			},
 		};
 
-		await expect(
-			fulfillRouteWithPinnedHttpClient(route, httpClient, { budget }),
-		).resolves.toMatchObject({ type: "aborted", reason: "request-budget" });
+		await expect(answerRoute(route, httpClient, { budget })).resolves.toMatchObject({
+			type: "aborted",
+			reason: "request-budget",
+		});
 		expect(calls.abort).toHaveBeenCalledTimes(1);
 		expect(calls.fulfill).not.toHaveBeenCalled();
 	});
@@ -1033,7 +1068,7 @@ describe("dynamic renderer network contract", () => {
 			fetch: mock(async () => new Response("console.log('ok')")),
 		};
 
-		await fulfillRouteWithPinnedHttpClient(route, httpClient);
+		await answerRoute(route, httpClient);
 
 		expect(calls.continue).not.toHaveBeenCalled();
 		expect(calls.fulfill).toHaveBeenCalled();
@@ -1049,8 +1084,8 @@ describe("dynamic renderer network contract", () => {
 			fetch: mock(async () => new Response("unused")),
 		};
 
-		await fulfillRouteWithPinnedHttpClient(image.route, httpClient);
-		await fulfillRouteWithPinnedHttpClient(ftp.route, httpClient);
+		await answerRoute(image.route, httpClient);
+		await answerRoute(ftp.route, httpClient);
 
 		expect(httpClient.fetch).not.toHaveBeenCalled();
 		expect(image.calls.abort).toHaveBeenCalled();
@@ -1488,7 +1523,7 @@ test("navigation carries browser settings, seed identity and document callbacks 
 			requests.map((request) => [request.url, request.allowLocalhostOnInitialRequest]),
 		).toEqual([
 			[seed, true],
-			[songUrl, undefined],
+			[songUrl, false],
 		]);
 		expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
 		expect(onRedirect).toHaveBeenCalledWith(songUrl);

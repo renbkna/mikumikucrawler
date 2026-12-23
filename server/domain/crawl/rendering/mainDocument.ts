@@ -1,3 +1,4 @@
+import { disposeResponseBody } from "../../../utils/responseBody.js";
 import type { DocumentNavigation, DynamicRenderAttempt } from "./contracts.js";
 import type { DynamicDocumentResponse, DynamicRouteResult } from "./pinnedBrowserNetwork.js";
 
@@ -53,9 +54,15 @@ export class MainDocument {
 	constructor(
 		/** Where the main frame was last sent. */
 		public url: string,
-		private readonly navigation: DocumentNavigation | undefined,
-		private readonly onStatus: ((statusCode: number) => void) | undefined,
+		private readonly navigation: DocumentNavigation,
+		private readonly onStatus: (statusCode: number) => void,
+		/** Reports after its end count for nothing. */
+		private readonly pageLifetime: AbortSignal,
 	) {}
+
+	private get isSettled(): boolean {
+		return this.outcome !== undefined || this.pageLifetime.aborted;
+	}
 
 	/** Settles once the page is next refused to leave the document it shows. */
 	nextRefusal(): Promise<void> {
@@ -65,21 +72,25 @@ export class MainDocument {
 	/** Asks the crawl whether the main frame may load `url` next. */
 	authorize(url: string, signal?: AbortSignal): Promise<void> | void {
 		return this.shown
-			? this.navigation?.authorizeLeaving(url, signal)
-			: this.navigation?.authorize(url, signal);
+			? this.navigation.authorizeLeaving(url, signal)
+			: this.navigation.authorize(url, signal);
 	}
 
 	reportStatus(statusCode: number): void {
-		if (!this.outcome) this.onStatus?.(statusCode);
+		if (!this.isSettled) this.onStatus(statusCode);
 	}
 
 	/** A redirect away from a shown document counts only once its destination is not refused. */
 	reportRedirect(url: string): void {
 		if (this.shown) this.redirectedTo = url;
-		else this.navigation?.onRedirect(url);
+		else this.navigation.onRedirect(url);
 	}
 
 	report(result: DynamicRouteResult, url: string): void {
+		if (this.isSettled) {
+			if (result.type === "raw") void disposeResponseBody(result.response);
+			return;
+		}
 		if (this.shown && result.type === "aborted" && result.reason !== "transport-failure") {
 			this.redirectedTo = undefined;
 			this.response = this.shown;
@@ -95,7 +106,7 @@ export class MainDocument {
 		if (result.type === "aborted") this.outcome = classifyFailure(result, url);
 		if (this.response) this.shown = this.response;
 		if (this.redirectedTo !== undefined && (this.response || this.outcome)) {
-			this.navigation?.onRedirect(this.redirectedTo);
+			this.navigation.onRedirect(this.redirectedTo);
 			this.redirectedTo = undefined;
 		}
 	}

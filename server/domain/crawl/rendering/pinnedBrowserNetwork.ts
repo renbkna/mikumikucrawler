@@ -146,18 +146,29 @@ export type DynamicRouteResult =
 			statusCode?: number;
 	  };
 
-interface DynamicRouteRequestOptions {
-	onDocumentResult?: PinnedBrowserPageOptions["onDocumentResult"];
-	onRedirect?: (url: string) => void;
-	onDocumentStatus?: (statusCode: number) => void;
-	signal?: AbortSignal | undefined;
-	pageLifetime?: AbortSignal | undefined;
-	allowLocalhostOnInitialRequest?: boolean;
-	budget?: DynamicRouteBudget;
-	/** Asked right before each request for the crawled document leaves. */
-	authorizeDocument?: DestinationAuthorizer | undefined;
-	admitSubrequest?: DynamicSubrequestAdmission;
-	isMainDocument?: boolean;
+/** What the crawl grants the document of the main frame, and what it wants to know about it. */
+export interface MainDocumentRoute {
+	allowLocalhost: boolean;
+	/** Asked right before each request for the document leaves. */
+	authorize: DestinationAuthorizer;
+	onRedirect: (url: string) => void;
+	/** 0 when a request starts, then the status of the answer that is not a redirect. */
+	onStatus: (statusCode: number) => void;
+	/** Reported before the browser hears of it. The receiver owns the body of a raw document. */
+	onResult: (result: DynamicRouteResult, url: string) => void;
+}
+
+/** Everything a request of the page is answered with. */
+interface PageRequestContext {
+	httpClient: HttpClient;
+	/** Cancels everything, including a document that was handed over unread. */
+	signal: AbortSignal;
+	/** Drops what the page still asks for or receives once its result is decided. */
+	pageLifetime: AbortSignal;
+	budget: DynamicRouteBudget;
+	subrequests: DynamicSubrequestAdmission;
+	/** Present for the document of the main frame only. Every other request is a subrequest. */
+	document?: MainDocumentRoute | undefined;
 }
 
 function shouldSkipSecurityValidation(url: string): boolean {
@@ -243,31 +254,23 @@ function requestMethodPolicy(
 
 export async function fulfillRouteWithPinnedHttpClient(
 	route: PausedRoute,
-	httpClient: HttpClient,
-	options: DynamicRouteRequestOptions = {},
+	context: PageRequestContext,
 ): Promise<DynamicRouteResult> {
-	const result = await dispatchRoute(route, httpClient, options);
-	// Aborting can reject page.goto immediately. Classify every main-document
+	const result = await dispatchRoute(route, context);
+	// Aborting can reject page.goto immediately. Report every main-document
 	// outcome before that rejection, including refusals and transport failures.
-	options.onDocumentResult?.(result, route.request().url());
-	if (result.type === "aborted") {
-		const isMainDocument =
-			route.request().resourceType() === "document" && (options.isMainDocument ?? true);
-		await route.abort(isMainDocument ? "aborted" : "failed");
-	}
+	context.document?.onResult(result, route.request().url());
+	if (result.type === "raw" || result.type === "aborted")
+		await route.abort(context.document ? "aborted" : "failed");
 	return result;
 }
 
 async function dispatchRoute(
 	route: PausedRoute,
-	httpClient: HttpClient,
-	options: DynamicRouteRequestOptions,
+	{ httpClient, budget, subrequests, document, ...context }: PageRequestContext,
 ): Promise<DynamicRouteResult> {
 	const request = route.request();
 	const requestUrl = request.url();
-	const isDocument = request.resourceType() === "document";
-	const isMainDocument = isDocument && (options.isMainDocument ?? true);
-	const budget = options.budget ?? createDynamicRouteBudget();
 	if (shouldSkipSecurityValidation(requestUrl)) {
 		await route.continue();
 		return { type: "continued" };
@@ -299,10 +302,8 @@ async function dispatchRoute(
 
 	// Tied to the page only until this function returns: a raw document outlives its page.
 	const loading = new AbortController();
-	using _pageEnds = onAbort(options.pageLifetime, () => loading.abort());
-	const signal = options.signal
-		? AbortSignal.any([options.signal, loading.signal])
-		: loading.signal;
+	using _pageEnds = onAbort(context.pageLifetime, () => loading.abort());
+	const signal = AbortSignal.any([context.signal, loading.signal]);
 	let releaseSubrequest: WorkLease | undefined;
 	let redirected = false;
 	const authorizeSubrequest: DestinationAuthorizer = async (url, signal) => {
@@ -311,17 +312,14 @@ async function dispatchRoute(
 			if (!budget.chargeRequest()) {
 				throw new DynamicRouteBudgetError("Dynamic redirect request budget exhausted");
 			}
-			await options.admitSubrequest?.waitForDispatch(url, signal);
+			await subrequests.waitForDispatch(url, signal);
 		}
 		redirected = true;
 	};
 	try {
-		if (!isMainDocument && options.admitSubrequest) {
-			releaseSubrequest = await options.admitSubrequest.acquire(requestUrl, signal);
-		}
+		if (!document) releaseSubrequest = await subrequests.acquire(requestUrl, signal);
 		const response = await httpClient.fetch({
 			url: requestUrl,
-			...(options.onRedirect ? { onRedirect: options.onRedirect } : {}),
 			headers: {
 				"accept-language": FETCH_HEADERS["Accept-Language"],
 				...request.headers(),
@@ -331,20 +329,27 @@ async function dispatchRoute(
 			signal,
 			// Only the main frame follows a fulfilled 3xx; Chromium leaves a subframe that
 			// receives one without a document, so subframe redirects are followed here.
-			...(isMainDocument ? { redirect: "manual" as const } : {}),
-			...(options.allowLocalhostOnInitialRequest ? { allowLocalhostOnInitialRequest: true } : {}),
-			authorize: isMainDocument ? options.authorizeDocument : authorizeSubrequest,
+			...(document
+				? {
+						redirect: "manual",
+						allowLocalhostOnInitialRequest: document.allowLocalhost,
+						authorize: document.authorize,
+						onRedirect: document.onRedirect,
+					}
+				: { authorize: authorizeSubrequest }),
 		});
 		const contentType = response.headers.get("content-type") ?? "";
 		const isBrowserRedirect =
-			isMainDocument &&
+			document !== undefined &&
 			REDIRECT_STATUS_CODES.has(response.status) &&
 			response.headers.has("location");
-		if (isMainDocument && !isBrowserRedirect) options.onDocumentStatus?.(response.status);
+		if (!isBrowserRedirect) document?.onStatus(response.status);
+		const isDocument = request.resourceType() === "document";
 		const kind = isDocument ? documentKind(contentType) : null;
 		if (isDocument && !isBrowserRedirect) {
-			if (isMainDocument && (!response.ok || kind === "pdf" || kind === "json")) {
-				// The context must transfer the response before aborting the navigation.
+			if (document && (!response.ok || kind === "pdf" || kind === "json")) {
+				if (signal.aborted) await disposeResponseBody(response);
+				signal.throwIfAborted();
 				return { type: "raw", url: requestUrl, response };
 			}
 			if ((response.ok && kind === null) || kind === "pdf" || kind === "json") {
@@ -374,7 +379,7 @@ async function dispatchRoute(
 			return {
 				type: "aborted",
 				reason: body.reason,
-				...(isMainDocument ? { statusCode: response.status } : {}),
+				...(document ? { statusCode: response.status } : {}),
 			};
 		}
 
@@ -385,7 +390,7 @@ async function dispatchRoute(
 		});
 		return {
 			type: "fulfilled",
-			...(isMainDocument
+			...(document
 				? {
 						documentResponse: {
 							url: requestUrl,
@@ -508,18 +513,10 @@ function requestingFrame(request: ReturnType<PausedRoute["request"]>, page: Page
 	return frame.page() === page ? frame : undefined;
 }
 
-export interface PinnedBrowserPageOptions {
-	onRedirect?: (url: string) => void;
-	onDocumentStatus?: (statusCode: number) => void;
-	httpClient: HttpClient;
-	/** Cancels everything, including a document that was handed over unread. */
-	signal?: AbortSignal;
-	/** Drops what the page still asks for or receives once its result is decided. */
-	pageLifetime?: AbortSignal;
-	/** The one main-document URL granted the localhost capability on its first request. */
-	seedUrl?: string;
-	onDocumentResult?: (result: DynamicRouteResult, url: string) => void;
-	authorizeDocumentDestination?: DestinationAuthorizer;
+export interface PinnedBrowserPageOptions
+	extends Pick<PageRequestContext, "httpClient" | "signal" | "pageLifetime"> {
+	/** `allowLocalhost` holds for the first document that the main frame loads, and no other. */
+	document: MainDocumentRoute;
 }
 
 /**
@@ -528,16 +525,7 @@ export interface PinnedBrowserPageOptions {
  */
 export async function configurePinnedBrowserPage(
 	page: Page,
-	{
-		httpClient,
-		signal,
-		pageLifetime,
-		seedUrl,
-		onDocumentResult,
-		onDocumentStatus,
-		onRedirect,
-		authorizeDocumentDestination,
-	}: PinnedBrowserPageOptions,
+	{ document, ...shared }: PinnedBrowserPageOptions,
 ): Promise<void> {
 	const context = page.context();
 	const mainFrame = page.mainFrame();
@@ -548,43 +536,30 @@ export async function configurePinnedBrowserPage(
 			WebTransport: { value: undefined, writable: false, configurable: false },
 		});
 	});
-	let seedCapabilityAvailable = seedUrl !== undefined;
+	let { allowLocalhost } = document;
 	// Each main-document load, such as the reload after accepting a consent wall, starts a
 	// fresh budget; loops stay bounded by the render deadline and subrequest admission.
 	let budget = createDynamicRouteBudget();
-	const admitSubrequest = createDynamicSubrequestAdmission();
+	const subrequests = createDynamicSubrequestAdmission();
 	const handle = async (route: PausedRoute): Promise<void> => {
 		const request = route.request();
 		const frame = requestingFrame(request, page);
 		if (!frame) return route.abort("failed");
 		// Documents in other frames are subrequests, not the crawled document.
-		const isMainDocument = request.resourceType() === "document" && frame === mainFrame;
-		if (isMainDocument) {
-			budget = createDynamicRouteBudget();
-			onDocumentStatus?.(0);
+		if (request.resourceType() !== "document" || frame !== mainFrame) {
+			await fulfillRouteWithPinnedHttpClient(route, { ...shared, budget, subrequests });
+			return;
 		}
-		const documentBudget = budget;
-		const useSeedCapability =
-			seedCapabilityAvailable && isMainDocument && request.url() === seedUrl;
-		if (useSeedCapability) {
-			seedCapabilityAvailable = false;
-		}
-		const result = await fulfillRouteWithPinnedHttpClient(route, httpClient, {
-			signal,
-			pageLifetime,
-			allowLocalhostOnInitialRequest: useSeedCapability,
-			budget: documentBudget,
-			...(isMainDocument && onRedirect ? { onRedirect } : {}),
-			...(isMainDocument && onDocumentStatus ? { onDocumentStatus } : {}),
-			...(isMainDocument && onDocumentResult ? { onDocumentResult } : {}),
-			...(isMainDocument ? { authorizeDocument: authorizeDocumentDestination } : {}),
-			admitSubrequest,
-			isMainDocument,
+		budget = createDynamicRouteBudget();
+		document.onStatus(0);
+		const granted = { ...document, allowLocalhost };
+		allowLocalhost = false;
+		await fulfillRouteWithPinnedHttpClient(route, {
+			...shared,
+			budget,
+			subrequests,
+			document: granted,
 		});
-		if (result.type === "raw") {
-			if (!onDocumentResult) await disposeResponseBody(result.response);
-			await route.abort("aborted");
-		}
 	};
 	await context.route("**/*", (route) => handle(pausedByPlaywright(route)));
 	await routeRedirectedDocuments(page, handle);
