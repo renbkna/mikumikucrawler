@@ -61,14 +61,18 @@ function chooseMainContentCandidate(
 	return bestCandidate.text;
 }
 
-function cleanMetadataValue(value: string | undefined): string {
-	const text = withoutLineBreakMarks(value ?? "").trim();
+/**
+ * A title or description as the crawl saves and announces it. It is cut here, before it leaves the
+ * worker, because a PDF of 10 KB can unpack to a title of 10 MB.
+ */
+export function metadataText(value = ""): string {
+	const text = withoutLineBreakMarks(value).trim();
 	return truncateUtf8Text(text, PAGE_TEXT_LIMITS.metadataValueBytes);
 }
 
 /** A title on one line, as document.title reads it. Non-breaking spaces stay. */
 function cleanTitle(value: string | undefined): string {
-	return cleanMetadataValue(value?.replace(/[\t\n\f\r ]+/g, " "));
+	return metadataText(value?.replace(/[\t\n\f\r ]+/g, " "));
 }
 
 function asciiLower(value: string): string {
@@ -227,8 +231,7 @@ export function extractMetadata($: CheerioAPI): PageMetadata {
 			cleanTitle(first.get("og:title")) ||
 			cleanTitle(first.get("h1")),
 		description:
-			cleanMetadataValue(first.get("description")) ||
-			cleanMetadataValue(first.get("og:description")),
+			metadataText(first.get("description")) || metadataText(first.get("og:description")),
 		robots: [noindex && "noindex", nofollow && "nofollow"].filter(Boolean).join(", "),
 	};
 }

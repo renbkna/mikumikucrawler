@@ -268,6 +268,17 @@ describe("PDF limits", () => {
 	});
 });
 
+// Search takes a word with an invisible mark for two words.
+test("a title and a subject lose the invisible marks for line breaks, as in HTML", async () => {
+	const { metadata } = await read({
+		numPages: 0,
+		getMetadata: async () => ({
+			info: { Title: "Bundes\u00ADkanzler", Subject: "\uFEFFBundes\u200Btag " },
+		}),
+	});
+	expect(metadata).toEqual({ title: "Bundeskanzler", description: "Bundestag" });
+});
+
 test("PDF text keeps page boundaries across empty pages, ignores empty items and releases each page", async () => {
 	const released: number[] = [];
 	const result = await read({

@@ -1,9 +1,8 @@
 import { fileURLToPath } from "node:url";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { PAGE_TEXT_LIMITS } from "../../shared/contracts/pageData.js";
-import { truncateUtf8Text } from "../../shared/text.js";
 import type { ProcessedContent } from "../types.js";
 import { analyzeContent } from "./analysisUtils.js";
+import { metadataText } from "./extractionUtils.js";
 import { readPdfText } from "./pdfText.js";
 
 // pdf.js reads these files by path when a document uses a font without including it. It refuses a
@@ -45,14 +44,10 @@ export async function readPdfDocument(
 	return {
 		mainContent,
 		analysis: analyzeContent(mainContent),
-		metadata: { title: cleanMetadata(info.Title), description: cleanMetadata(info.Subject) },
+		metadata: { title: infoText(info.Title), description: infoText(info.Subject) },
 		mediaCount: 0,
 		links: [],
 	};
 }
 
-function cleanMetadata(value: unknown): string {
-	return typeof value === "string"
-		? truncateUtf8Text(value.trim(), PAGE_TEXT_LIMITS.metadataValueBytes)
-		: "";
-}
+const infoText = (value: unknown) => (typeof value === "string" ? metadataText(value) : "");
