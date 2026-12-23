@@ -15,6 +15,7 @@
         "franc": "^6.2.0",
         "ipaddr.js": "^2.5.0",
         "lru-cache": "^11.6.0",
+        "parse5-htmlparser2-tree-adapter": "8.0.2",
         "pdfjs-dist": "^6.5.438",
         "pino": "^10.4.0",
         "playwright": "1.66.0",
