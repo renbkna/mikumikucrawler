@@ -58,11 +58,45 @@ export function documentElements($: CheerioAPI, selector: string) {
 	return $($.root().toArray().flatMap(elementsInside)).filter(selector);
 }
 
+/** The children of an element with a shadow root, by the name of the slot that shows them. */
+interface Slots {
+	filled: Map<string, PageNode[]>;
+	/** For slots among these children. They belong to the tree around the element. */
+	outer: Slots | undefined;
+}
+
 interface OpenElement {
 	nodes: PageNode[];
+	slots: Slots | undefined;
 	next: number;
 	span: { start: number; end: number };
 	block: boolean;
+}
+
+/** What a browser shows inside an element: its children, its shadow root, or what fills the slot. */
+function shownInside(
+	element: PageElement,
+	slots: Slots | undefined,
+): Pick<OpenElement, "nodes" | "slots"> {
+	const shadowRoot = element.children.find(declaresShadowRoot);
+	if (shadowRoot) {
+		// The parser puts a fragment between a template and its content.
+		const [fragment] = shadowRoot.children;
+		const own = element.children.filter(
+			(node) => node !== shadowRoot && (node.type === "text" || "attribs" in node),
+		);
+		const slotOf = (node: PageNode) => ("attribs" in node && node.attribs.slot) || "";
+		return {
+			nodes: fragment?.type === "root" ? fragment.children : shadowRoot.children,
+			slots: { filled: Map.groupBy(own, slotOf), outer: slots },
+		};
+	}
+	const slot = element.attribs.name ?? "";
+	const filling = element.name === "slot" && slots?.filled.get(slot);
+	if (!filling) return { nodes: element.children, slots };
+	// Another slot of this name shows its default. So no node is read twice.
+	slots?.filled.delete(slot);
+	return { nodes: filling, slots: slots?.outer };
 }
 
 /**
@@ -87,12 +121,12 @@ export function readText($: CheerioAPI, root: PageElement, omitted: string) {
 		length += part.length;
 		spaced = line.endsWith(" ");
 	};
-	const enter = (element: PageElement) => {
+	const enter = (element: PageElement, slots?: Slots) => {
 		const block = BLOCK_ELEMENTS.has(element.name);
 		spaced ||= block;
 		const span = { start: length, end: length };
 		if (element !== root) spans.set(element, span);
-		open.push({ nodes: element.children, next: 0, span, block });
+		open.push({ ...shownInside(element, slots), next: 0, span, block });
 	};
 	enter(root);
 	for (let current = open.at(-1); current; current = open.at(-1)) {
@@ -102,7 +136,8 @@ export function readText($: CheerioAPI, root: PageElement, omitted: string) {
 			current.span.end = length;
 			spaced ||= current.block;
 		} else if (node.type !== "tag") add(ownText(node));
-		else if (!skip.has(node) && !hiddenInlineStyle(node.attribs.style ?? "")) enter(node);
+		else if (!skip.has(node) && !hiddenInlineStyle(node.attribs.style ?? ""))
+			enter(node, current.slots);
 	}
 	return { text: parts.join(""), spans };
 }

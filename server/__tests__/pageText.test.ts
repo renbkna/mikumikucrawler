@@ -54,3 +54,13 @@ test.each([
 	expect(saved).toMatchObject([{ title: "Guestbook" }]);
 	expect(found).toEqual(words);
 });
+
+test("the text of a web component that the server rendered is found by search", async () => {
+	const { saved, found } = await crawlPage(
+		`<title>Shop</title><shop-card><template shadowrootmode="open"><style>p{color:teal}</style>
+<h2>Leek</h2><slot></slot><p>In stock</p></template><p>Three per bundle</p></shop-card>`,
+		["leek", "stock"],
+	);
+	expect(saved).toMatchObject([{ content: "Leek Three per bundle In stock" }]);
+	expect(found).toEqual(["leek", "stock"]);
+});
