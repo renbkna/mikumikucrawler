@@ -1,4 +1,4 @@
-import type { CrawlOptions } from "../../shared/contracts/index.js";
+import { type CrawlOptions, isTerminalCrawlStatus } from "../../shared/contracts/index.js";
 import { PinnedHttpClient, type Resolver } from "../outbound/HttpClient.js";
 import { CrawlManager } from "../runtime/CrawlManager.js";
 import { EventStream } from "../runtime/EventStream.js";
@@ -118,4 +118,15 @@ export async function settled(storage: Storage, crawlId: string, status: string,
 		(crawl) => crawl?.status === status,
 		timeoutMs,
 	);
+}
+
+/** Waits for the run to end in whichever way, so a wrong ending fails with its reason. */
+export async function ended(storage: Storage, crawlId: string, timeoutMs = 4000) {
+	const run = await waitFor(
+		() => storage.repos.crawlRuns.getById(crawlId),
+		(crawl) => crawl !== null && crawl !== undefined && isTerminalCrawlStatus(crawl.status),
+		timeoutMs,
+	);
+	if (!run) throw new Error(`Unknown crawl: ${crawlId}`);
+	return run;
 }

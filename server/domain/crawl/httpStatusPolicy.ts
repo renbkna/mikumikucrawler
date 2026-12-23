@@ -22,3 +22,11 @@ export function shouldAdaptDomainDelay(statusCode: number): boolean {
 export function shouldTreatRobotsResponseAsNoRules(statusCode: number): boolean {
 	return ROBOTS_NO_RULES_STATUS_CODES.has(statusCode);
 }
+
+/**
+ * The code a page result may record. Servers can send others, such as 999, which RFC 9110
+ * section 15 calls invalid; zero means that no response arrived.
+ */
+export function recordableStatus(statusCode: number): number | null {
+	return statusCode >= 100 && statusCode <= 599 ? statusCode : null;
+}

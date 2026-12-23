@@ -21,6 +21,7 @@ import type { CrawlQueue, QueueItem } from "./CrawlQueue.js";
 import type { CrawlState } from "./CrawlState.js";
 import type { Acquisition, NonPageCompletion, PageSuccess } from "./completion.js";
 import type { FetchService } from "./FetchService.js";
+import { recordableStatus } from "./httpStatusPolicy.js";
 import { hasUsablePageContent, isClientErrorShell, isSoft404 } from "./PageDecisionPolicy.js";
 import { buildPageResult } from "./PageResultBuilder.js";
 import type { DestinationAuthorizer } from "./rendering/contracts.js";
@@ -245,7 +246,7 @@ export class PagePipeline {
 			.finally(() => {
 				context.responseMs = Math.round(performance.now() - started);
 			});
-		context.statusCode = fetchResult.statusCode || null;
+		context.statusCode = recordableStatus(fetchResult.statusCode);
 		const releasePdfWork = fetchResult.type === "success" ? fetchResult.releasePdfWork : undefined;
 		try {
 			const terminal = (
@@ -263,7 +264,7 @@ export class PagePipeline {
 				effectiveUrl:
 					fetchResult.type === "success"
 						? fetchResult.effectiveUrl
-						: context.statusCode
+						: fetchResult.statusCode
 							? context.destination
 							: null,
 			});
