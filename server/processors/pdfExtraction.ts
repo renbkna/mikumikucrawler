@@ -16,7 +16,7 @@ const PDF_HEADER_WINDOW = 1024;
 
 /**
  * Reads text and metadata from a PDF and consumes its bytes. Rejects a document beyond a limit.
- * Only a finished document releases what pdf.js holds. End the thread to interrupt the work or
+ * Only a finished document releases what pdf.js holds. End the process to interrupt the work or
  * after a rejection.
  */
 export async function extractPdf(bytes: Uint8Array): Promise<ProcessedContent> {
