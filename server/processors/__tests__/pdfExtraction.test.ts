@@ -130,13 +130,39 @@ test("vertical text continues down its column, across a change of size, and sepa
 
 test.each([
 	// The page shows two words from right to left, אב and גדהו. The first half of the second is bold.
-	["from the left", "72 700 Td (fe) Tj /F2 12 Tf (dc) Tj /F1 12 Tf ( ba) Tj", "הו גד אב"],
+	["from the left", "72 700 Td (fe) Tj /F2 12 Tf (dc) Tj /F1 12 Tf ( ba) Tj", "אב גדהו"],
 	["from the right", "100 700 Td (ba) Tj /F2 12 Tf -30 0 Td (dc) Tj", "אב גד"],
 	["from the right, unbroken", "100 700 Td (ba) Tj /F2 12 Tf -13.34 0 Td (dc) Tj", "אבגד"],
 ])("Hebrew drawn %s joins only what belongs together", async (_, drawing, text) => {
 	const letters = "אבגדהו";
 	const { mainContent } = await readFile([`BT /F1 12 Tf ${drawing} ET`], {
 		fonts: { F1: standardFont("Helvetica", letters), F2: standardFont("Helvetica-Bold", letters) },
+	});
+	expect(mainContent).toBe(text);
+});
+
+/** Marked text, as browsers draw every letter whose shape the font names instead of the letter. */
+const marked = (text: string) => `/Span << /ActualText (x) >> BDC (${text}) Tj EMC`;
+
+// Browsers draw every line from left to right. F1 holds the letters of the case, F2 has the Latin ones.
+test.each([
+	["Arabic letter shapes", "ﺎﺒﺣﺮﻣ", `(.) Tj ${Array.from("abcde", marked).join(" ")}`, "مرحبا."],
+	["the shape of two joined letters", "ﻢﻼﺳ", Array.from("abc", marked).join(" "), "سلام"],
+	[
+		"an English word and a number in Hebrew",
+		"אבגד",
+		"(.dc) Tj /F2 12 Tf ( CD) Tj /F1 12 Tf ( ) Tj /F2 12 Tf (39) Tj /F1 12 Tf ( ba) Tj",
+		"אב CD 39 גד.",
+	],
+	[
+		"two Hebrew words in English",
+		"אבגד",
+		`/F2 12 Tf (The words [) Tj /F1 12 Tf ${marked("dc")} ( ) Tj ${marked("ba")} /F2 12 Tf (] mean hello) Tj`,
+		"The words [אב גד] mean hello",
+	],
+])("a line with %s is saved in reading order", async (_, letters, drawing, text) => {
+	const { mainContent } = await readFile([`BT /F1 12 Tf 72 700 Td ${drawing} ET`], {
+		fonts: { F1: standardFont("Helvetica", letters), F2: standardFont("Helvetica-Bold") },
 	});
 	expect(mainContent).toBe(text);
 });
