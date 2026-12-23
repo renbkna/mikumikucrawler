@@ -142,11 +142,19 @@ export class PagePipeline {
 				attempt.redirectUrl = url;
 			},
 			queued: async (wait) => {
-				// Others can take minutes. A crawl that has to end early leaves the page for later.
+				// Others can take minutes, so a crawl that has to end early leaves the page for later.
+				// What is free is taken at once, before the event loop turns.
+				let waiting = true;
 				using _giveUp = onAbort(state.stopSignal, () => {
-					if (!attempt.contacted) this.postpone(attempt);
+					setImmediate(() => {
+						if (waiting) this.postpone(attempt);
+					});
 				});
-				return await attempt.deadline.suspend(wait);
+				try {
+					return await attempt.deadline.suspend(wait);
+				} finally {
+					waiting = false;
+				}
 			},
 			authorize: async (url, transport = attempt.deadline.signal) => {
 				const signal = AbortSignal.any([transport, acquired]);

@@ -83,8 +83,7 @@ test.serial("a PDF that waits for other PDFs is still read afterwards", async ()
 	const { result, requested, tryScheduleRetry } = crawlPage({
 		dynamicRenderer: noRenderer,
 		acquirePdfWork: pool.acquire,
-		answer: () =>
-			new Response("not really a PDF", { headers: { "content-type": "application/pdf" } }),
+		answer: pdf,
 	});
 	await waitForOthers();
 	expect(requested).toHaveBeenCalledTimes(1);
@@ -92,6 +91,37 @@ test.serial("a PDF that waits for other PDFs is still read afterwards", async ()
 	// The body arrived and was handed to the PDF reader, which has its own opinion about it.
 	expect(await result).toMatchObject({ statusCode: 200, reason: "Content processing failed" });
 	expect(tryScheduleRetry).not.toHaveBeenCalled();
+});
+
+const pdf = () =>
+	new Response("not really a PDF", { headers: { "content-type": "application/pdf" } });
+
+test.serial("a pause does not wait until other PDFs were read", async () => {
+	const pool = new WorkPermitPool(1);
+	await pool.acquire();
+	const { result, state, postpone, tryScheduleRetry } = crawlPage({
+		dynamicRenderer: noRenderer,
+		acquirePdfWork: pool.acquire,
+		answer: pdf,
+	});
+	await waitForOthers();
+	state.requestStop("Pause requested");
+	expect(await result).toEqual({ outcome: "rescheduled" });
+	expect(postpone).toHaveBeenCalledTimes(1);
+	expect(tryScheduleRetry).not.toHaveBeenCalled();
+});
+
+test.serial("a PDF that arrives during a pause is read when nobody is in front of it", async () => {
+	const { result, state, postpone } = crawlPage({
+		dynamicRenderer: noRenderer,
+		acquirePdfWork: new WorkPermitPool(1).acquire,
+		answer: () => {
+			state.requestStop("Pause requested");
+			return pdf();
+		},
+	});
+	expect(await result).toMatchObject({ statusCode: 200, reason: "Content processing failed" });
+	expect(postpone).not.toHaveBeenCalled();
 });
 
 /** A renderer whose shared browser has no page left until `release` is called. */
