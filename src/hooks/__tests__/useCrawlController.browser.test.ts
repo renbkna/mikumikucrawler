@@ -72,3 +72,15 @@ test("mounted search follows durable revisions and isolates superseded requests"
 		await page.evaluate("calls.at(-1).release()");
 	});
 }, 20_000);
+
+test("a command that throws says why and releases the controls", async () => {
+	await withController(async (page) => {
+		await page.evaluate(
+			"crypto.randomUUID = () => {throw new Error('No randomness')}; c.handleTargetChange('https://example.com/')",
+		);
+		await page.waitForFunction("c.target === 'https://example.com/'");
+		expect(await page.evaluate("c.startCrawl()")).toBe("failed");
+		await page.waitForFunction("c.canStart");
+		expect(await page.evaluate("toasts")).toEqual([{ type: "error", message: "No randomness" }]);
+	});
+});
