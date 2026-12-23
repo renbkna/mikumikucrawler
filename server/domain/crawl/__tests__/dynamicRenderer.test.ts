@@ -16,14 +16,18 @@ import {
 } from "../rendering/browserPage.js";
 import { unrestrictedNavigation } from "../rendering/contracts.js";
 import {
+	createDynamicRouteBudget,
+	createDynamicSubrequestAdmission,
+} from "../rendering/pageBudget.js";
+import {
 	configurePinnedBrowserPage,
 	createDynamicBrowserContextOptions,
 	createDynamicBrowserLaunchArgs,
-	createDynamicRouteBudget,
-	createDynamicSubrequestAdmission,
+} from "../rendering/pinnedBrowserNetwork.js";
+import {
 	fulfillRouteWithPinnedHttpClient,
 	type MainDocumentRoute,
-} from "../rendering/pinnedBrowserNetwork.js";
+} from "../rendering/routeAnswer.js";
 
 const crawledPage = { mainFrame: () => mainFrame } as unknown as Page;
 const mainFrame = { page: () => crawledPage } as unknown as Frame;

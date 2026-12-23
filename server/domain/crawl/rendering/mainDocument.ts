@@ -1,6 +1,6 @@
 import { disposeResponseBody } from "../../../utils/responseBody.js";
 import type { DocumentNavigation, DynamicRenderAttempt } from "./contracts.js";
-import type { DynamicDocumentResponse, DynamicRouteResult } from "./pinnedBrowserNetwork.js";
+import type { DynamicDocumentResponse, DynamicRouteResult } from "./routeAnswer.js";
 
 type AbortedRoute = Extract<DynamicRouteResult, { type: "aborted" }>;
 

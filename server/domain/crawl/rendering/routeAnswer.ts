@@ -1,0 +1,245 @@
+import { documentKind } from "../../../../shared/documentKind.js";
+import {
+	type HttpClient,
+	isOutboundPolicyError,
+	REDIRECT_STATUS_CODES,
+} from "../../../outbound/HttpClient.js";
+import { maxProcessableDocumentBytes } from "../../../processors/contentTypes.js";
+import { onAbort } from "../../../utils/abort.js";
+import { getErrorMessage } from "../../../utils/helpers.js";
+import { disposeResponseBody } from "../../../utils/responseBody.js";
+import type { WorkLease } from "../../../utils/WorkPermitPool.js";
+import type { DestinationAuthorizer, RawDocument } from "./contracts.js";
+import type { DynamicRouteBudget, DynamicSubrequestAdmission } from "./pageBudget.js";
+import type { PausedRoute } from "./pausedRoute.js";
+import {
+	createOutboundHeaders,
+	createRouteFulfillHeaders,
+	requestMethodPolicy,
+} from "./requestShape.js";
+
+class DynamicRouteBudgetError extends Error {}
+
+export interface DynamicDocumentResponse {
+	url: string;
+	statusCode: number;
+	contentType: string;
+	xRobotsTag: string | null;
+	retryAfter: string | null;
+}
+
+export type DynamicRouteResult =
+	| { type: "fulfilled"; documentResponse?: DynamicDocumentResponse }
+	| { type: "continued" }
+	| RawDocument
+	| {
+			type: "aborted";
+			reason: "unsupported-content";
+			contentType: string;
+			statusCode: number;
+	  }
+	| {
+			type: "aborted";
+			reason:
+				| "policy"
+				| "unsupported-method"
+				| "request-budget"
+				| "response-budget"
+				| "response-too-large"
+				| "transport-failure";
+			message?: string;
+			statusCode?: number;
+	  };
+
+/** What the crawl grants the document of the main frame, and what it wants to know about it. */
+export interface MainDocumentRoute {
+	allowLocalhost: boolean;
+	/** Asked right before each request for the document leaves. */
+	authorize: DestinationAuthorizer;
+	onRedirect: (url: string) => void;
+	/** 0 when a request starts, then the status of the answer that is not a redirect. */
+	onStatus: (statusCode: number) => void;
+	/** Reported before the browser hears of it. The receiver owns the body of a raw document. */
+	onResult: (result: DynamicRouteResult, url: string) => void;
+}
+
+/** Everything a request of the page is answered with. */
+export interface PageRequestContext {
+	httpClient: HttpClient;
+	/** Cancels everything, including a document that was handed over unread. */
+	signal: AbortSignal;
+	/** Drops what the page still asks for or receives once its result is decided. */
+	pageLifetime: AbortSignal;
+	budget: DynamicRouteBudget;
+	subrequests: DynamicSubrequestAdmission;
+	/** Present for the document of the main frame only. Every other request is a subrequest. */
+	document?: MainDocumentRoute | undefined;
+}
+
+function shouldSkipSecurityValidation(url: string): boolean {
+	return url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("about:");
+}
+
+/** Fetches what a paused request asks for through the pinned client, and answers it. */
+export async function fulfillRouteWithPinnedHttpClient(
+	route: PausedRoute,
+	context: PageRequestContext,
+): Promise<DynamicRouteResult> {
+	const result = await dispatchRoute(route, context);
+	// Aborting can reject page.goto immediately. Report every main-document
+	// outcome before that rejection, including refusals and transport failures.
+	context.document?.onResult(result, route.request().url());
+	if (result.type === "raw" || result.type === "aborted")
+		await route.abort(context.document ? "aborted" : "failed");
+	return result;
+}
+
+async function dispatchRoute(
+	route: PausedRoute,
+	{ httpClient, budget, subrequests, document, ...context }: PageRequestContext,
+): Promise<DynamicRouteResult> {
+	const request = route.request();
+	const requestUrl = request.url();
+	if (shouldSkipSecurityValidation(requestUrl)) {
+		await route.continue();
+		return { type: "continued" };
+	}
+
+	const parsed = new URL(requestUrl);
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		return { type: "aborted", reason: "policy" };
+	}
+
+	if (["image", "font", "media"].includes(request.resourceType())) {
+		return { type: "aborted", reason: "policy" };
+	}
+	if (request.resourceType() === "stylesheet") {
+		// No layout is needed, so nothing is downloaded. Bundled apps load the styles of a lazy
+		// part before its code and give up the part when they fail, so they must count as loaded.
+		await route.fulfill({ status: 200, headers: { "content-type": "text/css" } });
+		return { type: "fulfilled" };
+	}
+
+	const requestMethod = requestMethodPolicy(request);
+	if (!requestMethod) {
+		return { type: "aborted", reason: "unsupported-method" };
+	}
+
+	if (!budget.chargeRequest()) {
+		return { type: "aborted", reason: "request-budget" };
+	}
+
+	// Tied to the page only until this function returns: a raw document outlives its page.
+	const loading = new AbortController();
+	using _pageEnds = onAbort(context.pageLifetime, () => loading.abort());
+	const signal = AbortSignal.any([context.signal, loading.signal]);
+	let releaseSubrequest: WorkLease | undefined;
+	let redirected = false;
+	const authorizeSubrequest: DestinationAuthorizer = async (url, signal) => {
+		// The request itself was charged and admitted above. Its redirects are extra requests.
+		if (redirected) {
+			if (!budget.chargeRequest()) {
+				throw new DynamicRouteBudgetError("Dynamic redirect request budget exhausted");
+			}
+			await subrequests.waitForDispatch(url, signal);
+		}
+		redirected = true;
+	};
+	try {
+		if (!document) releaseSubrequest = await subrequests.acquire(requestUrl, signal);
+		const response = await httpClient.fetch({
+			url: requestUrl,
+			headers: createOutboundHeaders(request),
+			...requestMethod,
+			signal,
+			// Only the main frame follows a fulfilled 3xx; Chromium leaves a subframe that
+			// receives one without a document, so subframe redirects are followed here.
+			...(document
+				? {
+						redirect: "manual",
+						allowLocalhostOnInitialRequest: document.allowLocalhost,
+						authorize: document.authorize,
+						onRedirect: document.onRedirect,
+					}
+				: { authorize: authorizeSubrequest }),
+		});
+		const contentType = response.headers.get("content-type") ?? "";
+		const isBrowserRedirect =
+			document !== undefined &&
+			REDIRECT_STATUS_CODES.has(response.status) &&
+			response.headers.has("location");
+		if (!isBrowserRedirect) document?.onStatus(response.status);
+		const isDocument = request.resourceType() === "document";
+		const kind = isDocument ? documentKind(contentType) : null;
+		if (isDocument && !isBrowserRedirect) {
+			if (document && (!response.ok || kind === "pdf" || kind === "json")) {
+				if (signal.aborted) await disposeResponseBody(response);
+				signal.throwIfAborted();
+				return { type: "raw", url: requestUrl, response };
+			}
+			if ((response.ok && kind === null) || kind === "pdf" || kind === "json") {
+				await disposeResponseBody(response);
+				return {
+					type: "aborted",
+					reason: "unsupported-content",
+					contentType,
+					statusCode: response.status,
+				};
+			}
+		}
+		if (isBrowserRedirect) {
+			await disposeResponseBody(response);
+			await route.fulfill({
+				status: response.status,
+				headers: createRouteFulfillHeaders(response.headers),
+			});
+			return { type: "fulfilled" };
+		}
+		const body = await budget.readBody(
+			response,
+			isDocument ? maxProcessableDocumentBytes(kind) : Number.POSITIVE_INFINITY,
+			signal,
+		);
+		if (body.type === "rejected") {
+			return {
+				type: "aborted",
+				reason: body.reason,
+				...(document ? { statusCode: response.status } : {}),
+			};
+		}
+
+		await route.fulfill({
+			status: response.status,
+			headers: createRouteFulfillHeaders(response.headers),
+			body: Buffer.from(body.bytes),
+		});
+		return {
+			type: "fulfilled",
+			...(document
+				? {
+						documentResponse: {
+							url: requestUrl,
+							statusCode: response.status,
+							contentType,
+							xRobotsTag: response.headers.get("x-robots-tag"),
+							retryAfter: response.headers.get("retry-after"),
+						},
+					}
+				: {}),
+		};
+	} catch (error) {
+		if (error instanceof DynamicRouteBudgetError) {
+			return { type: "aborted", reason: "request-budget", message: error.message };
+		}
+		if (isOutboundPolicyError(error)) {
+			return { type: "aborted", reason: "policy", message: error.message };
+		}
+		return {
+			type: "aborted",
+			reason: "transport-failure",
+			message: getErrorMessage(error),
+		};
+	} finally {
+		releaseSubrequest?.();
+	}
+}
