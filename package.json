@@ -24,7 +24,7 @@
 		"fix:unsafe": "biome check --write --unsafe .",
 		"preview": "bun --bun vite preview",
 		"start": "bun server/server.ts",
-		"test": "bun test --coverage --coverage-reporter=text --coverage-reporter=lcov",
+		"test": "bun test --parallel --coverage --coverage-reporter=text --coverage-reporter=lcov",
 		"mutate": "stryker run",
 		"clean": "rm -rf dist coverage node_modules/.tmp"
 	},
