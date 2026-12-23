@@ -179,7 +179,8 @@ export interface PausedRoute {
 		headers: Record<string, string>;
 		body?: Buffer;
 	}): Promise<void>;
-	abort(): Promise<void>;
+	/** After "aborted" the frame keeps its current document. After "failed" it shows an error. */
+	abort(reason: "aborted" | "failed"): Promise<void>;
 	continue(): Promise<void>;
 }
 
@@ -193,7 +194,7 @@ const settleAnswer = (answer: Promise<unknown>): Promise<void> =>
 const pausedByPlaywright = (route: Route): PausedRoute => ({
 	request: () => route.request(),
 	fulfill: (response) => settleAnswer(route.fulfill(response)),
-	abort: () => settleAnswer(route.abort()),
+	abort: (reason) => settleAnswer(route.abort(reason)),
 	continue: () => settleAnswer(route.continue()),
 });
 
@@ -249,7 +250,11 @@ export async function fulfillRouteWithPinnedHttpClient(
 	// Aborting can reject page.goto immediately. Classify every main-document
 	// outcome before that rejection, including refusals and transport failures.
 	options.onDocumentResult?.(result, route.request().url());
-	if (result.type === "aborted") await route.abort();
+	if (result.type === "aborted") {
+		const isMainDocument =
+			route.request().resourceType() === "document" && (options.isMainDocument ?? true);
+		await route.abort(isMainDocument ? "aborted" : "failed");
+	}
 	return result;
 }
 
@@ -474,8 +479,13 @@ async function routeRedirectedDocuments(
 						...(body ? { body: body.toString("base64") } : {}),
 					}),
 				),
-			abort: () =>
-				settleAnswer(session.send("Fetch.failRequest", { requestId, errorReason: "Failed" })),
+			abort: (reason) =>
+				settleAnswer(
+					session.send("Fetch.failRequest", {
+						requestId,
+						errorReason: reason === "aborted" ? "Aborted" : "Failed",
+					}),
+				),
 			continue: pass,
 		});
 	});
@@ -546,7 +556,7 @@ export async function configurePinnedBrowserPage(
 	const handle = async (route: PausedRoute): Promise<void> => {
 		const request = route.request();
 		const frame = requestingFrame(request, page);
-		if (!frame) return route.abort();
+		if (!frame) return route.abort("failed");
 		// Documents in other frames are subrequests, not the crawled document.
 		const isMainDocument = request.resourceType() === "document" && frame === mainFrame;
 		if (isMainDocument) {
@@ -573,7 +583,7 @@ export async function configurePinnedBrowserPage(
 		});
 		if (result.type === "raw") {
 			if (!onDocumentResult) await disposeResponseBody(result.response);
-			await route.abort();
+			await route.abort("aborted");
 		}
 	};
 	await context.route("**/*", (route) => handle(pausedByPlaywright(route)));

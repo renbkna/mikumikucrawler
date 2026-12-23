@@ -39,7 +39,10 @@ export type DynamicRenderAttempt =
 export type DestinationAuthorizer = (url: string, signal?: AbortSignal) => Promise<void> | void;
 
 export interface DocumentNavigation {
+	/** Asked right before each request on the way to the document. A refusal ends the attempt. */
 	authorize: DestinationAuthorizer;
+	/** Asked instead once a document is shown and the page itself goes on. A refusal keeps it. */
+	authorizeLeaving: DestinationAuthorizer;
 	onRedirect(url: string): void;
 	/** Waits for something that pages share, such as a browser page, outside every time limit. */
 	queued<T>(wait: () => Promise<T>): Promise<T>;
@@ -48,6 +51,7 @@ export interface DocumentNavigation {
 /** For a document that belongs to no crawl. */
 export const unrestrictedNavigation: DocumentNavigation = {
 	authorize() {},
+	authorizeLeaving() {},
 	onRedirect() {},
 	queued: (wait) => wait(),
 };

@@ -31,7 +31,7 @@ import type { Departure, HostSchedule } from "./HostSchedule.js";
 import { recordableStatus } from "./httpStatusPolicy.js";
 import { hasUsablePageContent, isClientErrorShell, isSoft404 } from "./PageDecisionPolicy.js";
 import { buildPageResult } from "./PageResultBuilder.js";
-import type { DocumentNavigation } from "./rendering/contracts.js";
+import type { DestinationAuthorizer, DocumentNavigation } from "./rendering/contracts.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 type PagePipelineState = CrawlAdmissionState &
@@ -139,8 +139,14 @@ export class PagePipeline {
 		attempt: Attempt,
 		acquired: AbortSignal,
 	): DocumentNavigation {
-		const { options, state } = this.deps;
+		const { state } = this.deps;
+		const authorize =
+			(leaving: boolean): DestinationAuthorizer =>
+			(url, transport = attempt.deadline.signal) =>
+				this.admit(attempt, source, url, AbortSignal.any([transport, acquired]), leaving);
 		return {
+			authorize: authorize(false),
+			authorizeLeaving: authorize(true),
 			onRedirect(url) {
 				attempt.redirectUrl = url;
 			},
@@ -150,7 +156,7 @@ export class PagePipeline {
 				let waiting = true;
 				using _giveUp = onAbort(state.stopSignal, () => {
 					setImmediate(() => {
-						if (waiting) this.postpone(attempt);
+						if (waiting) this.end(attempt, new AttemptPostponed());
 					});
 				});
 				try {
@@ -159,31 +165,40 @@ export class PagePipeline {
 					waiting = false;
 				}
 			},
-			authorize: async (url, transport = attempt.deadline.signal) => {
-				const signal = AbortSignal.any([transport, acquired]);
-				const destination = getCrawlUrlIdentity(url);
-				if ("error" in destination) {
-					throw new OutboundPolicyError("crawl-policy", destination.error);
-				}
-				const host = destination.domainBudgetKey;
-				// The queued page itself was checked before the attempt began to fetch it.
-				if (attempt.contacted) {
-					if (!options.followExternalLinks && destination.originKey !== source.originKey) {
-						throw this.end(
-							attempt,
-							new DestinationExcluded(
-								`Cross-origin document navigation requires external links enabled: ${url}`,
-							),
-						);
-					}
-					await this.checkRobots(attempt, destination, url, signal);
-				}
-				await this.takeTurn(attempt, host, signal);
-				attempt.contacted = true;
-				attempt.chargedDomain = host;
-				attempt.destination = destination.canonicalUrl;
-			},
 		};
+	}
+
+	/** Resolves in the moment a request for a document may leave. */
+	private async admit(
+		attempt: Attempt,
+		source: CrawlUrlIdentity,
+		url: string,
+		signal: AbortSignal,
+		leaving: boolean,
+	): Promise<void> {
+		const { options } = this.deps;
+		const destination = getCrawlUrlIdentity(url);
+		if ("error" in destination) {
+			throw new OutboundPolicyError("crawl-policy", destination.error);
+		}
+		const host = destination.domainBudgetKey;
+		// The queued page itself was checked before the attempt began to fetch it.
+		if (attempt.contacted) {
+			if (!options.followExternalLinks && destination.originKey !== source.originKey) {
+				throw this.refuse(
+					attempt,
+					new DestinationExcluded(
+						`Cross-origin document navigation requires external links enabled: ${url}`,
+					),
+					leaving,
+				);
+			}
+			await this.checkRobots(attempt, destination, url, signal, leaving);
+		}
+		await this.takeTurn(attempt, host, signal, leaving);
+		attempt.contacted = true;
+		attempt.chargedDomain = host;
+		attempt.destination = destination.canonicalUrl;
 	}
 
 	/**
@@ -194,6 +209,7 @@ export class PagePipeline {
 		attempt: Attempt,
 		destination: CrawlUrlIdentity,
 		signal: AbortSignal,
+		leaving: boolean,
 		evaluation?: { allowLocalhostOnInitialRequest?: boolean },
 	) {
 		const { hosts } = this.deps;
@@ -201,7 +217,7 @@ export class PagePipeline {
 		for (;;) {
 			const until = hosts.closedUntil(host);
 			if (until > Date.now()) {
-				await this.hold(attempt, host, { type: "closed", until }, signal);
+				await this.hold(attempt, host, { type: "closed", until }, signal, leaving);
 				continue;
 			}
 			const robots = await this.robots.evaluate(destination, signal, evaluation);
@@ -216,15 +232,17 @@ export class PagePipeline {
 		destination: CrawlUrlIdentity,
 		url: string,
 		signal: AbortSignal,
+		leaving: boolean,
 	): Promise<void> {
-		const robots = await this.readRobots(attempt, destination, signal);
+		const robots = await this.readRobots(attempt, destination, signal, leaving);
 		if (robots.type === "blocked") {
 			throw new OutboundPolicyError("crawl-policy", robots.reason);
 		}
 		if (robots.type === "disallowed") {
-			throw this.end(
+			throw this.refuse(
 				attempt,
 				new DestinationExcluded(`Document destination is disallowed by robots.txt: ${url}`),
+				leaving,
 			);
 		}
 		if (robots.type === "unavailable") {
@@ -235,7 +253,12 @@ export class PagePipeline {
 	}
 
 	/** Resolves in the moment the request may leave, however long others are in front of it. */
-	private async takeTurn(attempt: Attempt, host: string, signal: AbortSignal): Promise<void> {
+	private async takeTurn(
+		attempt: Attempt,
+		host: string,
+		signal: AbortSignal,
+		leaving: boolean,
+	): Promise<void> {
 		const { state, hosts } = this.deps;
 		// Only the first request of a page was paced by the queue when the page started.
 		using request = hosts.enter(host, attempt.contacted ? 0 : Date.now() - attempt.startedAt);
@@ -244,12 +267,13 @@ export class PagePipeline {
 			const dispatch = state.tryDispatch(attempt.item.url, request);
 			if (dispatch.type === "left") return;
 			if (dispatch.type === "full") {
-				throw this.end(
+				throw this.refuse(
 					attempt,
 					new DestinationExcluded(`Document destination domain budget exhausted: ${host}`),
+					leaving,
 				);
 			}
-			await this.hold(attempt, host, dispatch, signal);
+			await this.hold(attempt, host, dispatch, signal, leaving);
 		}
 	}
 
@@ -259,17 +283,21 @@ export class PagePipeline {
 		host: string,
 		departure: Exclude<Departure, { type: "left" }>,
 		signal: AbortSignal,
+		leaving: boolean,
 	): Promise<void> {
 		const { state, hosts, eventSink } = this.deps;
-		if (state.stopSignal.aborted) throw this.postpone(attempt);
+		const postpone = (availableAt?: number) =>
+			this.refuse(attempt, new AttemptPostponed(availableAt), leaving);
+		if (state.stopSignal.aborted) throw postpone();
 		const closed = departure.type === "closed";
 		const waitMs = closed ? Math.max(departure.until - Date.now(), 0) : departure.waitMs;
 		if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host))) {
-			if (!closed) throw this.postpone(attempt);
-			eventSink.log(
-				`[Crawler] Postponed: ${attempt.item.url} — ${host} asked to wait ${Math.ceil(waitMs / 1000)}s`,
-			);
-			throw this.postpone(attempt, departure.until);
+			if (!closed) throw postpone();
+			if (!leaving)
+				eventSink.log(
+					`[Crawler] Postponed: ${attempt.item.url} — ${host} asked to wait ${Math.ceil(waitMs / 1000)}s`,
+				);
+			throw postpone(departure.until);
 		}
 		const wake = AbortSignal.any([signal, state.stopSignal]);
 		await attempt.deadline.suspend(() =>
@@ -278,8 +306,15 @@ export class PagePipeline {
 		signal.throwIfAborted();
 	}
 
-	private postpone(attempt: Attempt, availableAt?: number): Error {
-		return this.end(attempt, new AttemptPostponed(availableAt));
+	/** A page that is refused to leave its document keeps it. Any other refusal ends the attempt. */
+	private refuse(
+		attempt: Attempt,
+		reason: AttemptPostponed | DestinationExcluded,
+		leaving: boolean,
+	): Error {
+		return leaving
+			? new OutboundPolicyError("crawl-policy", reason.message)
+			: this.end(attempt, reason);
 	}
 
 	/** Cancels the whole attempt, because its transport may be waiting on more than this request. */
@@ -359,7 +394,7 @@ export class PagePipeline {
 		}
 
 		const identity = requireCrawlUrlIdentity(item.url);
-		const robots = await this.readRobots(attempt, identity, signal, {
+		const robots = await this.readRobots(attempt, identity, signal, false, {
 			allowLocalhostOnInitialRequest: item.url === this.deps.localSeedUrl,
 		});
 		if (robots.type === "blocked") {

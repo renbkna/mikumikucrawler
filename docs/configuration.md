@@ -48,6 +48,8 @@ indicator or empty main region. its links can be followed without saving
 the menu as an article. a loading label alone doesn't count as readable text. HTML with
 neither readable text nor links counts as a failure.
 page scripts can send `POST` and `PUT` requests. pop-ups they open stay empty.
+a page that is open and then starts a download, or tries to go somewhere the crawl
+may not, is saved as it was.
 
 ## links, retries and robots.txt
 

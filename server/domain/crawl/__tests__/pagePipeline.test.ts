@@ -5,6 +5,7 @@ import {
 	queueItem,
 	silentLogger,
 } from "../../../__tests__/runtimeFixture.js";
+import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
 import type { RobotsPolicyEvaluator } from "../CrawlAdmissionPolicy.js";
 import { CrawlState } from "../CrawlState.js";
 import { FetchService } from "../FetchService.js";
@@ -893,6 +894,44 @@ describe("page pipeline contract", () => {
 		expect(result.redirectUrl).toBe("https://final.example/docs/index.html");
 		expect(result).toMatchObject({
 			chargedDomain: "final.example",
+		});
+	});
+
+	test("a page that may not leave its document is still saved", async () => {
+		const refusals: unknown[] = [];
+		const pipeline = createPipeline({
+			fetchService: {
+				fetch: async (
+					_url: string,
+					signal: AbortSignal | undefined,
+					navigation: DocumentNavigation,
+				) => {
+					await navigation.authorize("https://example.com/start", signal);
+					try {
+						await navigation.authorizeLeaving("https://other.example/", signal);
+					} catch (error) {
+						refusals.push(error);
+					}
+					signal?.throwIfAborted();
+					return {
+						type: "success",
+						content: `<html><main>${"An article that stays. ".repeat(20)}</main></html>`,
+						effectiveUrl: "https://example.com/start",
+						statusCode: 200,
+						contentType: "text/html",
+						contentLength: 2000,
+						xRobotsTag: null,
+					};
+				},
+			},
+		});
+		const result = await pipeline.process(queueItem("https://example.com/start"));
+
+		expect(refusals).toEqual([expect.any(OutboundPolicyError)]);
+		expect(result).toMatchObject({
+			outcome: "success",
+			redirectUrl: null,
+			chargedDomain: "example.com",
 		});
 	});
 

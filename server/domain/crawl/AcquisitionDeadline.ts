@@ -1,4 +1,4 @@
-import type { DocumentNavigation } from "./rendering/contracts.js";
+import type { DestinationAuthorizer, DocumentNavigation } from "./rendering/contracts.js";
 
 /**
  * A time limit on the crawler's own work for a page. It stands still while the work waits for
@@ -59,13 +59,15 @@ export class AcquisitionDeadline {
 
 	/** The same navigation, with its waits taken out of this limit too. */
 	wrap(navigation: DocumentNavigation): DocumentNavigation {
+		const suspended =
+			(authorize: DestinationAuthorizer): DestinationAuthorizer =>
+			(url, signal) =>
+				this.suspend(() => authorize(url, signal ?? (this.disposed ? undefined : this.signal)));
 		return {
 			onRedirect: navigation.onRedirect,
 			queued: (wait) => this.suspend(() => navigation.queued(wait)),
-			authorize: (url, signal) =>
-				this.suspend(() =>
-					navigation.authorize(url, signal ?? (this.disposed ? undefined : this.signal)),
-				),
+			authorize: suspended(navigation.authorize),
+			authorizeLeaving: suspended(navigation.authorizeLeaving),
 		};
 	}
 

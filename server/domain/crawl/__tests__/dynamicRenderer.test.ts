@@ -1494,6 +1494,7 @@ test("navigation carries browser settings, seed identity and document callbacks 
 		seed,
 	);
 	const authorize = mock(async (_url: string, _signal?: AbortSignal) => {});
+	const authorizeLeaving = mock(async (_url: string, _signal?: AbortSignal) => {});
 	const onRedirect = mock(() => {});
 	const dismiss = mock(async () => {});
 	page.goto.mockImplementationOnce(async (url) => {
@@ -1504,7 +1505,12 @@ test("navigation carries browser settings, seed identity and document callbacks 
 	});
 	try {
 		expect(
-			await renderer.render(seed, undefined, { ...unrestrictedNavigation, authorize, onRedirect }),
+			await renderer.render(seed, undefined, {
+				...unrestrictedNavigation,
+				authorize,
+				authorizeLeaving,
+				onRedirect,
+			}),
 		).toMatchObject({
 			type: "success",
 			result: {
@@ -1521,7 +1527,10 @@ test("navigation carries browser settings, seed identity and document callbacks 
 		]);
 		expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
 		expect(onRedirect).toHaveBeenCalledWith(songUrl);
-		expect(authorize.mock.calls).toEqual(requests.map(({ url, signal }) => [url, signal]));
+		// The first document is shown by then, so the crawl may refuse the second without losing it.
+		expect([authorize.mock.calls, authorizeLeaving.mock.calls]).toEqual(
+			requests.map(({ url, signal }) => [[url, signal]]) as never,
+		);
 		expect(requests[0]?.headers).toMatchObject({ "user-agent": config.userAgent });
 		expect(page.goto).toHaveBeenCalledWith(seed, { waitUntil: "domcontentloaded", timeout: 0 });
 		expect(dismiss).toHaveBeenCalledTimes(1);
@@ -1718,6 +1727,49 @@ test.each(["policy", "method"] as const)(
 						: "destination denied",
 			});
 			expect(page.evaluate).not.toHaveBeenCalled();
+		} finally {
+			await renderer.close();
+		}
+	},
+);
+
+test.each(["refused", "failed"] as const)(
+	"a later navigation that is %s decides only if the browser would leave the page",
+	async (end) => {
+		const { renderer, page, route } = await routedRenderer({
+			fetch: async (request) => {
+				if (request.url === songUrl) return htmlResponse();
+				if (request.url.endsWith("/out")) {
+					request.onRedirect?.("https://example.com/next");
+					return new Response(null, { status: 302, headers: { location: "/next" } });
+				}
+				if (end === "failed") throw new Error("offline");
+				throw new OutboundPolicyError("crawl-policy", "destination denied");
+			},
+		});
+		page.evaluate.mockImplementationOnce(async () => {
+			await route("https://example.com/out");
+			await route("https://example.com/next");
+			return "Music";
+		});
+		const statuses: number[] = [];
+		const onRedirect = mock(() => {});
+		try {
+			const result = await renderer.render(
+				songUrl,
+				undefined,
+				{ ...unrestrictedNavigation, onRedirect },
+				(status) => statuses.push(status),
+			);
+			if (end === "refused") {
+				expect(result).toMatchObject({ type: "success", result: { statusCode: 203 } });
+				expect(statuses.at(-1)).toBe(203);
+				expect(onRedirect).not.toHaveBeenCalled();
+			} else {
+				expect(result).toEqual({ type: "transportFailure", message: "offline" });
+				expect(statuses.at(-1)).toBe(0);
+				expect(onRedirect.mock.calls).toEqual([["https://example.com/next"]] as never);
+			}
 		} finally {
 			await renderer.close();
 		}

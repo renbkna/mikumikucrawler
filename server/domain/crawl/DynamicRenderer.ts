@@ -12,6 +12,7 @@ import { BrowserHost } from "./rendering/BrowserHost.js";
 import {
 	extractRenderedSnapshot,
 	isClosedBrowserTargetError,
+	isDocumentLoaded,
 	isRecoverableBrowserError,
 	openBrowserPageWithRetry,
 	waitForReadableBody,
@@ -23,46 +24,12 @@ import type {
 	DynamicRenderAttempt,
 	InitializeResult,
 } from "./rendering/contracts.js";
+import { MainDocument } from "./rendering/mainDocument.js";
 import {
 	configurePinnedBrowserPage,
 	createDynamicBrowserContextOptions,
-	type DynamicDocumentResponse,
 	type DynamicRouteResult,
 } from "./rendering/pinnedBrowserNetwork.js";
-
-function classifyDocumentRouteFailure(
-	result: DynamicRouteResult,
-	itemUrl: string,
-): DynamicRenderAttempt | undefined {
-	if (result.type === "raw") return result;
-	if (result.type !== "aborted") return undefined;
-	if (result.reason === "policy" || result.reason === "unsupported-method") {
-		return {
-			type: "policyBlocked",
-			message: result.message ?? `Dynamic document navigation denied for ${itemUrl}`,
-		};
-	}
-	if (result.reason === "unsupported-content") {
-		return {
-			type: "unsupported",
-			contentType: result.contentType,
-			statusCode: result.statusCode,
-		};
-	}
-	if (result.reason === "request-budget") {
-		return {
-			type: "policyBlocked",
-			message: result.message ?? `Dynamic document request budget exhausted for ${itemUrl}`,
-		};
-	}
-	if (result.reason === "response-budget" || result.reason === "response-too-large") {
-		return { type: "tooLarge", statusCode: result.statusCode ?? 0 };
-	}
-	return {
-		type: "transportFailure",
-		message: result.message ?? `Dynamic document transport failed for ${itemUrl}`,
-	};
-}
 
 const RENDERER_UNAVAILABLE: DynamicRenderAttempt = {
 	type: "staticFallback",
@@ -248,23 +215,19 @@ export class DynamicRenderer implements CrawlRenderer {
 		onDocumentStatus?: (statusCode: number) => void,
 	): Promise<DynamicRenderAttempt> {
 		let abortCleanup: Promise<void> | undefined;
-		let documentRouteFailure: DynamicRenderAttempt | undefined;
 		// Ends once the result is decided: later route results count for nothing.
 		const lifetime = new AbortController();
-		const documentState: { response: DynamicDocumentResponse | null; url: string } = {
-			response: null,
-			url,
-		};
+		const main = new MainDocument(url, navigation, onDocumentStatus);
 		const contentUnavailable = (): DynamicRenderAttempt => ({
 			type: "staticFallback",
 			reason: "content-unavailable",
-			targetUrl: documentState.url,
+			targetUrl: main.url,
 		});
-		// The route handler records document failures asynchronously; after every
-		// awaited page step, a recorded failure outranks what the page shows.
-		const routeFailure = () => {
+		// Routes report asynchronously. After every awaited page step, an outcome they
+		// settled outranks what the page shows.
+		const routeOutcome = () => {
 			signal?.throwIfAborted();
-			return documentRouteFailure;
+			return main.outcome;
 		};
 
 		try {
@@ -284,65 +247,66 @@ export class DynamicRenderer implements CrawlRenderer {
 					(result, routedUrl) => {
 						if (
 							lifetime.signal.aborted ||
-							documentRouteFailure ||
+							main.outcome ||
 							(result.type === "raw" && clock.signal.aborted)
 						) {
 							if (result.type === "raw") void disposeResponseBody(result.response);
 							return;
 						}
-						documentState.response =
-							result.type === "fulfilled" ? (result.documentResponse ?? null) : null;
-						documentState.url = documentState.response?.url ?? routedUrl;
-						documentRouteFailure = classifyDocumentRouteFailure(result, routedUrl);
+						main.report(result, routedUrl);
 					},
-					navigation && clock.wrap(navigation),
+					navigation &&
+						clock.wrap({
+							...navigation,
+							authorize: (target, targetSignal) => main.authorize(target, targetSignal),
+							onRedirect: (target) => main.reportRedirect(target),
+						}),
 					(status) => {
-						if (!lifetime.signal.aborted && !documentRouteFailure) onDocumentStatus?.(status);
+						if (!lifetime.signal.aborted) main.reportStatus(status);
 					},
 				);
 				signal?.throwIfAborted();
 
-				await page.goto(url, {
-					waitUntil: "domcontentloaded",
-					timeout: 0,
-				});
+				const refused = await Promise.race([
+					page.goto(url, { waitUntil: "domcontentloaded", timeout: 0 }).then(() => false),
+					main.nextRefusal().then(() => true),
+				]);
+				// Chromium stops loading a document as soon as the page starts to leave it, so one that
+				// is refused to leave too early is cut short and never reports that it was loaded.
+				if (refused && !(await isDocumentLoaded(page))) return contentUnavailable();
 				clock.signal.throwIfAborted();
 			}
-			const navigationFailure = routeFailure();
-			if (navigationFailure) return navigationFailure;
+			const navigationOutcome = routeOutcome();
+			if (navigationOutcome) return navigationOutcome;
 
 			await waitForReadableBody(page, "navigation", signal);
-			const readinessFailure = routeFailure();
-			if (readinessFailure) return readinessFailure;
+			const readinessOutcome = routeOutcome();
+			if (readinessOutcome) return readinessOutcome;
 
-			const consentBypass = await handleConsentModals(page, documentState.url, this.logger, signal);
-			const consentFailure = routeFailure();
-			if (consentFailure) return consentFailure;
+			const consentBypass = await handleConsentModals(page, main.url, this.logger, signal);
+			const consentOutcome = routeOutcome();
+			if (consentOutcome) return consentOutcome;
 			if (consentBypass.bypassed) {
 				await waitForReadableBody(page, "consent", signal);
-				const reloadFailure = routeFailure();
-				if (reloadFailure) return reloadFailure;
+				const reloadOutcome = routeOutcome();
+				if (reloadOutcome) return reloadOutcome;
 			}
-			if (isUnresolvedStrictConsentWall(consentBypass, documentState.url)) {
+			if (isUnresolvedStrictConsentWall(consentBypass, main.url)) {
 				return {
 					type: "consentBlocked",
-					message: `Consent wall could not be bypassed for ${documentState.url}`,
-					statusCode: documentState.response?.statusCode ?? 0,
+					message: `Consent wall could not be bypassed for ${main.url}`,
+					statusCode: main.response?.statusCode ?? 0,
 				};
 			}
 
-			const finalDocumentResponse = documentState.response;
+			const finalDocumentResponse = main.response;
 			const extracted = page.isClosed() ? null : await extractRenderedSnapshot(page, signal);
-			const extractionFailure = routeFailure();
-			if (extractionFailure) return extractionFailure;
+			const extractionOutcome = routeOutcome();
+			if (extractionOutcome) return extractionOutcome;
 			if (extracted === "tooLarge")
 				return { type: "tooLarge", statusCode: finalDocumentResponse?.statusCode ?? 0 };
 			// Without its response the document is unknown, as after a navigation during the snapshot.
-			if (
-				!extracted ||
-				!finalDocumentResponse ||
-				finalDocumentResponse !== documentState.response
-			) {
+			if (!extracted || !finalDocumentResponse || finalDocumentResponse !== main.response) {
 				return contentUnavailable();
 			}
 
@@ -361,8 +325,8 @@ export class DynamicRenderer implements CrawlRenderer {
 				},
 			};
 		} catch (err) {
-			const failure = routeFailure();
-			if (failure) return failure;
+			const outcome = routeOutcome();
+			if (outcome) return outcome;
 
 			if (isRecoverableBrowserError(err)) {
 				this.logger.debug(
@@ -377,8 +341,8 @@ export class DynamicRenderer implements CrawlRenderer {
 		} finally {
 			lifetime.abort();
 			await (abortCleanup ?? this.closePageSafely(page));
-			if (signal?.aborted && documentRouteFailure?.type === "raw")
-				await disposeResponseBody(documentRouteFailure.response);
+			if (signal?.aborted && main.outcome?.type === "raw")
+				await disposeResponseBody(main.outcome.response);
 		}
 	}
 

@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { page, renderOnce } from "./crawlFixture.js";
+import { page, redirect, renderOnce, SITE } from "./crawlFixture.js";
 
 // What a page may do while Chromium renders it, seen from the site and from the saved result.
 // Real Chromium alone can pass Bun's 5 s default on a loaded machine.
@@ -128,4 +128,48 @@ test("a saved page asks the site for nothing more and ends its open downloads", 
 		askedLater: 0,
 		downloadEnded: true,
 	});
+});
+
+test.each([
+	["submits a form", 'document.querySelector("form").submit()'],
+	["starts a download", 'location.href = "/setup.zip"'],
+	["leaves for a site outside the crawl", 'location.href = "/out"'],
+])("a page that %s stays, and what it goes on to show is saved", async (_, leave) => {
+	const { result, text, requested } = await renderOnce({
+		"/": () =>
+			shell(
+				`<form method="post" action="/consent"></form>
+				 <script>
+					addEventListener("load", () => {
+						${leave};
+						setTimeout(() => { document.querySelector("main").textContent = "The guide itself."; }, 200);
+					});
+				 </script>`,
+			),
+		"/setup.zip": () => new Response("PK", { headers: { "content-type": "application/zip" } }),
+		"/out": () => redirect("https://other.test/"),
+	});
+	expect(result).toMatchObject({
+		outcome: "success",
+		reason: null,
+		statusCode: 200,
+		effectiveUrl: `${SITE}/`,
+		redirectUrl: null,
+	});
+	expect(text).toContain("The guide itself.");
+	expect(requested.filter((path) => path === "/")).toHaveLength(1);
+});
+
+test("a page that starts a download before it was read completely is saved completely", async () => {
+	const { result, text } = await renderOnce({
+		"/": () =>
+			shell(
+				'<p>First half.</p><script>location.href = "/setup.zip"</script><p>And the second half.</p>',
+			),
+		"/setup.zip": () => new Response("PK", { headers: { "content-type": "application/zip" } }),
+	});
+	expect(result).toMatchObject({ outcome: "success", effectiveUrl: `${SITE}/` });
+	expect(text).toContain("And the second half.");
+	// Chromium never reports such a document as loaded. Waiting for that would take 10 s.
+	expect(result?.responseMs).toBeLessThan(5_000);
 });

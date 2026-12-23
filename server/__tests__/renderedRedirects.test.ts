@@ -131,6 +131,7 @@ test("a page script that navigates to a redirect obeys the same rules", async ()
 		"/next": () => redirect(`${OTHER}/`),
 		[`${OTHER}/`]: () => scripted("another site"),
 	});
-	expect(result).toMatchObject(skipped("external links"));
+	// The page itself is still what the crawl was sent for, but it has nothing to read.
+	expect(result).toMatchObject({ outcome: "failure", reason: "No usable page content" });
 	expect(requested).not.toContain(`${OTHER}/`);
 });

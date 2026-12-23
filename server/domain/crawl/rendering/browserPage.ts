@@ -39,6 +39,16 @@ export function isRecoverableBrowserError(err: unknown): boolean {
 	return messageIncludesAny(err, TRANSIENT_BROWSER_MARKERS);
 }
 
+/** False while the document is still being read, and for good when its loading was cut short. */
+export function isDocumentLoaded(page: Page): Promise<boolean> {
+	return page.evaluate(() => {
+		const [navigation] = performance.getEntriesByType("navigation");
+		return (
+			navigation instanceof PerformanceNavigationTiming && navigation.domContentLoadedEventEnd > 0
+		);
+	});
+}
+
 // An app shell can paint controls before it fills in the content. Already readable
 // pages pass immediately. After a blank or a consent action, sample until stable.
 export function waitForReadableBody(
