@@ -109,6 +109,21 @@ function recovered(crawl: Partial<CrawlSummary>): CrawlControllerAction {
 	};
 }
 
+function progressed(sequence: number): CrawlControllerAction {
+	return {
+		type: "sseEventReceived",
+		envelope: event(
+			"crawl.progress",
+			{
+				counters: counters(),
+				queue: { activeRequests: 1, queueLength: 1, elapsedTime: 2, pagesPerSecond: 0.5 },
+				stopReason: null,
+			},
+			sequence,
+		),
+	};
+}
+
 describe("crawl controller reducer", () => {
 	test("a pending launch shows starting until its started frame and preserves a newer draft", () => {
 		const draft = { ...options, target: "https://next.example/" };
@@ -425,6 +440,19 @@ describe("crawl controller reducer", () => {
 		expect(getCrawlCommandAvailability(stopping).canForceStop).toBe(false);
 	});
 
+	test.each(["pausing", "stopping"] as const)(
+		"a crawl that is %s does not run again because its last pages finish",
+		(status) => {
+			let state = reduce(active(), recovered({ status, eventSequence: 4 })).state;
+			// The status changes without an event, so an older read can carry the same sequence.
+			for (const late of [recovered({ status: "running", eventSequence: 4 }), progressed(5)]) {
+				state = reduce(state, late).state;
+				expect(displayedRunPhase(state)).toBe(status);
+				expect(getCrawlCommandAvailability(state).canPause).toBe(false);
+			}
+		},
+	);
+
 	test.each([
 		["stop", "pausing"],
 		["forceStop", "stopping"],
@@ -450,6 +478,7 @@ describe("crawl controller reducer", () => {
 			expect(effects).toEqual([]);
 			expect(getCrawlCommandAvailability(state).canPause).toBe(false);
 			expect(state).toMatchObject({ lastSequence: 5, stats: counters(4) });
+			expect(displayedRunPhase(reduce(state, progressed(6)).state)).toBe(status);
 		},
 	);
 
