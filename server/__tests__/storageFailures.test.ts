@@ -197,3 +197,19 @@ test("a force stop still discards the queue when a write fails meanwhile", async
 	});
 	expect(crawl.pendingPaths()).toEqual([]);
 });
+
+test("a force stop whose end cannot be saved is stopped once storage works again", async () => {
+	const held = holdPageA();
+	await using crawl = startCrawl(held.routes);
+	await held.requested;
+	crawl.failStatus("stopped");
+	const stopped = crawl.manager.stop(crawl.id, "force");
+	held.answer();
+	await expect(stopped).rejects.toThrow("disk I/O error");
+	crawl.repair();
+	expect(await ended(crawl, crawl.id)).toMatchObject({
+		status: "stopped",
+		resumable: false,
+		stopReason: "Force stop requested",
+	});
+});

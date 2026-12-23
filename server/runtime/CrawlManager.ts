@@ -150,16 +150,25 @@ export class CrawlManager {
 				continue;
 			}
 
-			const forceStopping = crawl.status === "stopping";
-			this.deps.repos.crawlRuns.transition(crawl.id, forceStopping ? "stopped" : "interrupted", {
-				stopReason:
-					crawl.stopReason ??
-					(forceStopping
-						? "Force stop completed during process recovery"
-						: "Runtime interrupted by process restart"),
+			this.settleWithoutRuntime(crawl, {
+				interruption: crawl.stopReason ?? "Runtime interrupted by process restart",
 				eventSequence: crawl.eventSequence,
 			});
 		}
+	}
+
+	/** Saves the end of a crawl whose runtime cannot: a force stop is done, anything else can resume. */
+	private settleWithoutRuntime(
+		crawl: CrawlSummary,
+		{ interruption, eventSequence }: { interruption: string; eventSequence: number },
+	): void {
+		const forceStopping = crawl.status === "stopping";
+		this.deps.repos.crawlRuns.transition(crawl.id, forceStopping ? "stopped" : "interrupted", {
+			stopReason: forceStopping
+				? (crawl.stopReason ?? "Force stop completed during process recovery")
+				: interruption,
+			eventSequence,
+		});
 	}
 
 	private createRuntime(crawl: CrawlSummary): RuntimeOwner {
@@ -190,17 +199,17 @@ export class CrawlManager {
 			start: () => {
 				void runtime
 					.start()
-					.catch((error) => this.interruptFailedRuntime(crawlId, runtime, error, releaseOwnership));
+					.catch((error) => this.settleFailedRuntime(crawlId, runtime, error, releaseOwnership));
 			},
 		};
 	}
 
 	/**
-	 * Saves a crawl as interrupted when its runtime could not save its own end. While storage
-	 * refuses that too, for example on a full disk, the failed runtime stays the owner and this
-	 * tries again. A process restart recovers the crawl as well.
+	 * Settles a crawl when its runtime could not save its own end. While storage refuses that
+	 * too, for example on a full disk, the failed runtime stays the owner and this tries again.
+	 * A process restart recovers the crawl as well.
 	 */
-	private async interruptFailedRuntime(
+	private async settleFailedRuntime(
 		crawlId: string,
 		runtime: CrawlRuntime,
 		error: unknown,
@@ -210,8 +219,8 @@ export class CrawlManager {
 			try {
 				const persisted = this.deps.repos.crawlRuns.getById(crawlId);
 				if (persisted && isActiveCrawlStatus(persisted.status)) {
-					this.deps.repos.crawlRuns.transition(crawlId, "interrupted", {
-						stopReason: `Runtime settlement failed: ${getErrorMessage(error)}`,
+					this.settleWithoutRuntime(persisted, {
+						interruption: `Runtime settlement failed: ${getErrorMessage(error)}`,
 						eventSequence: runtime.eventSequence,
 					});
 				}
