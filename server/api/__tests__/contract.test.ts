@@ -148,6 +148,18 @@ describe("api contract", () => {
 		expect(response.headers.get("access-control-allow-credentials")).toBeNull();
 	});
 
+	test("a page on an allowed origin can read the name of an exported file", async () => {
+		const { app, created } = await completedCrawl();
+		const response = await app.handle(
+			new Request(`http://localhost/api/crawls/${created.id}/export?format=csv`, {
+				headers: { origin: "http://localhost:5173" },
+			}),
+		);
+
+		expect(response.headers.get("content-disposition")).toContain(`${created.id}.csv`);
+		expect(response.headers.get("access-control-expose-headers")).toBe("content-disposition");
+	});
+
 	test("app factory uses injected storage", async () => {
 		const { app, storage } = buildApp();
 

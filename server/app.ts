@@ -108,6 +108,8 @@ export function createApp(
 			cors({
 				origin: (request) => isCorsOriginAllowed(request.headers.get("origin"), config),
 				credentials: false,
+				// Browsers hide the name of an exported file from another origin unless told otherwise.
+				exposeHeaders: ["content-disposition"],
 			}),
 		)
 		.use(
