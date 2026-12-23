@@ -148,6 +148,11 @@ export class BrowserHost {
 			headless: true,
 			timeout: TIMEOUT_CONSTANTS.DOCUMENT_FETCH,
 			args: createDynamicBrowserLaunchArgs(),
+			// server.ts alone decides how a signal ends the process. Playwright's own handlers
+			// would exit during its shutdown on SIGINT and keep the process alive on SIGHUP.
+			handleSIGINT: false,
+			handleSIGTERM: false,
+			handleSIGHUP: false,
 			...("executablePath" in browserExecutable
 				? { executablePath: browserExecutable.executablePath }
 				: {}),

@@ -63,5 +63,7 @@ async function gracefulShutdown(signal: string): Promise<void> {
 	process.exitCode = 0;
 }
 
+// SIGHUP keeps its default, so closing the terminal ends the server and nohup still protects it.
+// The next start finds the runs that were cut off and offers them for resuming.
 process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => void gracefulShutdown("SIGINT"));
