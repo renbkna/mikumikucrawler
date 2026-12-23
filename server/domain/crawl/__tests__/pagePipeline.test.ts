@@ -151,15 +151,15 @@ describe("page pipeline contract", () => {
 	});
 
 	test.each([
-		["https://other.example/", false, "allowed", "left", "Cross-origin"],
-		["https://other.example/", true, "disallowed", "left", "disallowed by robots.txt"],
-		["https://other.example/", true, "blocked", "left", "denied"],
-		["https://other.example/", true, "allowed", "full", "budget exhausted"],
-		["https://example.com/landing", false, "allowed", "left", "Page not found"],
-		["https://other.example/", true, "unavailable", "left", "Page not found"],
+		["https://other.example/", false, "allowed", "left", "skip", "Cross-origin"],
+		["https://other.example/", true, "disallowed", "left", "skip", "disallowed by robots.txt"],
+		["https://other.example/", true, "blocked", "left", "failure", "denied"],
+		["https://other.example/", true, "allowed", "full", "skip", "budget exhausted"],
+		["https://example.com/landing", false, "allowed", "left", "failure", "Page not found"],
+		["https://other.example/", true, "unavailable", "left", "failure", "Page not found"],
 	] as const)(
 		"static redirect to %s (external %p, robots %s, budget %s)",
-		async (destination, followExternalLinks, robots, budget, reason) => {
+		async (destination, followExternalLinks, robots, budget, outcome, reason) => {
 			const item = queueItem("https://example.com/");
 			const log = mock<PagePipelineDependencies["eventSink"]["log"]>(() => {});
 			const dispatched: string[] = [];
@@ -201,7 +201,7 @@ describe("page pipeline contract", () => {
 			});
 			const contacted = reason === "Page not found";
 			expect(await pipeline.process(item)).toMatchObject({
-				outcome: "failure",
+				outcome,
 				reason: expect.stringContaining(reason),
 				redirectUrl: destination,
 				statusCode: contacted ? 404 : null,
@@ -216,6 +216,43 @@ describe("page pipeline contract", () => {
 			if (robots === "unavailable") expect(notices[0]?.[0]).toContain(`${destination}: denied`);
 		},
 	);
+
+	test("a page that was already fetched is kept when its script still wants to go elsewhere", async () => {
+		const robots = Promise.withResolvers<void>();
+		const item = queueItem("https://example.com/");
+		let late: Promise<unknown> | undefined;
+		const pipeline = createPipeline({
+			options: { respectRobots: true },
+			robotsService: {
+				evaluateIdentity: async ({ canonicalUrl, domainBudgetKey: delayKey }) => {
+					if (canonicalUrl === item.url) return { type: "allowed", delayKey };
+					await robots.promise;
+					return { type: "disallowed", delayKey };
+				},
+			},
+			fetchService: {
+				fetch: async (_url, _signal, navigation) => {
+					await navigation?.authorize(item.url);
+					late = Promise.resolve(navigation?.authorize("https://example.com/login"));
+					late.catch(() => {});
+					setImmediate(robots.resolve);
+					return {
+						type: "success",
+						content: "<title>Kept</title><main>Something worth reading here.</main>",
+						effectiveUrl: item.url,
+						statusCode: 200,
+						contentType: "text/html",
+						contentLength: 70,
+						title: "",
+						description: "",
+						xRobotsTag: null,
+					};
+				},
+			},
+		});
+		expect(await pipeline.process(item)).toMatchObject({ outcome: "success", statusCode: 200 });
+		await expect(late).rejects.toThrow();
+	});
 
 	test("a malformed queued URL or broken fetcher fails visibly without spending a retry", async () => {
 		const tryScheduleRetry = mock(() => true);

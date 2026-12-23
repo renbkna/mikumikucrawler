@@ -78,6 +78,14 @@ class AttemptPostponed extends Error {
 	}
 }
 
+/** Ends an attempt that leads to where the user's own settings do not go. Nothing went wrong. */
+class DestinationExcluded extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "DestinationExcluded";
+	}
+}
+
 type AttemptResult = NonPageCompletion | (PageSuccess & { eventPayload: CrawlPageData });
 type Retry = { outcome: "rescheduled" };
 export type PageProcessResult = Retry | (AttemptResult & Acquisition);
@@ -122,7 +130,12 @@ export class PagePipeline {
 		return { outcome, chargedDomain, reason: message, effectiveUrl: null };
 	}
 
-	private createNavigation(source: CrawlUrlIdentity, attempt: Attempt): DocumentNavigation {
+	/** `acquired` aborts when the document has arrived: a page script then navigates for nobody. */
+	private createNavigation(
+		source: CrawlUrlIdentity,
+		attempt: Attempt,
+		acquired: AbortSignal,
+	): DocumentNavigation {
 		const { options, state, hosts } = this.deps;
 		return {
 			onRedirect(url) {
@@ -135,7 +148,8 @@ export class PagePipeline {
 				});
 				return await attempt.deadline.suspend(wait);
 			},
-			authorize: async (url, signal = attempt.deadline.signal) => {
+			authorize: async (url, transport = attempt.deadline.signal) => {
+				const signal = AbortSignal.any([transport, acquired]);
 				const destination = getCrawlUrlIdentity(url);
 				if ("error" in destination) {
 					throw new OutboundPolicyError("crawl-policy", destination.error);
@@ -144,9 +158,11 @@ export class PagePipeline {
 				// The queued page itself was checked before the attempt began to fetch it.
 				if (attempt.contacted) {
 					if (!options.followExternalLinks && destination.originKey !== source.originKey) {
-						throw new OutboundPolicyError(
-							"crawl-policy",
-							`Cross-origin document navigation requires external links enabled: ${url}`,
+						throw this.end(
+							attempt,
+							new DestinationExcluded(
+								`Cross-origin document navigation requires external links enabled: ${url}`,
+							),
 						);
 					}
 					// The lookup of robots.txt is a request to the same host.
@@ -154,7 +170,7 @@ export class PagePipeline {
 						const until = hosts.closedUntil(host);
 						await this.hold(attempt, host, { type: "closed", until }, signal);
 					}
-					await this.checkRobots(destination, url, signal);
+					await this.checkRobots(attempt, destination, url, signal);
 				}
 				await this.takeTurn(attempt, host, signal);
 				attempt.contacted = true;
@@ -165,18 +181,20 @@ export class PagePipeline {
 	}
 
 	private async checkRobots(
+		attempt: Attempt,
 		destination: CrawlUrlIdentity,
 		url: string,
 		signal: AbortSignal,
 	): Promise<void> {
 		const robots = await evaluateRobotsGate(this.deps, destination, signal);
+		signal.throwIfAborted();
 		if (robots.type === "blocked") {
 			throw new OutboundPolicyError("crawl-policy", robots.reason);
 		}
 		if (robots.type === "disallowed") {
-			throw new OutboundPolicyError(
-				"crawl-policy",
-				`Document destination is disallowed by robots.txt: ${url}`,
+			throw this.end(
+				attempt,
+				new DestinationExcluded(`Document destination is disallowed by robots.txt: ${url}`),
 			);
 		}
 		if (robots.type === "unavailable") {
@@ -196,9 +214,9 @@ export class PagePipeline {
 			const dispatch = state.tryDispatch(attempt.item.url, request);
 			if (dispatch.type === "left") return;
 			if (dispatch.type === "full") {
-				throw new OutboundPolicyError(
-					"crawl-policy",
-					`Document destination domain budget exhausted: ${host}`,
+				throw this.end(
+					attempt,
+					new DestinationExcluded(`Document destination domain budget exhausted: ${host}`),
 				);
 			}
 			await this.hold(attempt, host, dispatch, signal);
@@ -230,9 +248,12 @@ export class PagePipeline {
 		signal.throwIfAborted();
 	}
 
+	private postpone(attempt: Attempt, availableAt?: number): Error {
+		return this.end(attempt, new AttemptPostponed(availableAt));
+	}
+
 	/** Cancels the whole attempt, because its transport may be waiting on more than this request. */
-	private postpone(attempt: Attempt, availableAt?: number): AttemptPostponed {
-		const reason = new AttemptPostponed(availableAt);
+	private end(attempt: Attempt, reason: AttemptPostponed | DestinationExcluded): Error {
 		attempt.deadline.cancel(reason);
 		return reason;
 	}
@@ -254,10 +275,7 @@ export class PagePipeline {
 			contacted: false,
 			deadline,
 		};
-		const result = await this.runAttempt(attempt, signal).finally(() =>
-			// A page script can still be asking for its turn when its page is done.
-			deadline.cancel(new Error(`Finished ${item.url}`)),
-		);
+		const result = await this.runAttempt(attempt, signal);
 		if (result.outcome === "rescheduled") return result;
 		const { statusCode, responseMs, redirectUrl } = attempt;
 		return { ...result, statusCode, responseMs, redirectUrl };
@@ -273,6 +291,13 @@ export class PagePipeline {
 			if (reason instanceof AttemptPostponed) {
 				this.deps.queue.postpone(item, reason.availableAt);
 				return { outcome: "rescheduled" };
+			}
+			if (reason instanceof DestinationExcluded) {
+				const { message } = reason;
+				return {
+					...this.finishWithoutPage("skip", attempt.chargedDomain, `[Crawler] ${message}`),
+					reason: message,
+				};
 			}
 			if (!deadline.expired) throw error;
 			const delayMs = retryDelayMs({}, item.retries);
@@ -326,9 +351,11 @@ export class PagePipeline {
 		}
 
 		const started = performance.now();
+		const acquired = new AbortController();
 		const fetchResult = await this.deps.fetchService
-			.fetch(item.url, signal, this.createNavigation(identity, attempt))
+			.fetch(item.url, signal, this.createNavigation(identity, attempt, acquired.signal))
 			.finally(() => {
+				acquired.abort(new Error(`Finished fetching ${item.url}`));
 				attempt.responseMs = Math.round(performance.now() - started);
 			});
 		attempt.statusCode = recordableStatus(fetchResult.statusCode);

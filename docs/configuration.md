@@ -63,6 +63,9 @@ shorten a server deadline.
 if robots.txt still fails after that delay, the crawl continues with the last
 rules the server has read from that site since it started, or without rules.
 
+a page that redirects to where robots.txt, the external links setting or a full
+hostname budget does not let the crawl go counts as skipped, like a direct link there.
+
 page-level robots rules apply to generic directives and those addressed to
 the configured crawler. inactive templates do not supply metadata or media.
 

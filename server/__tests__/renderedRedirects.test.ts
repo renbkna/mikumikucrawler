@@ -33,8 +33,8 @@ async function crawlOnce(routes: SiteRoutes, overrides: Partial<CrawlOptions> = 
 	return { result, text: saved?.content ?? null, requested };
 }
 
-const failure = (reason: string): Partial<CrawlResult> => ({
-	outcome: "failure",
+const skipped = (reason: string): Partial<CrawlResult> => ({
+	outcome: "skip",
 	reason: expect.stringContaining(reason) as unknown as string,
 });
 
@@ -132,7 +132,7 @@ test.each([1, 2])(
 			},
 			{ respectRobots: false },
 		);
-		expect(result).toMatchObject(failure("external links"));
+		expect(result).toMatchObject(skipped("external links"));
 		expect(requested).not.toContain(`${OTHER}/`);
 	},
 );
@@ -144,7 +144,7 @@ test("robots.txt holds for every redirect of a chain", async () => {
 		"/out": () => redirect("/private"),
 		"/private": () => scripted("disallowed"),
 	});
-	expect(result).toMatchObject(failure("robots.txt"));
+	expect(result).toMatchObject(skipped("robots.txt"));
 	expect(requested).not.toContain("/private");
 });
 
@@ -161,6 +161,6 @@ test("a page script that navigates to a redirect obeys the same rules", async ()
 		},
 		{ respectRobots: false },
 	);
-	expect(result?.outcome).toBe("failure");
+	expect(result).toMatchObject(skipped("external links"));
 	expect(requested).not.toContain(`${OTHER}/`);
 });
