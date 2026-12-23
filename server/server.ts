@@ -50,6 +50,9 @@ const started = await (async () => {
 const { dependencies, instance } = started;
 const crawlManager = dependencies.crawlManager;
 
+/** Docker kills a container that is still running ten seconds after it was asked to stop. */
+const CONNECTION_GRACE_MS = 3_000;
+
 let isShuttingDown = false;
 async function gracefulShutdown(signal: string): Promise<void> {
 	if (isShuttingDown) return;
@@ -58,7 +61,14 @@ async function gracefulShutdown(signal: string): Promise<void> {
 	const listenerDrain = instance.stop();
 	await crawlManager.shutdownAll();
 	dependencies.eventStream.close();
+	// A client that left the network never takes the rest of its live stream. Clear the timer when
+	// everybody is done, because a pending one would keep the process running.
+	const graceEnds = setTimeout(() => {
+		logger.warn("closing connections that are still open");
+		void instance.stop(true);
+	}, CONNECTION_GRACE_MS);
 	await listenerDrain;
+	clearTimeout(graceEnds);
 	dependencies.storage.close();
 	process.exitCode = 0;
 }
