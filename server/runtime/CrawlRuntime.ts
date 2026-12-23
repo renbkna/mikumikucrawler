@@ -1,12 +1,4 @@
-import type {
-	ActiveCrawlStatus,
-	CrawlEventMap,
-	CrawlEventType,
-	CrawlLogLevel,
-	CrawlResult,
-	CrawlSummary,
-	SettledCrawlEventType,
-} from "../../shared/contracts/index.js";
+import type { CrawlLogLevel, CrawlSummary } from "../../shared/contracts/index.js";
 import { isResumableCrawlStatus } from "../../shared/contracts/index.js";
 import type { Logger } from "../config/logging.js";
 import { DOMAIN_DELAY_CONSTANTS } from "../constants.js";
@@ -23,6 +15,7 @@ import { raceAbort } from "../utils/abort.js";
 import { getErrorMessage, toError } from "../utils/helpers.js";
 import type { AcquireWork } from "../utils/WorkPermitPool.js";
 import type { EventStream } from "./EventStream.js";
+import { RunRecord } from "./RunRecord.js";
 
 interface CrawlRuntimeDependencies {
 	logger: Logger;
@@ -45,16 +38,11 @@ interface CrawlRuntimeDependencies {
  * - initializing: restoring state and starting the renderer; no page work yet
  * - crawling: dispatching and settling page work
  * - settling: the run failed; late page results are discarded
- * - inactive: the final status is persisted; no further work or status writes
  */
-type RuntimePhase = "initializing" | "crawling" | "settling" | "inactive";
-
-/** How a run ends for its subscribers. An interrupted run ends without an event. */
-type RunEnd =
-	| { status: "completed"; reason: null }
-	| { status: "paused" | "stopped" | "failed"; reason: string };
+type RuntimeStage = "initializing" | "crawling" | "settling";
 
 export class CrawlRuntime {
+	private readonly record: RunRecord;
 	private readonly state: CrawlState;
 	private readonly queue: CrawlQueue;
 	private readonly pipeline: PagePipeline;
@@ -62,9 +50,8 @@ export class CrawlRuntime {
 	private wakeScheduler: (() => void) | undefined;
 	private readonly lifecycleController = new AbortController();
 	private runPromise: Promise<void> | null = null;
-	private phase: RuntimePhase = "initializing";
+	private stage: RuntimeStage = "initializing";
 	private activeTaskFailure: Error | undefined;
-	private sequence: number;
 	private readonly resume: boolean;
 
 	constructor(
@@ -76,10 +63,19 @@ export class CrawlRuntime {
 		if (status !== "pending" && !this.resume) {
 			throw new Error(`Cannot start runtime from ${status} crawl ${id}`);
 		}
-		this.sequence = initial.eventSequence;
 		this.state = new CrawlState(options, {
 			initialCounters: initial.counters,
 			...(startedAt === null ? {} : { startedAtMs: Date.parse(startedAt) }),
+		});
+		this.record = new RunRecord(initial, {
+			repos: deps.repos,
+			eventStream: deps.eventStream,
+			withStorage: (operation) => this.withStorage(operation),
+			progress: () =>
+				this.state.buildProgress({
+					activeRequests: this.queue.activeCount,
+					queueLength: this.queue.pendingCount,
+				}),
 		});
 		const hosts = new HostSchedule(options.crawlDelay, {
 			records: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
@@ -89,10 +85,7 @@ export class CrawlRuntime {
 		const seed = deps.localSeedUrl === undefined ? {} : { localSeedUrl: deps.localSeedUrl };
 		const eventSink = {
 			log: (message: string, level: CrawlLogLevel = "info") =>
-				this.publish("crawl.log", {
-					message,
-					level,
-				}),
+				this.record.publish("crawl.log", { message, level }),
 		};
 		const fetchService = new FetchService({
 			onAcquisition: (mode, url) => eventSink.log(`[${mode}] ${url}`),
@@ -143,26 +136,16 @@ export class CrawlRuntime {
 		}
 	}
 
-	/** Last allocated sequence, including any delivery gap clients must recover. */
 	get eventSequence(): number {
-		return this.sequence;
+		return this.record.eventSequence;
 	}
 
-	/** Reserves the next sequence for an event that announces no other write, and delivers it. */
-	private publish<TType extends Exclude<CrawlEventType, "crawl.page" | SettledCrawlEventType>>(
-		type: TType,
-		payload: CrawlEventMap[TType],
-	): void {
-		this.withStorage(() =>
-			this.deps.repos.crawlRuns.advanceEventSequence(this.initial.id, this.sequence + 1),
-		);
-		this.deliver(type, payload);
+	get isActive(): boolean {
+		return !this.record.isFinal;
 	}
 
-	/** Delivers an event whose sequence, the next one, is already saved. */
-	private deliver<TType extends CrawlEventType>(type: TType, payload: CrawlEventMap[TType]): void {
-		this.sequence += 1;
-		this.deps.eventStream.publish(this.initial.id, this.sequence, type, payload);
+	private get phase(): RuntimeStage | "inactive" {
+		return this.record.isFinal ? "inactive" : this.stage;
 	}
 
 	/** Asks the run to end early and returns the request that decides how it ends. */
@@ -171,52 +154,6 @@ export class CrawlRuntime {
 		if (endsAtOnce(decided)) this.lifecycleController.abort(new Error(decided.reason));
 		this.wakeScheduler?.();
 		return decided;
-	}
-
-	private persistActiveStatus(status: Exclude<ActiveCrawlStatus, "pending">): void {
-		const ending = status === "pausing" || status === "stopping";
-		this.withStorage(() =>
-			this.deps.repos.crawlRuns.transition(this.initial.id, status, {
-				stopReason: ending ? (this.state.stop?.reason ?? null) : null,
-				eventSequence: this.sequence,
-			}),
-		);
-	}
-
-	/** Saves how the run ended together with the sequence of the event that says so. */
-	private settle({ status, reason }: RunEnd): void {
-		const { counters } = this.withStorage(() =>
-			this.deps.repos.crawlRuns.transition(this.initial.id, status, {
-				stopReason: reason,
-				eventSequence: this.sequence + 1,
-			}),
-		);
-		// A subscriber of the paused event can resume the crawl at once.
-		this.phase = "inactive";
-		switch (status) {
-			case "completed":
-				this.deliver("crawl.completed", { counters });
-				break;
-			case "paused":
-				this.deliver("crawl.paused", { stopReason: reason, counters });
-				break;
-			case "stopped":
-				this.deliver("crawl.stopped", { stopReason: reason, counters });
-				break;
-			case "failed":
-				this.deliver("crawl.failed", { error: reason, counters });
-				break;
-		}
-	}
-
-	private emitProgress(result?: CrawlResult) {
-		this.publish("crawl.progress", {
-			...(result ? { result } : {}),
-			...this.state.buildProgress({
-				activeRequests: this.queue.activeCount,
-				queueLength: this.queue.pendingCount,
-			}),
-		});
 	}
 
 	private async seedInitialQueue(): Promise<void> {
@@ -243,16 +180,19 @@ export class CrawlRuntime {
 	}
 
 	async requestPause(): Promise<void> {
-		const { intent } = this.stop({ intent: "pause", reason: "Pause requested" });
-		if (intent === "pause" && this.phase === "crawling") this.persistActiveStatus("pausing");
+		const { intent, reason } = this.stop({ intent: "pause", reason: "Pause requested" });
+		if (intent === "pause" && this.phase === "crawling") this.record.saveStatus("pausing", reason);
 		await this.waitUntilSettled();
 	}
 
 	async requestForceStop(): Promise<void> {
-		const { intent } = this.stop({ intent: "force-stop", reason: "Force stop requested" });
+		const { intent, reason } = this.stop({
+			intent: "force-stop",
+			reason: "Force stop requested",
+		});
 		if (intent === "force-stop") {
 			if (this.phase === "crawling" || this.phase === "initializing") {
-				this.persistActiveStatus("stopping");
+				this.record.saveStatus("stopping", reason);
 			}
 			this.queue.discard();
 			await this.deps.dynamicRenderer.close();
@@ -319,75 +259,47 @@ export class CrawlRuntime {
 		if (!result || result.outcome === "rescheduled") {
 			this.state.releaseAttempt(item.url);
 			this.queue.markDone(item);
-			this.emitProgress();
+			this.record.publishProgress();
 			return;
 		}
-		const pageSequence = this.sequence + (result.outcome === "success" ? 1 : 0);
-		const commit = this.withStorage(() =>
-			this.deps.repos.crawlItems.commitCompletedItem({
-				crawlId: this.initial.id,
-				url: item.url,
-				eventSequence: pageSequence,
-				...result,
-			}),
-		);
-		try {
+		const { counters } = this.record.savePage(item.url, result, (commit) => {
 			this.state.applyCommittedTerminal(commit);
-			if (result.outcome === "success") {
-				if (commit.type !== "page-persisted")
-					throw new Error("Page completion did not return its persisted identity");
-				this.deliver("crawl.page", {
-					...result.eventPayload,
-					id: commit.pageId,
-					// Each success inserts one page and increments this counter in the same transaction.
-					pageCount: commit.counters.successCount,
-				});
-			}
 			this.queue.markDone(item);
-			this.emitProgress(commit.result);
-		} catch (error) {
-			// The result is durable. Never reuse its missing progress sequence for
-			// crawl.failed, which would leave subscribers unaware they need a snapshot.
-			this.sequence = pageSequence + 1;
-			throw error;
-		}
-		this.withStorage(() => this.deps.reserveStorage(commit.counters.pagesScanned));
+		});
+		this.withStorage(() => this.deps.reserveStorage(counters.pagesScanned));
 	}
 
 	private async initializeRuntime(): Promise<void> {
 		const { signal } = this.lifecycleController;
 		signal.throwIfAborted();
-		this.persistActiveStatus("starting");
+		this.record.saveStatus("starting", null);
 		await this.seedInitialQueue();
 		signal.throwIfAborted();
 		if (this.queue.pendingCount > 0) {
 			const warning = await raceAbort(this.deps.dynamicRenderer.initialize(signal), signal);
 			signal.throwIfAborted();
-			if (warning) this.publish("crawl.log", { message: warning, level: "warn" });
+			if (warning) this.record.publish("crawl.log", { message: warning, level: "warn" });
 		}
 		// A fallback notification can synchronously initiate shutdown.
 		signal.throwIfAborted();
-		this.phase = "crawling";
-		this.persistActiveStatus(this.state.stop ? "pausing" : "running");
-		this.publish("crawl.started", {
+		this.stage = "crawling";
+		const { stop } = this.state;
+		this.record.saveStatus(stop ? "pausing" : "running", stop?.reason ?? null);
+		this.record.publish("crawl.started", {
 			target: this.initial.options.target,
 			resume: this.resume,
 			// A renderer that never had work to start stays available; only a failed start disables it.
 			dynamicRendering: this.deps.dynamicRenderer.isEnabled(),
 		});
-		this.emitProgress();
-	}
-
-	get isActive(): boolean {
-		return this.phase !== "inactive";
+		this.record.publishProgress();
 	}
 
 	/** Settles a run that has to end early; false when it may complete. */
 	private finalizeRequestedLifecycle(): boolean {
-		if (this.phase === "inactive") return true;
+		if (!this.isActive) return true;
 		if (this.state.stop?.intent === "pause") {
-			this.publish("crawl.log", { message: this.state.stop.reason, level: "info" });
-			this.emitProgress();
+			this.record.publish("crawl.log", { message: this.state.stop.reason, level: "info" });
+			this.record.publishProgress();
 		}
 		// A subscriber can turn the pause into another stop during either notification.
 		const { stop } = this.state;
@@ -395,18 +307,14 @@ export class CrawlRuntime {
 			case undefined:
 				return false;
 			case "pause":
-				this.settle({ status: "paused", reason: stop.reason });
+				this.record.settle({ status: "paused", reason: stop.reason });
 				return true;
 			case "policy":
 			case "force-stop":
-				this.settle({ status: "stopped", reason: stop.reason });
+				this.record.settle({ status: "stopped", reason: stop.reason });
 				return true;
 			case "interrupt":
-				this.deps.repos.crawlRuns.transition(this.initial.id, "interrupted", {
-					stopReason: stop.reason,
-					eventSequence: this.sequence,
-				});
-				this.phase = "inactive";
+				this.record.interrupt(stop.reason);
 				return true;
 		}
 	}
@@ -419,17 +327,17 @@ export class CrawlRuntime {
 			await this.deps.dynamicRenderer.close();
 			if (this.finalizeRequestedLifecycle()) return;
 
-			this.settle({ status: "completed", reason: null });
+			this.record.settle({ status: "completed", reason: null });
 		} catch (error) {
 			if (!this.isActive) throw error;
-			this.phase = "settling";
+			this.stage = "settling";
 			// Only a force stop or an interrupt aborts earlier. It already decided how the run ends.
 			const endRequested = this.lifecycleController.signal.aborted;
 			this.lifecycleController.abort(toError(error));
 			await Promise.allSettled(this.activeTasks);
 			await this.deps.dynamicRenderer.close();
 			if (endRequested && this.finalizeRequestedLifecycle()) return;
-			this.settle({ status: "failed", reason: getErrorMessage(error) });
+			this.record.settle({ status: "failed", reason: getErrorMessage(error) });
 		} finally {
 			if (!this.isActive) this.deps.onSettled();
 		}
