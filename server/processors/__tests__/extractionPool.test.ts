@@ -28,7 +28,7 @@ function lastWorker() {
 beforeAll(async () => {
 	// Test files can share a process and so the pool. A document that fails ends its worker, which
 	// leaves none of an earlier file idle.
-	const tooDeep = { ...task, source: "<div>".repeat(200) };
+	const tooDeep = { ...task, source: "<p>".repeat(50_000) };
 	const documents = [tooDeep, tooDeep, { kind: "pdf", bytes: Buffer.from("no PDF") } as const];
 	const read = await Promise.allSettled(documents.map((document) => extractDocument(document)));
 	expect(read.map(({ status }) => status)).toEqual(Array(3).fill("rejected"));

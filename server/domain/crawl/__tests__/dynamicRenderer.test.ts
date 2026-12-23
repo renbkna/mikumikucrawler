@@ -1,4 +1,5 @@
 import { describe, expect, mock, spyOn, test, vi } from "bun:test";
+import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import type { Browser, BrowserContext, Frame, Page, Route, WebSocketRoute } from "playwright";
 import { silentLogger } from "../../../__tests__/runtimeFixture.js";
@@ -992,7 +993,7 @@ describe("dynamic renderer network contract", () => {
 		expect(calls.fulfill).not.toHaveBeenCalled();
 	});
 
-	test("bounds dynamic subrequest concurrency and same-host dispatch rate", async () => {
+	test("bounds dynamic subrequest concurrency", async () => {
 		const admission = createDynamicSubrequestAdmission(2, 0);
 		const releaseFirst = await admission.acquire("https://one.example/a.js");
 		const releaseSecond = await admission.acquire("https://two.example/b.js");
@@ -1008,17 +1009,45 @@ describe("dynamic renderer network contract", () => {
 		expect(thirdAdmitted).toBe(true);
 		releaseSecond();
 		releaseThird();
-
-		const delayedAdmission = createDynamicSubrequestAdmission(1, 20);
-		const releaseInitial = await delayedAdmission.acquire("https://same.example/a.js");
-		releaseInitial();
-		const startedAt = Date.now();
-		const releaseDelayed = await delayedAdmission.acquire("https://same.example/b.js");
-		expect(Date.now() - startedAt).toBeGreaterThanOrEqual(15);
-		releaseDelayed();
 	});
 
-	test("applies same-host dispatch spacing to internal subrequest redirects", async () => {
+	/** Runs `work` on a clock that jumps to the next timer whenever the work waits for one. */
+	async function onVirtualClock(work: () => Promise<unknown>): Promise<void> {
+		vi.useFakeTimers();
+		try {
+			let done = false;
+			const finished = work().finally(() => (done = true));
+			for (;;) {
+				await eventLoopTurn();
+				if (done) break;
+				if (vi.getTimerCount() > 0) vi.advanceTimersToNextTimer();
+			}
+			await finished;
+		} finally {
+			vi.useRealTimers();
+		}
+	}
+
+	test.serial("spaces requests to one host and leaves other hosts alone", () =>
+		onVirtualClock(async () => {
+			const admission = createDynamicSubrequestAdmission(4, 20);
+			const startedAt = Date.now();
+			const left = async (url: string) => {
+				(await admission.acquire(url))();
+				return Date.now() - startedAt;
+			};
+			expect(
+				await Promise.all([
+					left("https://same.example/a.js"),
+					left("https://same.example/b.js"),
+					left("https://other.example/c.js"),
+					left("https://same.example/d.js"),
+				]),
+			).toEqual([0, 20, 0, 40]);
+		}),
+	);
+
+	test.serial("applies same-host dispatch spacing to internal subrequest redirects", async () => {
 		const admission = createDynamicSubrequestAdmission(1, 20);
 		const dispatchTimes: number[] = [];
 		const { route } = createRoute({
@@ -1035,9 +1064,9 @@ describe("dynamic renderer network contract", () => {
 			},
 		};
 
-		await answerRoute(route, httpClient, { subrequests: admission });
+		await onVirtualClock(() => answerRoute(route, httpClient, { subrequests: admission }));
 
-		expect((dispatchTimes[1] ?? 0) - (dispatchTimes[0] ?? 0)).toBeGreaterThanOrEqual(15);
+		expect((dispatchTimes[1] ?? 0) - (dispatchTimes[0] ?? 0)).toBe(20);
 	});
 
 	test("charges internal redirect hops to the same dynamic request budget", async () => {
