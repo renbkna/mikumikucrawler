@@ -5,9 +5,9 @@ import {
 	isSettledCrawlEventType,
 } from "../../shared/contracts/index.js";
 import { getCrawlRecoverySnapshot, subscribeToCrawlEvents } from "../api/crawls";
+import type { CrawlControllerAction } from "./crawlControllerReducer";
 import {
 	type ConnectionState,
-	type CrawlControllerAction,
 	type CrawlControllerState,
 	isActiveRunPhase,
 } from "./crawlControllerState";

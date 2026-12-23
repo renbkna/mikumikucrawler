@@ -3,11 +3,10 @@ import { getCrawlRecoverySnapshot } from "../api/crawls";
 import { getApiErrorMessage } from "../api/errors";
 import type { ApiResult } from "../api/result";
 import type { Toast } from "../types";
+import { type CrawlControllerAction, crawlControllerReducer } from "./crawlControllerReducer";
 import {
 	type CommandKind,
-	type CrawlControllerAction,
 	type CrawlControllerState,
-	crawlControllerReducer,
 	createInitialCrawlControllerState,
 } from "./crawlControllerState";
 

@@ -66,6 +66,7 @@ export const scopes = {
 	monitor: {
 		mutate: [
 			"src/api/*.ts",
+			"src/hooks/crawlControllerReducer.ts",
 			"src/hooks/crawlControllerState.ts",
 			"src/constants.ts",
 			"src/components/ActionButtons.tsx",
@@ -75,6 +76,7 @@ export const scopes = {
 		],
 		tests: [
 			"src/api/__tests__",
+			"src/hooks/__tests__/crawlControllerReducer.test.ts",
 			"src/hooks/__tests__/crawlControllerState.test.ts",
 			"src/components/__tests__/ActionButtons.test.tsx",
 			"src/components/__tests__/CrawlStatistics.test.tsx",
