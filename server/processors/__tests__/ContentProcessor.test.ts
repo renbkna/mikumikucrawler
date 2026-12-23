@@ -165,6 +165,32 @@ describe("ContentProcessor dispatch contract", () => {
 		});
 	});
 
+	test.each(["text/html", "application/xhtml+xml"])(
+		"a template supplies no links, media, title or rules to a page sent as %s",
+		async (contentType) => {
+			const row =
+				'<h1>Row</h1><base href="/row/"/><meta name="robots" content="noindex,nofollow"/><meta name="description" content="Row"/><a href="row">Row</a><img src="row.png"/>';
+			const page = `<html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=device-width"/></head><body>
+<template>${row}<section><div>${row}</div><template><p>${row}</p></template></section></template>
+<h1>Songs</h1><a href="chapter">Chapter</a><img src="cover.png"/></body></html>`;
+			const result = await processOk(page, "https://example.com/", contentType);
+			expect(result.links.map((link) => link.url)).toEqual(["https://example.com/chapter"]);
+			expect(result.mediaCount).toBe(1);
+			expect(result.metadata).toEqual({ title: "Songs", description: "", robots: "" });
+			expect(result.mainContent).toBe("Songs Chapter");
+		},
+	);
+
+	test("links in a shadow root that the page declares are followed", async () => {
+		const page = `<site-menu><template shadowrootmode="open"><a href="songs">Songs</a>
+<ul><li><a href="concerts">Concerts</a></li></ul><template><a href="row">Row</a></template></template></site-menu>`;
+		const result = await processOk(page, "https://example.com/", "text/html");
+		expect(result.links.map((link) => link.url)).toEqual([
+			"https://example.com/songs",
+			"https://example.com/concerts",
+		]);
+	});
+
 	test("text and binary acquisitions have separate byte limits", () => {
 		for (const kind of ["html", "json", null] as const)
 			expect(maxProcessableDocumentBytes(kind)).toBe(2097152);

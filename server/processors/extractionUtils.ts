@@ -163,10 +163,24 @@ export function extractMainContent(cheerioInstance: CheerioAPI): string {
 	return chooseMainContentCandidate(bestCandidate, cleanText(projection));
 }
 
-// Cheerio also traverses the separate document fragments inside templates.
-// Only descendants of the document element contribute links, media and metadata.
+/**
+ * The matching elements that belong to the page. The content of a template does not, unless the
+ * template declares a shadow root, which browsers show. No selector can say this for both parsers:
+ * the HTML one puts a fragment between a template and its content, the XML one nothing.
+ */
 function documentElements($: CheerioAPI, selector: string) {
-	return $(`:root :is(${selector})`);
+	return $.root()
+		.find(selector)
+		.filter((_, element) => {
+			for (let parent = element.parent; parent; parent = parent.parent)
+				if (
+					parent.type === "tag" &&
+					parent.name === "template" &&
+					!("shadowrootmode" in parent.attribs)
+				)
+					return false;
+			return true;
+		});
 }
 
 function documentBase($: CheerioAPI, url: string) {
