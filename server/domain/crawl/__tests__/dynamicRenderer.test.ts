@@ -11,10 +11,9 @@ import { BrowserHost } from "../rendering/BrowserHost.js";
 import {
 	extractRenderedSnapshot,
 	openBrowserPageWithRetry,
-	readBoundedDocumentText,
+	readVisibleText,
 	waitForReadableBody,
 } from "../rendering/browserPage.js";
-import { handleConsentModals } from "../rendering/consentInteraction.js";
 import { unrestrictedNavigation } from "../rendering/contracts.js";
 import {
 	configurePinnedBrowserPage,
@@ -161,14 +160,16 @@ describe("dynamic renderer network contract", () => {
 		expect(serialized).toBe(false);
 	});
 
-	test("bounds consent text returned from the browser document", () => {
+	test("bounds the text that a readiness sample returns from the browser document", () => {
+		const parentElement = { hidden: false, closest: () => null, checkVisibility: () => true };
 		const nodes = ["abcdefgh", "ijklmnop", "must-not-be-read"].map((nodeValue) => ({
 			nodeType: 3,
 			nodeValue,
+			parentElement,
 		}));
 		let index = 0;
 		const text = runInNewContext(
-			`(${readBoundedDocumentText.toString()})({ maxChars: 12, maxNodes: 2, visibleOnly: false })`,
+			`(${readVisibleText.toString()})({ maxChars: 12, maxNodes: 2, exclude: "nav" })`,
 			{
 				document: {
 					body: {},
@@ -186,7 +187,7 @@ describe("dynamic renderer network contract", () => {
 			},
 		);
 
-		expect(text).toBe("abcdefgh ijk");
+		expect(text).toBe("abcdefghijkl");
 		expect(index).toBe(3);
 	});
 
@@ -1056,46 +1057,6 @@ describe("dynamic renderer network contract", () => {
 		expect(ftp.calls.abort).toHaveBeenCalled();
 	});
 
-	test("waits for a detected consent wall to become actionable and verifies dismissal", async () => {
-		let frameEvaluationCount = 0;
-		const evaluateFrame = mock(async (_callback: unknown, _options: unknown) => {
-			frameEvaluationCount += 1;
-			return frameEvaluationCount >= 2;
-		});
-		const frame = { evaluate: evaluateFrame } as unknown as Frame;
-		let pageEvaluationCount = 0;
-		const evaluatePage = mock(async (_callback: unknown, _options: unknown) => {
-			pageEvaluationCount += 1;
-			if (pageEvaluationCount === 1) return "Before you continue to YouTube";
-			if (pageEvaluationCount === 2) {
-				throw new Error("Execution context was destroyed during consent navigation");
-			}
-			if (pageEvaluationCount === 3) throw new Error("Frame was detached");
-			return "Video content";
-		});
-		const page = { evaluate: evaluatePage, frames: () => [frame] } as unknown as Page;
-		const result = await handleConsentModals(
-			page,
-			"https://www.youtube.com/watch?v=test",
-			silentLogger,
-		);
-
-		expect(result).toEqual({ detected: true, bypassed: true });
-		expect(evaluateFrame).toHaveBeenCalledTimes(2);
-		expect(evaluateFrame.mock.calls[0]?.[1]).toMatchObject({
-			maxControls: 500,
-			maxControlTextChars: 512,
-			maxControlTextNodes: 100,
-			maxNodes: 50_000,
-		});
-		expect(evaluatePage).toHaveBeenCalledTimes(4);
-		expect(evaluatePage.mock.calls[0]?.[1]).toEqual({
-			maxChars: 256 * 1024,
-			maxNodes: 50_000,
-			visibleOnly: false,
-		});
-	});
-
 	test("retries page acquisition once after recoverable browser errors", async () => {
 		const errors = [
 			new Error(
@@ -1411,6 +1372,12 @@ const songSnapshot = {
 	effectiveUrl: `${songUrl}#lyrics`,
 };
 
+/** Which step of a render asks the page, told by the limits it sends along. */
+const stepOf = (limits: object) =>
+	"maxBytes" in limits ? "snapshot" : "words" in limits ? "consent" : "readiness";
+/** What an ordinary page answers in each step. */
+const pageAnswers = { snapshot: songSnapshot, consent: "none", readiness: "Music" };
+
 // Exercise the real renderer and route handler. Only the Playwright page and transport are simulated.
 async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
 	const frame = { page: () => page } as unknown as Frame;
@@ -1425,15 +1392,13 @@ async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
 	const page = {
 		context: () => context,
 		mainFrame: () => frame,
-		frames: () => [{ evaluate: async () => true }],
 		setViewportSize: async () => {},
 		on: mock((_event: string, _handler: (dialog: { dismiss(): Promise<void> }) => void) => {}),
 		goto: mock(async (target: string, _options: object) => route(target)),
 		isClosed: () => false,
 		close: async () => {},
 		evaluate: mock(
-			async (_cb: unknown, limits: object): Promise<unknown> =>
-				"maxBytes" in limits ? songSnapshot : "Music",
+			async (_cb: unknown, limits: object): Promise<unknown> => pageAnswers[stepOf(limits)],
 		),
 	};
 	const context = {
@@ -1553,11 +1518,10 @@ test.each(["navigation", "readiness", "consent", "snapshot"] as const)(
 			await route(stage === "navigation" ? replacement : url);
 		});
 		page.evaluate.mockImplementation(async (_cb, limits) => {
-			const step =
-				"maxBytes" in limits ? "snapshot" : "exclude" in limits ? "readiness" : "consent";
+			const step = stepOf(limits);
 			steps.push(step);
 			if (step === stage) await route(replacement);
-			return step === "snapshot" ? songSnapshot : "Music";
+			return pageAnswers[step];
 		});
 		try {
 			const result = await renderer.render(songUrl);
@@ -1575,7 +1539,8 @@ test("a navigation during extraction cannot pair one document's metadata with an
 	const landing = "https://example.com/landing";
 	const { renderer, page, route } = await routedRenderer({ fetch: async () => htmlResponse() });
 	page.evaluate.mockImplementation(async (_cb, limits) => {
-		if (!("maxBytes" in limits)) return "Music";
+		const step = stepOf(limits);
+		if (step !== "snapshot") return pageAnswers[step];
 		await route(landing);
 		return songSnapshot;
 	});
@@ -1595,7 +1560,8 @@ test.each(["invalid URL", "recoverable", "unexpected"] as const)(
 	async (failure) => {
 		const { renderer, page } = await routedRenderer({ fetch: async () => htmlResponse() });
 		page.evaluate.mockImplementation(async (_cb, limits) => {
-			if (!("maxBytes" in limits)) return "Music";
+			const step = stepOf(limits);
+			if (step !== "snapshot") return pageAnswers[step];
 			if (failure === "invalid URL") return { ...songSnapshot, effectiveUrl: "http://[" };
 			throw new Error(failure === "recoverable" ? "Execution context was destroyed" : "unexpected");
 		});
@@ -1615,14 +1581,10 @@ test("an unresolved strict consent wall is reported using the routed destination
 	const finalUrl = "https://www.youtube.com/";
 	const { renderer, page, route } = await routedRenderer({ fetch: async () => htmlResponse() });
 	page.goto.mockImplementationOnce(async () => route(finalUrl));
-	page.evaluate.mockResolvedValue("Before you continue");
-	page.frames = () => [
-		{
-			evaluate: async () => {
-				throw new Error("control not actionable");
-			},
-		},
-	];
+	page.evaluate.mockImplementation(async (_cb, limits) => {
+		if (stepOf(limits) === "consent") throw new Error("control not actionable");
+		return "Before you continue";
+	});
 	try {
 		expect(await renderer.render(songUrl)).toEqual({
 			type: "consentBlocked",
@@ -1785,15 +1747,16 @@ test.serial(
 		});
 		let samples = 0;
 		page.evaluate.mockImplementation(async (_cb, limits) => {
-			if ("maxBytes" in limits) throw new Error("Cannot snapshot the prior document");
-			if ("exclude" in limits) {
+			const step = stepOf(limits);
+			if (step === "snapshot") throw new Error("Cannot snapshot the prior document");
+			if (step === "readiness") {
 				if (++samples === 2) {
 					await route("https://example.com/after");
 					vi.advanceTimersByTime(3900);
 				}
 				return "Music";
 			}
-			return "visibleOnly" in limits && limits.visibleOnly ? "Music" : "Before you continue";
+			return "press" in limits && limits.press ? "prompt" : "none";
 		});
 		vi.useFakeTimers();
 		try {
@@ -1852,7 +1815,8 @@ test.each(["application/json", "application/pdf"])(
 		});
 		let pending: Promise<void> | undefined;
 		page.evaluate.mockImplementation(async (_cb, limits) => {
-			if (!("maxBytes" in limits)) return "Music";
+			const step = stepOf(limits);
+			if (step !== "snapshot") return pageAnswers[step];
 			pending = route("https://example.com/next");
 			await started.promise;
 			return songSnapshot;
@@ -1914,7 +1878,7 @@ test.each([
 		page.isClosed = () => scenario === "unavailable";
 		if (scenario === "oversize")
 			page.evaluate.mockImplementation(async (_cb, limits) =>
-				"maxBytes" in limits ? "tooLarge" : "Music",
+				stepOf(limits) === "snapshot" ? "tooLarge" : pageAnswers[stepOf(limits)],
 			);
 		try {
 			const statuses: number[] = [];

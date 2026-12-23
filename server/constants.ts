@@ -70,9 +70,9 @@ export const DYNAMIC_RENDERER_CONSTANTS = {
 	},
 	VIEWPORT: { width: 1280, height: 720 },
 	TIMEOUTS: {
-		/** Time to wait for a clicked consent wall to disappear */
+		/** Time to wait for an accepted consent prompt to disappear */
 		CONSENT_CLEAR: 10000,
-		/** Time to wait for a detected consent wall to become actionable */
+		/** Time to wait for the accept button of a consent wall */
 		CONSENT_EVAL: 5000,
 		/** A document can start empty on navigation and again after consent. */
 		CONTENT_READY: 4000,
@@ -84,14 +84,14 @@ export const DYNAMIC_RENDERER_CONSTANTS = {
 const RENDER_STAGE_TIMEOUTS = DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS;
 
 /**
- * One browser render includes navigation, readiness, the slowest consent path (read the
- * wall, find its control, wait for dismissal), readiness again and the snapshot. The sum of the stage
+ * One browser render includes navigation, readiness, the slowest consent path (find the
+ * button, wait for dismissal), readiness again and the snapshot. The sum of the stage
  * deadlines, so the overall budget never cuts a stage short.
  */
 export const DYNAMIC_RENDER_TIMEOUT_MS =
 	TIMEOUT_CONSTANTS.DOCUMENT_FETCH +
 	2 * RENDER_STAGE_TIMEOUTS.CONTENT_READY +
-	2 * RENDER_STAGE_TIMEOUTS.CONSENT_EVAL +
+	RENDER_STAGE_TIMEOUTS.CONSENT_EVAL +
 	RENDER_STAGE_TIMEOUTS.CONSENT_CLEAR +
 	RENDER_STAGE_TIMEOUTS.SNAPSHOT;
 

@@ -7,7 +7,7 @@ import { onAbort } from "../../utils/abort.js";
 import { getErrorMessage } from "../../utils/helpers.js";
 import { disposeResponseBody } from "../../utils/responseBody.js";
 import { AcquisitionDeadline } from "./AcquisitionDeadline.js";
-import { isUnresolvedStrictConsentWall } from "./consent.js";
+import { requiresStrictConsentBypass } from "./consent.js";
 import { BrowserHost } from "./rendering/BrowserHost.js";
 import {
 	extractRenderedSnapshot,
@@ -17,7 +17,7 @@ import {
 	openBrowserPageWithRetry,
 	waitForReadableBody,
 } from "./rendering/browserPage.js";
-import { handleConsentModals } from "./rendering/consentInteraction.js";
+import { dismissConsentPrompt } from "./rendering/consentPrompt.js";
 import type {
 	CrawlRenderer,
 	DocumentNavigation,
@@ -283,15 +283,20 @@ export class DynamicRenderer implements CrawlRenderer {
 			const readinessOutcome = routeOutcome();
 			if (readinessOutcome) return readinessOutcome;
 
-			const consentBypass = await handleConsentModals(page, main.url, this.logger, signal);
+			const consent = await dismissConsentPrompt(page, {
+				url: main.url,
+				logger: this.logger,
+				nextRefusal: () => main.nextRefusal(),
+				signal,
+			});
 			const consentOutcome = routeOutcome();
 			if (consentOutcome) return consentOutcome;
-			if (consentBypass.bypassed) {
+			if (consent === "dismissed") {
 				await waitForReadableBody(page, "consent", signal);
 				const reloadOutcome = routeOutcome();
 				if (reloadOutcome) return reloadOutcome;
 			}
-			if (isUnresolvedStrictConsentWall(consentBypass, main.url)) {
+			if (consent === "unresolved" && requiresStrictConsentBypass(main.url)) {
 				return {
 					type: "consentBlocked",
 					message: `Consent wall could not be bypassed for ${main.url}`,

@@ -1,12 +1,9 @@
 /**
- * Consent-wall contract:
- * - detect common consent/interstitial screens using body text
- * - recognize action labels across localized variants
- * - for STRICT_CONSENT_DOMAINS, do not degrade to static crawl when the wall is
- *   detected but not bypassed
+ * Which words make a consent prompt, and on which sites one hides the real document.
+ * rendering/consentPrompt.ts decides where on a page these words count.
  */
 
-const CONSENT_WALL_MARKERS = [
+const CONSENT_TEXTS = [
 	"before you continue",
 	"agree to the use of cookies",
 	"accept all cookies",
@@ -20,28 +17,23 @@ const CONSENT_WALL_MARKERS = [
 	"zustimmen und fortfahren",
 ] as const;
 
-export const CONSENT_ACTION_MARKERS = [
-	"accept all",
-	"accept cookies",
-	"i agree",
-	"agree all",
+/** Labels that accept, whatever follows them, such as "Accept and close". */
+const ACCEPT_LABELS = [
 	"accept",
 	"agree",
-	"allow",
-	"allow all",
-	"got it",
-	"continue",
-	"agree to the use of cookies",
+	"i agree",
 	"alle akzeptieren",
 	"alle annehmen",
 	"akzeptieren",
 	"zustimmen",
 	"ich stimme zu",
-	"zustimmen und fortfahren",
 	"einverstanden",
 ] as const;
 
-export const CONSENT_NEGATIVE_ACTION_MARKERS = [
+/** Labels that may accept anything: they count alone, or when they go on to name cookies. */
+const GENERIC_ACCEPT_LABELS = ["allow", "allow all", "got it", "continue"] as const;
+
+const REFUSAL_LABELS = [
 	"do not accept",
 	"don't accept",
 	"not accept",
@@ -59,26 +51,19 @@ export const CONSENT_NEGATIVE_ACTION_MARKERS = [
 	"einstellungen verwalten",
 ] as const;
 
-/** Exact controls for known consent dialogs, tried before text-based matching. */
-export const CONSENT_BUTTON_SELECTORS = [
-	"ytd-button-renderer#accept-button button",
-	'#dialog button[aria-label="Accept all"]',
-] as const;
-
-function normalizeText(value: string): string {
-	return value.trim().toLowerCase().replace(/\s+/g, " ");
-}
-
-export function isConsentWallText(text: string): boolean {
-	const normalized = normalizeText(text);
-	return CONSENT_WALL_MARKERS.some((marker) => normalized.includes(marker));
-}
+/** Compared in lower case with single spaces. */
+export const CONSENT_WORDS = {
+	texts: CONSENT_TEXTS,
+	accept: ACCEPT_LABELS,
+	genericAccept: GENERIC_ACCEPT_LABELS,
+	refusal: REFUSAL_LABELS,
+};
 
 /**
  * Sites whose consent wall hides the real document: an unbypassed wall there is a
  * blocked fetch, not content, and must not degrade to a static crawl of the wall.
  */
-export const STRICT_CONSENT_DOMAINS = ["youtube.com"] as const;
+const STRICT_CONSENT_DOMAINS = ["youtube.com"] as const;
 
 export function requiresStrictConsentBypass(url: string): boolean {
 	let hostname: string;
@@ -90,11 +75,4 @@ export function requiresStrictConsentBypass(url: string): boolean {
 	return STRICT_CONSENT_DOMAINS.some(
 		(domain) => hostname === domain || hostname.endsWith(`.${domain}`),
 	);
-}
-
-export function isUnresolvedStrictConsentWall(
-	result: { detected: boolean; bypassed: boolean },
-	finalDocumentUrl: string,
-): boolean {
-	return result.detected && !result.bypassed && requiresStrictConsentBypass(finalDocumentUrl);
 }

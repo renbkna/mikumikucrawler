@@ -74,10 +74,9 @@ export function waitForReadableBody(
 				let navigation = "";
 				try {
 					text = (
-						await page.evaluate(readBoundedDocumentText, {
+						await page.evaluate(readVisibleText, {
 							maxChars: 2048,
 							maxNodes: MAX_RENDERED_DOM_NODES,
-							visibleOnly: true,
 							exclude: MAIN_CONTENT_NOISE_SELECTOR,
 						})
 					).trim();
@@ -131,14 +130,14 @@ function readNavigationSample({ selector, limit }: { selector: string; limit: nu
 	return links.length ? JSON.stringify(links) : "";
 }
 
-export function readBoundedDocumentText(options: {
+/** The start of the text a reader sees, joined as in DOM textContent. */
+export function readVisibleText(options: {
 	maxChars: number;
 	maxNodes: number;
-	visibleOnly: boolean;
-	exclude?: string;
+	exclude: string;
 }): string {
 	const body = document.body;
-	if (!body || (options.exclude && document.readyState === "loading")) return "";
+	if (!body || document.readyState === "loading") return "";
 
 	const walker = document.createTreeWalker(body, NodeFilter.SHOW_ALL);
 	let text = "";
@@ -148,18 +147,13 @@ export function readBoundedDocumentText(options: {
 		if (visitedNodes > options.maxNodes || text.length >= options.maxChars) break;
 		const node = walker.currentNode;
 		if (node.nodeType !== Node.TEXT_NODE || !node.nodeValue) continue;
-		if (options.visibleOnly) {
-			const parent = node.parentElement;
-			if (!parent || parent.hidden || (options.exclude && parent.closest(options.exclude)))
-				continue;
-			if (
-				!parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-				getComputedStyle(parent).display !== "contents"
-			)
-				continue;
-		}
-		// Match DOM textContent for indexing. Consent matching needs word separators.
-		if (!options.exclude && text.length > 0) text += " ";
+		const parent = node.parentElement;
+		if (!parent || parent.hidden || parent.closest(options.exclude)) continue;
+		if (
+			!parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+			getComputedStyle(parent).display !== "contents"
+		)
+			continue;
 		text += node.nodeValue.slice(0, options.maxChars - text.length);
 	}
 	return text;
