@@ -28,6 +28,11 @@ function isRateLimitExempt(request: Request): boolean {
 	return pathname === API_PATHS.health;
 }
 
+/** Watching a crawl only reads. Its own budget keeps the requests that stop a crawl admitted. */
+function requestBudget(request: Request): "read" | "command" {
+	return request.method === "GET" || request.method === "HEAD" ? "read" : "command";
+}
+
 export interface AppDependencies {
 	logger: AppLogger;
 	storage: Storage;
@@ -109,8 +114,9 @@ export function createApp(
 			rateLimitPlugin({
 				max: 100,
 				windowMs: 60_000,
-				maxClients: 10_000,
-				clientKey: resolveClientKey,
+				// Two budgets for each of 10,000 clients.
+				maxClients: 20_000,
+				clientKey: (request) => `${requestBudget(request)} ${resolveClientKey(request)}`,
 				isExempt: isRateLimitExempt,
 			}),
 		)

@@ -280,6 +280,33 @@ describe("api contract", () => {
 		expect(response.status).toBe(429);
 	});
 
+	test("a client that used up its reads can still stop its crawl", async () => {
+		const requested = Promise.withResolvers<void>();
+		const { app } = buildApp({
+			fetch: ({ signal }) => {
+				requested.resolve();
+				return new Promise((_, reject) =>
+					signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+				);
+			},
+		});
+		const { id } = await (await app.handle(postCrawl(createCrawlRequestBody()))).json();
+		await requested.promise;
+		const search = () => app.handle(new Request(`http://localhost/api/search?crawlId=${id}&q=a`));
+		for (let index = 0; index < 100; index += 1) expect((await search()).status).toBe(200);
+		expect((await search()).status).toBe(429);
+
+		const stopped = await app.handle(
+			new Request(`http://localhost/api/crawls/${id}/stop`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ mode: "force" }),
+			}),
+		);
+		expect(stopped.status).toBe(200);
+		expect(await stopped.json()).toMatchObject({ crawl: { status: "stopped" } });
+	});
+
 	test("rejects non-integer crawl option fields", async () => {
 		const { app } = buildApp();
 
