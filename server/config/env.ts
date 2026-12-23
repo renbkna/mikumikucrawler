@@ -113,7 +113,7 @@ export function browserPageLimit(environment: string, render: boolean) {
 
 export const config = {
 	env,
-	isDevelopment: allowsLocalhostTargets(env),
+	isDevelopment: env === "development",
 	isProduction: env === "production",
 	allowLocalhostTargets: allowsLocalhostTargets(env),
 	port,
