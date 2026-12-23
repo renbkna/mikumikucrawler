@@ -5,6 +5,12 @@ import { page, renderOnce } from "./crawlFixture.js";
 // Real Chromium alone can pass Bun's 5 s default on a loaded machine.
 setDefaultTimeout(30_000);
 
+/** A document without readable text of its own, so only what its scripts add can be saved. */
+const shell = (body: string) =>
+	new Response(`<!doctype html><title>App</title><main></main>${body}`, {
+		headers: { "content-type": "text/html; charset=utf-8" },
+	});
+
 const script = (source: string) =>
 	new Response(source, { headers: { "content-type": "application/javascript" } });
 
@@ -28,4 +34,39 @@ test("a pop-up is never loaded, so it cannot reach pages the crawl may not visit
 	});
 	expect(result?.outcome).toBe("success");
 	expect(requested).toEqual(["/", "/app.js"]);
+});
+
+test("an open event stream and a stalled advertisement do not withhold the page's own data", async () => {
+	let started = 0;
+	const allStarted = Promise.withResolvers<void>();
+	/** Sends its first bytes and then stays open. */
+	const endless = (contentType: string, first: string) => () => {
+		if (++started === 2) allStarted.resolve();
+		return new Response(
+			new ReadableStream({
+				start: (controller) => controller.enqueue(new TextEncoder().encode(first)),
+			}),
+			{ headers: { "content-type": contentType } },
+		);
+	};
+	const { result, text } = await renderOnce({
+		"/": () =>
+			shell(
+				`<script async src="https://ads.test/tag.js"></script>
+				 <script>
+					new EventSource("/events");
+					fetch("/article").then((response) => response.text()).then((text) => {
+						document.querySelector("main").textContent = text;
+					});
+				 </script>`,
+			),
+		"https://ads.test/tag.js": endless("text/javascript", "//"),
+		"/events": endless("text/event-stream", ": connected\n\n"),
+		"/article": async () => {
+			await allStarted.promise;
+			return new Response("The loaded article has something to say.");
+		},
+	});
+	expect(result).toMatchObject({ outcome: "success", reason: null });
+	expect(text).toContain("The loaded article");
 });

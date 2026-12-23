@@ -31,7 +31,8 @@ class DynamicRouteBudgetError extends Error {}
 
 /**
  * One document load owns this budget: its main document and every subresource it pulls.
- * Callers cannot replenish it or bypass serialized byte accounting.
+ * Bodies arrive side by side, so each received chunk is charged at once: a body that never
+ * ends spends only what it sent and withholds nothing from the others.
  */
 export function createDynamicRouteBudget(
 	maxRequests: number = DYNAMIC_RENDERER_CONSTANTS.NETWORK_BUDGET.MAX_REQUESTS_PER_PAGE,
@@ -47,7 +48,6 @@ export function createDynamicRouteBudget(
 	}
 	let remainingRequests = maxRequests;
 	let remainingBytes = maxBytes;
-	const acquireBodyRead = new WorkPermitPool(1).acquire;
 	return {
 		chargeRequest(): boolean {
 			if (remainingRequests === 0) return false;
@@ -59,32 +59,20 @@ export function createDynamicRouteBudget(
 			contentLimit: number,
 			signal?: AbortSignal,
 		): Promise<BudgetedBody> {
-			let releaseBodyRead: WorkLease;
-			try {
-				releaseBodyRead = await acquireBodyRead(signal);
-			} catch (error) {
-				await disposeResponseBody(response);
-				throw error;
-			}
-			try {
-				const responseBudgetOwnsLimit = remainingBytes < contentLimit;
-				const body = await readLimitedResponseBody(
-					response,
-					Math.min(contentLimit, remainingBytes),
-					signal,
-				);
-				if (body.type === "tooLarge") {
-					if (responseBudgetOwnsLimit) remainingBytes = 0;
-					return {
-						type: "rejected",
-						reason: responseBudgetOwnsLimit ? "response-budget" : "response-too-large",
-					};
-				}
-				remainingBytes -= body.bytes.byteLength;
-				return body;
-			} finally {
-				releaseBodyRead();
-			}
+			let exceeded = remainingBytes < contentLimit;
+			const body = await readLimitedResponseBody(
+				response,
+				Math.min(contentLimit, remainingBytes),
+				signal,
+				(bytes) => {
+					const affordable = bytes <= remainingBytes;
+					remainingBytes = affordable ? remainingBytes - bytes : 0;
+					exceeded ||= !affordable;
+					return affordable;
+				},
+			);
+			if (body.type === "body") return body;
+			return { type: "rejected", reason: exceeded ? "response-budget" : "response-too-large" };
 		},
 	};
 }

@@ -841,7 +841,7 @@ describe("dynamic renderer network contract", () => {
 		expect(httpClient.fetch).not.toHaveBeenCalled();
 	});
 
-	test("serializes concurrent body reads against one shared byte budget", async () => {
+	test("bodies that arrive together spend one shared byte budget", async () => {
 		const budget = createDynamicRouteBudget(2, 5);
 		const httpClient: HttpClient = {
 			fetch: mock(async () => new Response("1234")),
@@ -861,45 +861,44 @@ describe("dynamic renderer network contract", () => {
 		expect(routes.map(({ calls }) => calls.abort.mock.calls.length)).toEqual([0, 1]);
 	});
 
-	test("disposes a fetched response when cancellation wins while waiting for the byte budget", async () => {
-		const firstReadStarted = Promise.withResolvers<void>();
-		const releaseFirstRead = Promise.withResolvers<void>();
-		const firstResponse = new Response(
+	test("a body that never ends withholds nothing, and cancelling releases it", async () => {
+		const cancelled = mock(() => {});
+		const open = new Response(
 			new ReadableStream({
-				async pull(controller) {
-					firstReadStarted.resolve();
-					await releaseFirstRead.promise;
-					controller.enqueue(new TextEncoder().encode("1"));
-					controller.close();
-				},
+				start: (controller) => controller.enqueue(new TextEncoder().encode("12")),
+				cancel: cancelled,
 			}),
 		);
-		const secondResponse = new Response("2");
-		const cancelSecond = mock(async () => undefined);
-		Object.defineProperty(secondResponse.body, "cancel", { value: cancelSecond });
-		let request = 0;
-		const httpClient: HttpClient = {
-			fetch: mock(async () => (request++ === 0 ? firstResponse : secondResponse)),
-		};
-		const budget = createDynamicRouteBudget(2, 5);
-		const first = fulfillRouteWithPinnedHttpClient(
-			createRoute({ url: "https://example.com/first.js", resourceType: "script" }).route,
-			httpClient,
-			{ budget },
-		);
-		await firstReadStarted.promise;
+		const budget = createDynamicRouteBudget(5, 5);
 		const controller = new AbortController();
-		const second = fulfillRouteWithPinnedHttpClient(
-			createRoute({ url: "https://example.com/second.js", resourceType: "script" }).route,
-			httpClient,
-			{ budget, signal: controller.signal },
-		);
-		controller.abort(new Error("cancelled"));
+		const load = (response: Response, signal?: AbortSignal) =>
+			fulfillRouteWithPinnedHttpClient(
+				createRoute({ url: "https://example.com/data", resourceType: "fetch" }).route,
+				{ fetch: async () => response },
+				{ budget, ...(signal ? { signal } : {}) },
+			);
 
-		await expect(second).resolves.toMatchObject({ type: "aborted", reason: "transport-failure" });
-		expect(cancelSecond).toHaveBeenCalledTimes(1);
-		releaseFirstRead.resolve();
-		await expect(first).resolves.toEqual({ type: "fulfilled" });
+		const endless = load(open, controller.signal);
+		expect(await load(new Response("345"))).toEqual({ type: "fulfilled" });
+		// What the open body already sent is spent, although it was never delivered.
+		expect(await load(new Response("6"))).toMatchObject({ reason: "response-budget" });
+		controller.abort(new Error("cancelled"));
+		expect(await endless).toMatchObject({ type: "aborted", reason: "transport-failure" });
+		expect(cancelled).toHaveBeenCalledTimes(1);
+	});
+
+	test("a download refused for its declared size leaves the budget to the rest of the page", async () => {
+		const budget = createDynamicRouteBudget(2, 5);
+		const load = (response: Response) =>
+			fulfillRouteWithPinnedHttpClient(
+				createRoute({ url: "https://example.com/data", resourceType: "fetch" }).route,
+				{ fetch: async () => response },
+				{ budget },
+			);
+		expect(
+			await load(new Response("unread", { headers: { "content-length": "6" } })),
+		).toMatchObject({ reason: "response-budget" });
+		expect(await load(new Response("12345"))).toEqual({ type: "fulfilled" });
 	});
 
 	test("rejects a successful document without Content-Type before reading its body", async () => {

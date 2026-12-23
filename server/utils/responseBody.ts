@@ -13,10 +13,12 @@ function parseContentLength(value: string | null): number | null {
 	return Number.parseInt(value, 10);
 }
 
+/** `charge` counts each received chunk against a limit shared with other bodies; false ends the read. */
 export async function readLimitedResponseBody(
 	response: Response,
 	maxBytes: number,
 	signal?: AbortSignal,
+	charge?: (bytes: number) => boolean,
 ): Promise<LimitedResponseBody> {
 	if (signal?.aborted) {
 		await disposeResponseBody(response);
@@ -42,7 +44,8 @@ export async function readLimitedResponseBody(
 			if (!value) continue;
 
 			totalLength += value.byteLength;
-			if (totalLength > maxBytes) {
+			const withinSharedLimit = charge?.(value.byteLength) ?? true;
+			if (!withinSharedLimit || totalLength > maxBytes) {
 				await reader.cancel().catch(() => undefined);
 				return { type: "tooLarge" };
 			}
