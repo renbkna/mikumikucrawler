@@ -1,7 +1,7 @@
 import type { Browser, Page } from "playwright";
 import { normalizeCanonicalHttpUrl } from "../../../shared/url.js";
 import type { Logger } from "../../config/logging.js";
-import { DYNAMIC_RENDERER_CONSTANTS, FETCH_HEADERS, TIMEOUT_CONSTANTS } from "../../constants.js";
+import { DYNAMIC_RENDERER_CONSTANTS, TIMEOUT_CONSTANTS } from "../../constants.js";
 import type { HttpClient } from "../../outbound/HttpClient.js";
 import { onAbort } from "../../utils/abort.js";
 import { getErrorMessage } from "../../utils/helpers.js";
@@ -24,7 +24,7 @@ import type {
 	InitializeResult,
 } from "./rendering/contracts.js";
 import {
-	configurePinnedBrowserContext,
+	configurePinnedBrowserPage,
 	createDynamicBrowserContextOptions,
 	type DynamicDocumentResponse,
 	type DynamicRouteResult,
@@ -190,17 +190,8 @@ export class DynamicRenderer implements CrawlRenderer {
 		onDocumentStatus?: (statusCode: number) => void,
 	): Promise<void> {
 		await page.setViewportSize(DYNAMIC_RENDERER_CONSTANTS.VIEWPORT);
-		await page.setExtraHTTPHeaders({
-			Accept: FETCH_HEADERS.Accept,
-			"Accept-Language": FETCH_HEADERS["Accept-Language"],
-			"Accept-Encoding": FETCH_HEADERS["Accept-Encoding"],
-			"User-Agent": FETCH_HEADERS["User-Agent"],
-			DNT: "1",
-		});
-
-		await configurePinnedBrowserContext(page.context(), {
+		await configurePinnedBrowserPage(page, {
 			httpClient: this.httpClient,
-			mainFrame: page.mainFrame(),
 			...(signal ? { signal } : {}),
 			...(url === this.localSeedUrl ? { seedUrl: url } : {}),
 			...(onDocumentResult ? { onDocumentResult } : {}),
@@ -340,8 +331,12 @@ export class DynamicRenderer implements CrawlRenderer {
 			if (extractionFailure) return extractionFailure;
 			if (extracted === "tooLarge")
 				return { type: "tooLarge", statusCode: finalDocumentResponse?.statusCode ?? 0 };
-			// A navigation after the snapshot began makes the snapshot's document unknown.
-			if (!extracted || finalDocumentResponse !== documentState.response) {
+			// Without its response the document is unknown, as after a navigation during the snapshot.
+			if (
+				!extracted ||
+				!finalDocumentResponse ||
+				finalDocumentResponse !== documentState.response
+			) {
 				return contentUnavailable();
 			}
 
@@ -353,10 +348,10 @@ export class DynamicRenderer implements CrawlRenderer {
 				result: {
 					...extracted,
 					effectiveUrl: normalizedEffectiveUrl.url,
-					statusCode: finalDocumentResponse?.statusCode ?? 200,
-					contentType: finalDocumentResponse?.contentType ?? "text/html",
-					xRobotsTag: finalDocumentResponse?.xRobotsTag ?? null,
-					retryAfter: finalDocumentResponse?.retryAfter ?? null,
+					statusCode: finalDocumentResponse.statusCode,
+					contentType: finalDocumentResponse.contentType,
+					xRobotsTag: finalDocumentResponse.xRobotsTag,
+					retryAfter: finalDocumentResponse.retryAfter,
 				},
 			};
 		} catch (err) {

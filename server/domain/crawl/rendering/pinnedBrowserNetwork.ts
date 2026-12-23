@@ -1,15 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type {
-	BrowserContext,
-	BrowserContextOptions,
-	Frame,
-	Route,
-	WebSocketRoute,
-} from "playwright";
+import type { BrowserContextOptions, Page, Request, WebSocketRoute } from "playwright";
 import { documentKind } from "../../../../shared/documentKind.js";
 import { isOneOf } from "../../../../shared/isOneOf.js";
 import { normalizeHostname } from "../../../../shared/url.js";
-import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
+import { DYNAMIC_RENDERER_CONSTANTS, FETCH_HEADERS } from "../../../constants.js";
 import {
 	type BodyMethod,
 	type HttpClient,
@@ -157,7 +151,7 @@ export type DynamicRouteResult =
 	  };
 
 interface DynamicRouteRequestOptions {
-	onDocumentResult?: PinnedBrowserContextOptions["onDocumentResult"];
+	onDocumentResult?: PinnedBrowserPageOptions["onDocumentResult"];
 	onRedirect?: (url: string) => void;
 	onDocumentStatus?: (statusCode: number) => void;
 	signal?: AbortSignal | undefined;
@@ -173,12 +167,40 @@ function shouldSkipSecurityValidation(url: string): boolean {
 	return url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("about:");
 }
 
+/** A browser request paused until the crawler answers it, whichever protocol client paused it. */
+export interface PausedRoute {
+	request(): Pick<
+		Request,
+		"url" | "method" | "resourceType" | "headers" | "postDataBuffer" | "frame"
+	>;
+	/** Several values of one header, such as Set-Cookie, are separated by newlines. */
+	fulfill(response: {
+		status: number;
+		headers: Record<string, string>;
+		body?: Buffer;
+	}): Promise<void>;
+	abort(): Promise<void>;
+	continue(): Promise<void>;
+}
+
 function createRouteFulfillHeaders(headers: Headers): Record<string, string> {
 	const fulfilledHeaders = new Headers(headers);
 	fulfilledHeaders.delete("content-encoding");
 	fulfilledHeaders.delete("content-length");
-	return Object.fromEntries(fulfilledHeaders);
+	const cookies = fulfilledHeaders.getSetCookie();
+	fulfilledHeaders.delete("set-cookie");
+	return {
+		...Object.fromEntries(fulfilledHeaders),
+		...(cookies.length ? { "set-cookie": cookies.join("\n") } : {}),
+	};
 }
+
+/** Who is asking is always the crawler. What a page asks for, such as Accept, stays its own. */
+const IDENTITY_HEADERS = {
+	"user-agent": FETCH_HEADERS["User-Agent"],
+	"accept-encoding": FETCH_HEADERS["Accept-Encoding"],
+	dnt: "1",
+};
 
 /** Requests a rendered page's own scripts make; the crawler never initiates these. */
 const SCRIPT_RESOURCE_TYPES: ReadonlySet<string> = new Set(["fetch", "xhr"]);
@@ -190,7 +212,7 @@ const SCRIPT_BODY_METHODS = ["POST", "PUT"] as const satisfies readonly BodyMeth
  * (including form submissions), beacons, and other methods stay read-only.
  */
 function requestMethodPolicy(
-	request: ReturnType<Route["request"]>,
+	request: ReturnType<PausedRoute["request"]>,
 ): { method: "GET" | "HEAD" } | { method: BodyMethod; body?: Uint8Array<ArrayBuffer> } | null {
 	const method = request.method().toUpperCase();
 	if (method === "GET" || method === "HEAD") return { method };
@@ -205,7 +227,7 @@ function requestMethodPolicy(
 }
 
 export async function fulfillRouteWithPinnedHttpClient(
-	route: Route,
+	route: PausedRoute,
 	httpClient: HttpClient,
 	options: DynamicRouteRequestOptions = {},
 ): Promise<DynamicRouteResult> {
@@ -218,7 +240,7 @@ export async function fulfillRouteWithPinnedHttpClient(
 }
 
 async function dispatchRoute(
-	route: Route,
+	route: PausedRoute,
 	httpClient: HttpClient,
 	options: DynamicRouteRequestOptions,
 ): Promise<DynamicRouteResult> {
@@ -259,7 +281,11 @@ async function dispatchRoute(
 		const response = await httpClient.fetch({
 			url: requestUrl,
 			...(options.onRedirect ? { onRedirect: options.onRedirect } : {}),
-			headers: request.headers(),
+			headers: {
+				"accept-language": FETCH_HEADERS["Accept-Language"],
+				...request.headers(),
+				...IDENTITY_HEADERS,
+			},
 			...requestMethod,
 			signal: options.signal,
 			// Only the main frame follows a fulfilled 3xx; Chromium leaves a subframe that
@@ -381,7 +407,61 @@ async function abortWebSocketRoute(route: WebSocketRoute): Promise<void> {
 	});
 }
 
-export interface PinnedBrowserContextOptions {
+/**
+ * Playwright hands a route only the first request of a redirect chain and lets Chromium's own
+ * network fetch the rest. This session pauses the redirected requests of the main frame as well.
+ */
+async function routeRedirectedDocuments(
+	page: Page,
+	handle: (route: PausedRoute) => Promise<void>,
+): Promise<void> {
+	const session = await page.context().newCDPSession(page);
+	session.on("Fetch.requestPaused", ({ requestId, redirectedRequestId, request, resourceType }) => {
+		// Chromium refuses an answer once the request was cancelled or the page closed.
+		const settle = (answer: Promise<unknown>) =>
+			answer.then(
+				() => undefined,
+				() => undefined,
+			);
+		const pass = () => settle(session.send("Fetch.continueRequest", { requestId }));
+		if (redirectedRequestId === undefined) {
+			void pass();
+			return;
+		}
+		void handle({
+			request: () => ({
+				url: () => request.url,
+				method: () => request.method,
+				resourceType: () => resourceType.toLowerCase(),
+				headers: () =>
+					Object.fromEntries(
+						Object.entries(request.headers).map(([name, value]) => [name.toLowerCase(), value]),
+					),
+				// Navigations never carry a body here: the method policy admits only reads.
+				postDataBuffer: () => null,
+				frame: () => page.mainFrame(),
+			}),
+			fulfill: ({ status, headers, body }) =>
+				settle(
+					session.send("Fetch.fulfillRequest", {
+						requestId,
+						responseCode: status,
+						responseHeaders: Object.entries(headers).flatMap(([name, values]) =>
+							values.split("\n").map((value) => ({ name, value })),
+						),
+						...(body ? { body: body.toString("base64") } : {}),
+					}),
+				),
+			abort: () => settle(session.send("Fetch.failRequest", { requestId, errorReason: "Failed" })),
+			continue: pass,
+		});
+	});
+	await session.send("Fetch.enable", {
+		patterns: [{ urlPattern: "*", resourceType: "Document" }],
+	});
+}
+
+export interface PinnedBrowserPageOptions {
 	onRedirect?: (url: string) => void;
 	onDocumentStatus?: (statusCode: number) => void;
 	httpClient: HttpClient;
@@ -390,12 +470,11 @@ export interface PinnedBrowserContextOptions {
 	seedUrl?: string;
 	onDocumentResult?: (result: DynamicRouteResult, url: string) => void;
 	authorizeDocumentDestination?: DestinationAuthorizer;
-	/** Documents in other frames are subrequests, not the crawled document. */
-	mainFrame?: Frame;
 }
 
-export async function configurePinnedBrowserContext(
-	context: BrowserContext,
+/** Answers every request of the page and its context through the pinned client. */
+export async function configurePinnedBrowserPage(
+	page: Page,
 	{
 		httpClient,
 		signal,
@@ -404,9 +483,10 @@ export async function configurePinnedBrowserContext(
 		onDocumentStatus,
 		onRedirect,
 		authorizeDocumentDestination,
-		mainFrame,
-	}: PinnedBrowserContextOptions,
+	}: PinnedBrowserPageOptions,
 ): Promise<void> {
+	const context = page.context();
+	const mainFrame = page.mainFrame();
 	await context.addInitScript(() => {
 		Object.defineProperties(globalThis, {
 			RTCPeerConnection: { value: undefined, writable: false, configurable: false },
@@ -421,10 +501,11 @@ export async function configurePinnedBrowserContext(
 	// fresh budget; loops stay bounded by the render deadline and subrequest admission.
 	let budget = createDynamicRouteBudget();
 	const admitSubrequest = createDynamicSubrequestAdmission();
-	await context.route("**/*", async (route) => {
+	const handle = async (route: PausedRoute): Promise<void> => {
 		const request = route.request();
+		// Documents in other frames are subrequests, not the crawled document.
 		let isMainDocument = request.resourceType() === "document";
-		if (isMainDocument && mainFrame) {
+		if (isMainDocument) {
 			try {
 				isMainDocument = request.frame() === mainFrame;
 			} catch {
@@ -472,6 +553,8 @@ export async function configurePinnedBrowserContext(
 			if (!onDocumentResult) await disposeResponseBody(result.response);
 			await route.abort();
 		}
-	});
+	};
+	await context.route("**/*", handle);
+	await routeRedirectedDocuments(page, handle);
 	await context.routeWebSocket("**/*", abortWebSocketRoute);
 }

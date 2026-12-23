@@ -14,8 +14,8 @@ export interface RenderedSnapshot {
 interface DynamicRenderResult extends RenderedSnapshot {
 	statusCode: number;
 	contentType: string;
-	xRobotsTag?: string | null;
-	retryAfter?: string | null;
+	xRobotsTag: string | null;
+	retryAfter: string | null;
 }
 
 /** Every render outcome that settles the document, as opposed to falling back to a static fetch. */

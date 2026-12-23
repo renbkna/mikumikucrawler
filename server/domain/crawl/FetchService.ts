@@ -408,7 +408,7 @@ export class FetchService {
 					requestUrl,
 					statusCode: page.statusCode,
 					contentType: page.contentType,
-					retryAfter: page.retryAfter ?? null,
+					retryAfter: page.retryAfter,
 				});
 				if (typeof kind !== "string") return kind;
 				return {
@@ -421,7 +421,7 @@ export class FetchService {
 					contentLength: Buffer.byteLength(page.content, "utf8"),
 					title: page.title,
 					description: page.description,
-					xRobotsTag: page.xRobotsTag ?? null,
+					xRobotsTag: page.xRobotsTag,
 				};
 			}
 		}

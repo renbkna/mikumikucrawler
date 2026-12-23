@@ -3,11 +3,7 @@ import { runInNewContext } from "node:vm";
 import type { Browser, BrowserContext, Frame, Page, Route, WebSocketRoute } from "playwright";
 import { silentLogger } from "../../../__tests__/runtimeFixture.js";
 import { config } from "../../../config/env.js";
-import {
-	DYNAMIC_RENDERER_CONSTANTS,
-	FETCH_HEADERS,
-	REQUEST_CONSTANTS,
-} from "../../../constants.js";
+import { DYNAMIC_RENDERER_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
 import { type HttpClient, OutboundPolicyError } from "../../../outbound/HttpClient.js";
 import { OperationTimeoutError } from "../../../utils/timeout.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
@@ -20,7 +16,7 @@ import {
 } from "../rendering/browserPage.js";
 import { handleConsentModals } from "../rendering/consentInteraction.js";
 import {
-	configurePinnedBrowserContext,
+	configurePinnedBrowserPage,
 	createDynamicBrowserContextOptions,
 	createDynamicBrowserLaunchArgs,
 	createDynamicRouteBudget,
@@ -28,16 +24,21 @@ import {
 	fulfillRouteWithPinnedHttpClient,
 } from "../rendering/pinnedBrowserNetwork.js";
 
-async function captureRouteHandler(options: Parameters<typeof configurePinnedBrowserContext>[1]) {
+const mainFrame = {} as Frame;
+const createCdpSession = async () => ({ on: () => {}, send: async () => {} });
+
+async function captureRouteHandler(options: Parameters<typeof configurePinnedBrowserPage>[1]) {
 	let handler: ((route: Route) => Promise<void>) | undefined;
 	const context = {
+		newCDPSession: createCdpSession,
 		addInitScript: mock(async () => undefined),
 		route: mock(async (_pattern: string, next: (route: Route) => Promise<void>) => {
 			handler = next;
 		}),
 		routeWebSocket: mock(async () => undefined),
-	} as unknown as BrowserContext;
-	await configurePinnedBrowserContext(context, options);
+	};
+	const page = { context: () => context, mainFrame: () => mainFrame } as unknown as Page;
+	await configurePinnedBrowserPage(page, options);
 	if (!handler) throw new Error("Expected browser route handler");
 	return handler;
 }
@@ -64,7 +65,7 @@ function createRoute(input: {
 			resourceType: () => input.resourceType ?? "document",
 			headers: () => input.headers ?? {},
 			postDataBuffer: () => input.postData ?? null,
-			frame: () => input.frame,
+			frame: () => input.frame ?? mainFrame,
 		}),
 		abort: calls.abort,
 		continue: calls.continue,
@@ -277,12 +278,14 @@ describe("dynamic renderer network contract", () => {
 			addInitScript,
 			route,
 			routeWebSocket,
-		} as unknown as BrowserContext;
+			newCDPSession: createCdpSession,
+		};
 		const httpClient: HttpClient = {
 			fetch: mock(async () => new Response("unused")),
 		};
 
-		await configurePinnedBrowserContext(context, { httpClient });
+		const page = { context: () => context, mainFrame: () => mainFrame } as unknown as Page;
+		await configurePinnedBrowserPage(page, { httpClient });
 		if (!initScript) throw new Error("Expected a browser initialization script");
 		const realm = {
 			RTCPeerConnection: class {},
@@ -320,7 +323,6 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("blocks an unauthorized client-side main-frame navigation before dispatch", async () => {
-		const mainFrame = {} as Frame;
 		const fetch = mock(
 			async () => new Response("<html>ok</html>", { headers: { "content-type": "text/html" } }),
 		);
@@ -334,13 +336,11 @@ describe("dynamic renderer network contract", () => {
 			httpClient: { fetch },
 			onDocumentResult,
 			authorizeDocumentDestination: authorizeDestination,
-			mainFrame,
 		});
 
-		await handler(createRoute({ url: "https://source.example/start", frame: mainFrame }).route);
+		await handler(createRoute({ url: "https://source.example/start" }).route);
 		const blocked = createRoute({
 			url: "https://blocked.example/final",
-			frame: mainFrame,
 		});
 		await handler(blocked.route);
 
@@ -358,7 +358,6 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("does not authorize an HTTP redirect destination twice when the browser follows it", async () => {
-		const mainFrame = {} as Frame;
 		const finalResponse = new Response("<html>final</html>", {
 			status: 451,
 			headers: {
@@ -387,11 +386,10 @@ describe("dynamic renderer network contract", () => {
 			httpClient: { fetch },
 			onDocumentResult,
 			authorizeDocumentDestination: authorizeDestination,
-			mainFrame,
 		});
 
-		await handler(createRoute({ url: "https://source.example/start", frame: mainFrame }).route);
-		await handler(createRoute({ url: "https://final.example/page", frame: mainFrame }).route);
+		await handler(createRoute({ url: "https://source.example/start" }).route);
+		await handler(createRoute({ url: "https://final.example/page" }).route);
 
 		expect(authorizeDestination).toHaveBeenCalledTimes(1);
 		expect(authorizeDestination).toHaveBeenCalledWith("https://final.example/page", undefined);
@@ -407,15 +405,14 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("each main-document load, such as a reload after consent, gets a fresh resource budget", async () => {
-		const mainFrame = {} as Frame;
 		const httpClient: HttpClient = {
 			fetch: async () =>
 				new Response("<main>ok</main>", { headers: { "content-type": "text/html" } }),
 		};
-		const handler = await captureRouteHandler({ httpClient, mainFrame });
+		const handler = await captureRouteHandler({ httpClient });
 		const route = handler;
 		const load = async (url: string, resourceType: string) => {
-			const created = createRoute({ url, resourceType, frame: mainFrame });
+			const created = createRoute({ url, resourceType });
 			await route(created.route);
 			return created.calls;
 		};
@@ -437,7 +434,6 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("keeps iframe documents out of main-document policy and result ownership", async () => {
-		const mainFrame = {} as Frame;
 		const childFrame = {} as Frame;
 		const fetch = mock(
 			async (_request: Parameters<HttpClient["fetch"]>[0]) =>
@@ -449,7 +445,6 @@ describe("dynamic renderer network contract", () => {
 			httpClient: { fetch },
 			onDocumentResult,
 			authorizeDocumentDestination: authorizeDestination,
-			mainFrame,
 		});
 
 		await handler(
@@ -485,7 +480,7 @@ describe("dynamic renderer network contract", () => {
 		expect(fetch).toHaveBeenCalledWith(
 			expect.objectContaining({
 				url: "https://example.com/app",
-				headers: { accept: "text/html" },
+				headers: expect.objectContaining({ accept: "text/html" }),
 				method: "GET",
 				signal: undefined,
 				redirect: "manual",
@@ -1393,7 +1388,6 @@ async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
 		mainFrame: () => frame,
 		frames: () => [{ evaluate: async () => true }],
 		setViewportSize: async () => {},
-		setExtraHTTPHeaders: mock(async (_headers: Record<string, string>) => {}),
 		on: mock((_event: string, _handler: (dialog: { dismiss(): Promise<void> }) => void) => {}),
 		goto: mock(async (target: string, _options: object) => route(target)),
 		isClosed: () => false,
@@ -1411,6 +1405,7 @@ async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
 		},
 		close,
 		newPage: async () => page,
+		newCDPSession: createCdpSession,
 	};
 	const browser = {
 		isConnected: () => true,
@@ -1485,7 +1480,7 @@ test("navigation carries browser settings, seed identity and document callbacks 
 		expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
 		expect(onRedirect).toHaveBeenCalledWith(songUrl);
 		expect(authorize).toHaveBeenCalledWith(songUrl, requests[1]?.signal);
-		expect(page.setExtraHTTPHeaders).toHaveBeenCalledWith({ ...FETCH_HEADERS, DNT: "1" });
+		expect(requests[0]?.headers).toMatchObject({ "user-agent": config.userAgent });
 		expect(page.goto).toHaveBeenCalledWith(seed, { waitUntil: "domcontentloaded", timeout: 0 });
 		expect(dismiss).toHaveBeenCalledTimes(1);
 	} finally {
