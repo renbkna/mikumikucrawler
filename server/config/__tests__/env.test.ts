@@ -138,6 +138,17 @@ test.each([
 	},
 );
 
+test("a copied .env.example with another user agent starts under its product name", async () => {
+	const example = await Bun.file(new URL("../../../.env.example", import.meta.url)).text();
+	const settings = Object.fromEntries(
+		Array.from(example.matchAll(/^(\w+)=(.*)$/gm), ([, key = "", value = ""]) => [key, value]),
+	);
+	expect(settings).toHaveProperty("PORT");
+	const result = importEnvironment({ ...settings, USER_AGENT: "AcmeBot/1.0" });
+	expect(result.exitCode, result.stderr.toString()).toBe(0);
+	expect(JSON.parse(result.stdout.toString()).robotsProductToken).toBe("AcmeBot");
+});
+
 test("robots product names trim outer whitespace and reject partial matches", () => {
 	expect(resolveRobotsProductToken("  MikuCrawler/3.0  ")).toBe("MikuCrawler");
 	expect(resolveRobotsProductToken("MikuCrawler/3.0", " mikucrawler ")).toBe("mikucrawler");
