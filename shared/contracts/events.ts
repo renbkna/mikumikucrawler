@@ -22,14 +22,6 @@ export type CrawlEventMap = {
 
 export type CrawlLogLevel = CrawlEventMap["crawl.log"]["level"];
 
-export type CrawlEventEnvelopeBase<TType extends CrawlEventType> = Omit<
-	CrawlEventEnvelope,
-	"type" | "payload"
-> & {
-	type: TType;
-	payload: CrawlEventMap[TType];
-};
-
 export function isSettledCrawlEventType(value: CrawlEventType): value is SettledCrawlEventType {
 	return isOneOf(SETTLED_CRAWL_EVENT_TYPE_VALUES, value);
 }

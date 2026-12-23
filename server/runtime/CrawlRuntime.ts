@@ -158,7 +158,7 @@ export class CrawlRuntime {
 	}
 
 	/** Page and settlement transactions already committed the sequence with their data. */
-	private publish<TType extends CrawlEventType>(type: TType, payload: CrawlEventMap[TType]) {
+	private publish<TType extends CrawlEventType>(type: TType, payload: CrawlEventMap[TType]): void {
 		const sequence = this.sequence + 1;
 		if (type !== "crawl.page" && !isSettledCrawlEventType(type)) {
 			this.withStorage(() =>
@@ -166,7 +166,7 @@ export class CrawlRuntime {
 			);
 		}
 		this.sequence = sequence;
-		return this.deps.eventStream.publish(this.initial.id, sequence, type, payload);
+		this.deps.eventStream.publish(this.initial.id, sequence, type, payload);
 	}
 
 	private get stopSignalReason(): Error {

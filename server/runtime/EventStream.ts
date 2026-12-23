@@ -1,6 +1,5 @@
 import type {
 	CrawlEventEnvelope,
-	CrawlEventEnvelopeBase,
 	CrawlEventMap,
 	CrawlEventType,
 } from "../../shared/contracts/index.js";
@@ -49,26 +48,26 @@ export class EventStream {
 		sequence: number,
 		type: TType,
 		payload: CrawlEventMap[TType],
-	): CrawlEventEnvelopeBase<TType> {
-		const event: CrawlEventEnvelopeBase<TType> = {
+	): void {
+		const subscribers = this.subscribersByCrawl.get(crawlId);
+		if (!subscribers) return;
+		// TypeScript cannot relate a generic type and its payload to one member of the union.
+		const event = {
 			type,
 			crawlId,
 			sequence,
 			timestamp: new Date().toISOString(),
-			payload: structuredClone(payload),
-		};
-		const subscribers = this.subscribersByCrawl.get(crawlId);
-		if (!subscribers) return event;
+			payload,
+		} as CrawlEventEnvelope;
 		// A callback can remove a peer or subscribe a replacement during delivery.
 		for (const subscriber of Array.from(subscribers)) {
 			if (!subscribers.has(subscriber)) continue;
 			try {
-				subscriber.onEvent(structuredClone(event as CrawlEventEnvelope));
+				subscriber.onEvent(structuredClone(event));
 			} catch {
 				this.closeSubscriber(crawlId, subscriber);
 			}
 		}
-		return event;
 	}
 
 	subscribe(

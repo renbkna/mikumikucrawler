@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { CrawlEventEnvelope } from "../../../shared/contracts/index.js";
 import { EventStream } from "../EventStream.js";
 
 const logPayload = (message: string) => ({ message, level: "info" as const });
@@ -7,17 +8,20 @@ describe("event stream contract", () => {
 	test("delivers only events published after subscription, with the publisher's sequence", () => {
 		const stream = new EventStream();
 		stream.publish("crawl-live", 1, "crawl.log", logPayload("before"));
-		const seen: Array<{ sequence: number; message: string }> = [];
-		stream.subscribe("crawl-live", (event) => {
-			if (event.type === "crawl.log") {
-				seen.push({ sequence: event.sequence, message: event.payload.message });
-			}
-		});
+		const seen: CrawlEventEnvelope[] = [];
+		stream.subscribe("crawl-live", (event) => seen.push(event));
 
-		const published = stream.publish("crawl-live", 2, "crawl.log", logPayload("after"));
+		stream.publish("crawl-live", 2, "crawl.log", logPayload("after"));
 
-		expect(published).toMatchObject({ crawlId: "crawl-live", sequence: 2, type: "crawl.log" });
-		expect(seen).toEqual([{ sequence: 2, message: "after" }]);
+		expect(seen).toEqual([
+			{
+				type: "crawl.log",
+				crawlId: "crawl-live",
+				sequence: 2,
+				timestamp: expect.any(String),
+				payload: logPayload("after"),
+			},
+		]);
 	});
 
 	test("isolates delivered events from later payload mutation", () => {

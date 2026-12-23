@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { Elysia } from "elysia";
 import { createCrawlEventStream } from "../../server/plugins/sse.js";
 import { EventStream } from "../../server/runtime/EventStream.js";
-import type { CrawlEventEnvelope, CrawlEventType } from "../contracts/events.js";
+import {
+	type CrawlEventMap,
+	type CrawlEventType,
+	CrawlEventTypeValues,
+} from "../contracts/events.js";
 import { parseCrawlEventEnvelope } from "../contracts/validation.js";
 
 describe("SSE boundary", () => {
@@ -53,82 +57,38 @@ describe("SSE boundary", () => {
 			mediaFiles: 0,
 			totalDataKb: 4,
 		};
-		const events: Array<{
-			type: CrawlEventType;
-			publish(stream: EventStream, crawlId: string): CrawlEventEnvelope;
-		}> = [
-			{
-				type: "crawl.started",
-				publish: (stream, crawlId) =>
-					stream.publish(crawlId, 1, "crawl.started", {
-						target: "https://example.com/",
-						resume: false,
-						dynamicRendering: false,
-					}),
+		const payloads: CrawlEventMap = {
+			"crawl.started": {
+				target: "https://example.com/",
+				resume: false,
+				dynamicRendering: false,
 			},
-			{
-				type: "crawl.progress",
-				publish: (stream, crawlId) =>
-					stream.publish(crawlId, 1, "crawl.progress", {
-						counters,
-						queue: {
-							activeRequests: 1,
-							queueLength: 2,
-							elapsedTime: 1,
-							pagesPerSecond: 1,
-						},
-						stopReason: null,
-					}),
+			"crawl.progress": {
+				counters,
+				queue: { activeRequests: 1, queueLength: 2, elapsedTime: 1, pagesPerSecond: 1 },
+				stopReason: null,
 			},
-			{
-				type: "crawl.page",
-				publish: (stream, crawlId) =>
-					stream.publish(crawlId, 1, "crawl.page", {
-						id: 1,
-						pageCount: 1,
-						url: "https://example.com/",
-						details: {},
-					}),
-			},
-			{
-				type: "crawl.log",
-				publish: (stream, crawlId) =>
-					stream.publish(crawlId, 1, "crawl.log", { message: "ready", level: "info" }),
-			},
-			{
-				type: "crawl.completed",
-				publish: (stream, crawlId) => stream.publish(crawlId, 1, "crawl.completed", { counters }),
-			},
-			{
-				type: "crawl.failed",
-				publish: (stream, crawlId) =>
-					stream.publish(crawlId, 1, "crawl.failed", { error: "failed", counters }),
-			},
-			{
-				type: "crawl.stopped",
-				publish: (stream, crawlId) =>
-					stream.publish(crawlId, 1, "crawl.stopped", {
-						stopReason: "stopped",
-						counters,
-					}),
-			},
-			{
-				type: "crawl.paused",
-				publish: (stream, crawlId) =>
-					stream.publish(crawlId, 1, "crawl.paused", {
-						stopReason: "paused",
-						counters,
-					}),
-			},
-		];
+			"crawl.page": { id: 1, pageCount: 1, url: "https://example.com/", details: {} },
+			"crawl.log": { message: "ready", level: "info" },
+			"crawl.completed": { counters },
+			"crawl.failed": { error: "failed", counters },
+			"crawl.stopped": { stopReason: "stopped", counters },
+			"crawl.paused": { stopReason: "paused", counters },
+		};
 
 		const crawlId = "round-trip";
 		const stream = new EventStream();
-		for (const event of events) {
+		for (const type of CrawlEventTypeValues) {
 			const response = await createResponse(stream, crawlId);
-			const published = event.publish(stream, crawlId);
-			const parsed = parseCrawlEventEnvelope(await readFirstPayload(response, event.type));
-			expect(parsed).toEqual(published);
+			stream.publish(crawlId, 1, type, payloads[type]);
+			const parsed = parseCrawlEventEnvelope(await readFirstPayload(response, type));
+			expect(parsed as unknown).toEqual({
+				type,
+				crawlId,
+				sequence: 1,
+				timestamp: expect.any(String),
+				payload: payloads[type],
+			});
 		}
 	});
 
