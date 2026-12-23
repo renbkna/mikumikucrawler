@@ -158,6 +158,27 @@ test.each([
 	expect(extractMainContent(cheerio.load(html))).toBe("");
 });
 
+test.each([
+	["iframe", '<iframe src="/map"><p>Your browser shows no frames</p></iframe>'],
+	["noembed", "<noembed><b>No plug-in</b></noembed>"],
+	["noframes", "<noframes><p>No frames</p></noframes>"],
+	["video", '<video src="a.mp4">Your browser plays no video</video>'],
+	["audio", '<audio src="a.ogg">Your browser plays no sound</audio>'],
+	["canvas", "<canvas>Your browser draws nothing</canvas>"],
+	["datalist", "<input list=l><datalist id=l><option>Red</option></datalist>"],
+	["icon", "<svg><title>Icon</title><desc>A bell</desc><metadata>By Rin</metadata><path/></svg>"],
+	["formula source", "<math><semantics><annotation>\\frac</annotation></semantics></math>"],
+])("markup that no browser shows stays out of the text: %s", (_, markup) => {
+	expect(extractMainContent(cheerio.load(`<p>Before${markup} after</p>`))).toBe("Before after");
+});
+
+test("words drawn in a chart, a formula and an element named like a description are text", () => {
+	const $ = cheerio.load(
+		"<svg><text>Songs per year</text></svg> <math><mi>x</mi></math> <desc>shown</desc>",
+	);
+	expect(extractMainContent($)).toBe("Songs per year x shown");
+});
+
 test("a short teaser yields to a substantially longer body but focused articles stay pinned", () => {
 	const rest = "y".repeat(110);
 	for (const attribute of [
