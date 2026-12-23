@@ -58,3 +58,24 @@ test("JSON that mentions a declaration stays in UTF-8", () => {
 	const json = `{"example":"${"-".repeat(1100)}<meta charset=windows-1252>雪"}`;
 	expect(decodeDocument(Buffer.from(json), "application/json", "json")).toBe(json);
 });
+
+test.each([
+	["UTF-16LE", "", "fffe2200ea962200"],
+	["UTF-16LE", "; charset=utf-8", "fffe2200ea962200"],
+	["UTF-16BE", "; charset=utf-8", "feff002296ea0022"],
+	["UTF-8", "; charset=windows-1252", "efbbbf22e99baa22"],
+])(
+	"a byte order mark for %s decides how JSON sent as application/json%s is read",
+	(_, charset, hex) => {
+		const bytes = Buffer.from(hex, "hex");
+		expect(decodeDocument(bytes, `application/json${charset}`, "json")).toBe('"雪"');
+	},
+);
+
+test("JSON without a byte order mark is read by its HTTP charset, and by UTF-8 when that is unknown", () => {
+	const json = Buffer.from([0x22, 0x90, 0xe1, 0x22]);
+	expect(decodeDocument(json, "application/json; charset=Shift_JIS", "json")).toBe('"雪"');
+	expect(decodeDocument(Buffer.from('"雪"'), "application/json; charset=none", "json")).toBe(
+		'"雪"',
+	);
+});

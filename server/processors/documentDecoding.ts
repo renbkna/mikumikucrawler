@@ -3,6 +3,7 @@ import { parseContentType } from "../../shared/documentKind.js";
 
 /** How far a head is searched. Decoding runs in the server's thread, and a document can be hostile. */
 const MAX_HEAD_BYTES = 256 * 1024;
+const BYTE_ORDER_MARK_BYTES = 3;
 
 // Elements that leave the parser in the head. The first other start tag opens the body.
 const HEAD_ELEMENTS = new Set(
@@ -54,37 +55,35 @@ function headMetaTags(html: string): string {
 	return tags.join("");
 }
 
-/**
- * The encoding of an HTML document: a byte order mark, the HTTP charset, a declaration in the
- * first 1024 bytes, one later in the head, UTF-8.
- */
-function htmlEncoding(bytes: Uint8Array, httpCharset: string): string {
+/** The encoding that the head of an HTML document declares, or UTF-8. */
+function declaredInHead(bytes: Uint8Array): string {
 	const head = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.length, MAX_HEAD_BYTES));
 	const tags = headMetaTags(head.toString("latin1"));
-	const declaredInHead = getEncoding(Buffer.from(tags, "latin1"), {
+	return getEncoding(Buffer.from(tags, "latin1"), {
 		maxBytes: tags.length,
 		defaultEncoding: "utf-8",
 	});
-	return getEncoding(bytes, {
-		defaultEncoding: declaredInHead,
-		...(httpCharset ? { transportLayerEncodingLabel: httpCharset } : {}),
-	});
 }
 
-/** The text of an HTML or JSON response body. */
+/**
+ * The text of an HTML or JSON response body. A byte order mark names its encoding, else the HTTP
+ * charset, else UTF-8. In HTML a declaration in the first 1024 bytes or later in the head precedes
+ * UTF-8.
+ */
 export function decodeDocument(
 	bytes: Uint8Array,
 	contentType: string,
 	kind: "html" | "json",
 ): string {
-	const { charset } = parseContentType(contentType);
-	const encoding = kind === "html" ? htmlEncoding(bytes, charset) : charset;
-	if (encoding) {
-		try {
-			return new TextDecoder(encoding).decode(bytes);
-		} catch {
-			// Unsupported labels fall back to the platform's replacement-mode UTF-8 decoder.
-		}
+	const html = kind === "html";
+	const encoding = getEncoding(html ? bytes : bytes.subarray(0, BYTE_ORDER_MARK_BYTES), {
+		transportLayerEncodingLabel: parseContentType(contentType).charset,
+		defaultEncoding: html ? declaredInHead(bytes) : "utf-8",
+	});
+	try {
+		return new TextDecoder(encoding).decode(bytes);
+	} catch {
+		// The standard retired a few encodings, and the platform refuses them.
+		return new TextDecoder("utf-8").decode(bytes);
 	}
-	return new TextDecoder("utf-8").decode(bytes);
 }

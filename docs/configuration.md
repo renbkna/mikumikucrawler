@@ -89,9 +89,9 @@ long, a page that waits for it goes back to the queue without using a retry.
 
 ## stored content
 
-for static HTML, a byte order mark takes priority over the HTTP charset,
-then the encoding declared in the first 256 KiB of the document's head.
-undeclared text defaults to UTF-8.
+for static HTML and for JSON, a byte order mark takes priority over the HTTP
+charset. HTML can also declare its encoding in the first 256 KiB of the document's
+head. undeclared text defaults to UTF-8.
 
 **Skip original source** still retains extracted text. JSON documents retain
 their text, including large numeric identifiers. a top-level JSON string is
