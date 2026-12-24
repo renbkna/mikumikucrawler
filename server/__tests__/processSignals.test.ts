@@ -25,13 +25,14 @@ async function endWhileRendering(signal: "SIGINT" | "SIGHUP") {
 			} while (existsSync(directory));
 		},
 	};
-	const requested = Promise.withResolvers<void>();
+	const askedByBrowser = Promise.withResolvers<boolean>();
 	using site = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		idleTimeout: 0,
-		fetch() {
-			requested.resolve();
+		fetch({ headers }) {
+			// Chromium sends this with every navigation, and the static client never does.
+			askedByBrowser.resolve(headers.has("upgrade-insecure-requests"));
 			return new Promise<Response>(() => {});
 		},
 	});
@@ -69,7 +70,7 @@ async function endWhileRendering(signal: "SIGINT" | "SIGHUP") {
 		}),
 	});
 	expect(created.status).toBe(200);
-	await requested.promise;
+	expect(await askedByBrowser.promise).toBe(true);
 
 	server.kill(signal);
 	const ended = await Promise.race([server.exited.then(() => true), Bun.sleep(8_000)]);
