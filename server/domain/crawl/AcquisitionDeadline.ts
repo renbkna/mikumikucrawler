@@ -12,13 +12,12 @@ export class AcquisitionDeadline {
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	/** When the work began or last went on. */
 	private started = performance.now();
-	private spentBefore = 0;
 	private waiting = 0;
 	private disposed = false;
 	private timedOut = false;
 
 	constructor(
-		private readonly limitMs: number,
+		private remaining: number,
 		parent?: AbortSignal,
 	) {
 		this.signal = parent
@@ -32,20 +31,15 @@ export class AcquisitionDeadline {
 		return this.timedOut;
 	}
 
-	/** How long the crawler has worked, without its waits. */
-	get spentMs(): number {
-		return this.spentBefore + (this.waiting > 0 ? 0 : performance.now() - this.started);
-	}
-
 	/** What is left of the limit. */
 	get remainingMs(): number {
-		return this.limitMs - this.spentMs;
+		return this.waiting ? this.remaining : this.remaining - (performance.now() - this.started);
 	}
 
 	/** Limits the next part of the work. It ends with the whole, or earlier when its own time is up. */
 	stage(limitMs: number): AcquisitionDeadline {
 		const stage = new AcquisitionDeadline(limitMs, this.signal);
-		if (this.waiting > 0) stage.pause();
+		if (this.waiting) stage.pause();
 		this.stages.push(stage);
 		return stage;
 	}
@@ -54,16 +48,14 @@ export class AcquisitionDeadline {
 		this.timer = setTimeout(() => {
 			this.timedOut = true;
 			this.cancel(new DOMException("Acquisition timed out", "TimeoutError"));
-		}, this.remainingMs);
+		}, this.remaining);
 	}
 
 	private pause() {
-		if (this.waiting === 0) {
-			clearTimeout(this.timer);
-			this.spentBefore = this.spentMs;
-			for (const stage of this.stages) stage.pause();
-		}
-		this.waiting++;
+		if (this.waiting++ > 0) return;
+		clearTimeout(this.timer);
+		this.remaining -= performance.now() - this.started;
+		for (const stage of this.stages) stage.pause();
 	}
 
 	private resume() {

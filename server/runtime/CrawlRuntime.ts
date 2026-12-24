@@ -44,6 +44,7 @@ type RuntimeStage = "initializing" | "crawling" | "settling";
 export class CrawlRuntime {
 	private readonly record: RunRecord;
 	private readonly state: CrawlState;
+	private readonly hosts: HostSchedule;
 	private readonly queue: CrawlQueue;
 	private readonly pipeline: PagePipeline;
 	private readonly activeTasks = new Set<Promise<void>>();
@@ -77,7 +78,7 @@ export class CrawlRuntime {
 					queueLength: this.queue.pendingCount,
 				}),
 		});
-		const hosts = new HostSchedule(options.crawlDelay, {
+		this.hosts = new HostSchedule(options.crawlDelay, {
 			records: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
 			onChanged: (record) => this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
 			onClosed: (host, until) => {
@@ -96,7 +97,7 @@ export class CrawlRuntime {
 		this.queue = new CrawlQueue(
 			options,
 			this.state,
-			hosts,
+			this.hosts,
 			{
 				enqueue: (item) => this.withStorage(() => deps.repos.crawlQueue.enqueue(id, item)),
 				shortenPath: (item) => this.withStorage(() => deps.repos.crawlQueue.shortenPath(id, item)),
@@ -108,7 +109,7 @@ export class CrawlRuntime {
 		this.pipeline = new PagePipeline({
 			options,
 			state: this.state,
-			hosts,
+			hosts: this.hosts,
 			queue: this.queue,
 			fetchService,
 			robotsService: deps.robotsService,
@@ -290,6 +291,7 @@ export class CrawlRuntime {
 			// A renderer that never had work to start stays available; only a failed start disables it.
 			dynamicRendering: this.deps.dynamicRenderer.isEnabled(),
 		});
+		this.hosts.reportRestored();
 		this.record.publishProgress();
 	}
 

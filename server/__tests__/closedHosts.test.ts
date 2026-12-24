@@ -57,7 +57,7 @@ test.serial.each<[string, SiteRoutes, readonly [string, ...string[]]]>([
 });
 
 // docs/configuration.md: this delay also holds after a pause.
-test.serial("a pause opens a closed site for none of its pages", async () => {
+test.serial("a closed site stays closed after a pause, and Resume says how long", async () => {
 	await using crawl = startQueuedCrawl(
 		{ [`${BUSY}/busy`]: closedForADay(), [`${BUSY}/1`]: () => page("1", "text") },
 		[`${BUSY}/busy`, `${BUSY}/1`],
@@ -67,6 +67,11 @@ test.serial("a pause opens a closed site for none of its pages", async () => {
 	await crawl.manager.stop(crawl.id);
 	expect(crawl.manager.get(crawl.id)?.status).toBe("paused");
 	crawl.manager.resume(crawl.id);
+	await crawl.advanceTo(2000);
+	expect(crawl.messages.filter((message) => message.includes("asked to wait"))).toEqual([
+		"[Crawler] Postponed: busy.test asked to wait 86400s",
+		"[Crawler] Postponed: busy.test asked to wait 86399s",
+	]);
 	expect(await crawl.finish()).toMatchObject({ status: "completed" });
 	expect(crawl.requests).toEqual([
 		[0, `${BUSY}/busy`],

@@ -193,12 +193,12 @@ export class PagePipeline {
 		}
 
 		const { deadline } = attempt;
-		const spentBefore = deadline.spentMs;
+		const remainingMs = deadline.remainingMs;
 		const acquired = new AbortController();
 		const fetched = await this.deps.fetchService
 			.fetch(item.url, this.admission.createNavigation(identity, attempt, acquired.signal), signal)
 			.finally(() => {
-				attempt.responseMs = Math.round(deadline.spentMs - spentBefore);
+				attempt.responseMs = Math.round(remainingMs - deadline.remainingMs);
 				acquired.abort(new Error(`Finished fetching ${item.url}`));
 			});
 		attempt.statusCode = recordableStatus(fetched.statusCode);

@@ -36,6 +36,20 @@ test.serial(
 	},
 );
 
+test.serial("the fetch time of a skipped page leaves out how long its rules took", async () => {
+	await using crawl = startQueuedCrawl(
+		{
+			"/robots.txt": () => new Response("", { status: 404 }),
+			"/a": after(40, () => redirect(`${OTHER}/private`)),
+			[`${OTHER}/robots.txt`]: after(3000, () => new Response("User-agent: *\nDisallow: /")),
+		},
+		[`${SITE}/a`],
+	);
+	await crawl.finish();
+	expect(crawl.elapsed()).toBe(3040);
+	expect(crawl.results()).toMatchObject([{ outcome: "skip", responseMs: 40 }]);
+});
+
 test.serial("pages that stand in line for their site take no longer than their site", async () => {
 	const paths = ["/1", "/2", "/3", "/4", "/5", "/6"];
 	await using crawl = startQueuedCrawl(

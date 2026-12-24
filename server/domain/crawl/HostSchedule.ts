@@ -83,6 +83,15 @@ export class HostSchedule {
 		}
 	}
 
+	/**
+	 * Reports the deadlines that a resumed crawl took over. Its records don't tell them from page
+	 * delays, but no page delay is this long.
+	 */
+	reportRestored(now = Date.now()): void {
+		for (const [host, { closedUntil }] of this.clocks)
+			if (closedUntil - now > DOMAIN_DELAY_CONSTANTS.MAX_MS) this.onClosed?.(host, closedUntil);
+	}
+
 	getDelay(host: string): number {
 		return this.clock(host).delayMs;
 	}
