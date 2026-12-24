@@ -108,9 +108,11 @@ test("log lines and counters arriving during a crawl leave the map alone", async
 	});
 });
 
-/** How much of the focused element the map shows, from 0 to 1. */
+/** How much of the focused element the map shows, from 0 to 1, once the next frame is drawn. */
 const focusedShare = (page: Page) =>
-	page.evaluate(() => {
+	page.evaluate(async () => {
+		for (let frames = 0; frames < 2; frames++)
+			await new Promise((drawn) => requestAnimationFrame(drawn));
 		const node = document.activeElement?.getBoundingClientRect();
 		const view = document.querySelector(".map-viewport")?.getBoundingClientRect();
 		if (!node || !view) throw new Error("Missing map");
@@ -170,5 +172,67 @@ test("a zoom button at its limit keeps the focus and looks and acts disabled", a
 		expect(await zoomOut.isDisabled()).toBe(true);
 		expect(await zoomIn.isDisabled()).toBe(false);
 		expect(await world.evaluate((element) => element.style.fontSize)).toBe("8px");
+	});
+});
+
+test("drawing new links leaves the main thread free and is limited to the newest", async () => {
+	await withLiveMap(3, async (page) => {
+		await page.emulateMedia({ reducedMotion: "no-preference" });
+		await page.addStyleTag({
+			content: ".map-world * { animation-play-state: paused !important }",
+		});
+		await page.evaluate("for (let i = 3; i < 33; i++) save('p' + i, '', 1)");
+		await nodeFor(page, "p32").waitFor();
+		const animated = await page.evaluate(() =>
+			document.getAnimations().flatMap((animation) => {
+				const { effect } = animation;
+				if (!(animation instanceof CSSAnimation) || !(effect instanceof KeyframeEffect)) return [];
+				if (!effect.target?.closest(".map-lines, .map-beam")) return [];
+				return effect
+					.getKeyframes()
+					.flatMap(({ offset, computedOffset, easing, composite, ...properties }) =>
+						Object.keys(properties),
+					);
+			}),
+		);
+		// The browser runs three of these without the main thread, which a crawl keeps busy. The
+		// fourth only switches the settled link on when its drawing ends.
+		expect(new Set(animated)).toEqual(new Set(["opacity", "transform", "translate", "visibility"]));
+		const beams = page.locator(".map-beam");
+		expect(await beams.count()).toBeGreaterThan(0);
+		expect(await beams.count()).toBeLessThanOrEqual(12);
+	});
+});
+
+test("a node that new results move starts from where it is seen, also in the middle of a move", async () => {
+	await withLiveMap(1, async (page) => {
+		await page.emulateMedia({ reducedMotion: "no-preference" });
+		const node = nodeFor(page, "p0");
+		/** Where the map shows the node once its movement has run for this long. */
+		const seenAt = (ms: number) =>
+			node.evaluate((element, time) => {
+				for (const animation of element.getAnimations()) {
+					if (animation instanceof CSSAnimation || animation instanceof CSSTransition) continue;
+					animation.pause();
+					animation.currentTime = time;
+				}
+				const world = element.closest(".map-world");
+				if (!world) throw new Error("Missing map");
+				return element.getBoundingClientRect().left - world.getBoundingClientRect().left;
+			}, ms);
+		const before = await seenAt(0);
+		await page.evaluate("save('p1', '', 1)");
+		await nodeFor(page, "p1").waitFor();
+		expect(await seenAt(0)).toBeCloseTo(before, 0);
+		const between = await seenAt(60);
+		const settled = await node.evaluate((element) => Number.parseFloat(element.style.left));
+		expect(between).not.toBeCloseTo(before, 0);
+
+		await page.evaluate("save('p2', '', 1)");
+		await nodeFor(page, "p2").waitFor();
+		expect(await node.evaluate((element) => Number.parseFloat(element.style.left))).not.toBe(
+			settled,
+		);
+		expect(await seenAt(0)).toBeCloseTo(between, 0);
 	});
 });

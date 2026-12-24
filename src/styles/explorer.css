@@ -83,11 +83,49 @@
 	opacity: 1;
 	filter: drop-shadow(0 0 5px #ff5dab);
 }
-.beam-tip {
+/* A link that is being drawn. It lies over its settled copy in .map-lines, which waits for it. */
+.map-beam {
+	position: absolute;
+	transform-origin: 0 0;
 	opacity: 0;
-	stroke-linecap: round;
-	stroke-width: 0.55em;
-	stroke-dasharray: 0.001 2;
+	pointer-events: none;
+}
+.beam-head {
+	position: absolute;
+	left: var(--across);
+	top: var(--down);
+}
+/* The margin around the curve has room for the glow. On the side of the tip it covers the stroke. */
+.beam-window {
+	position: absolute;
+	right: -0.3em;
+	bottom: -0.3em;
+	width: calc(var(--across) + 1.8em);
+	height: calc(var(--down) + 1.8em);
+	overflow: hidden;
+}
+.beam-window svg {
+	position: absolute;
+	left: 1.5em;
+	top: 1.5em;
+	width: max(1px, var(--across));
+	height: max(1px, var(--down));
+	overflow: visible;
+	fill: none;
+}
+.map-beam[data-active="true"] svg {
+	filter: drop-shadow(0 0 5px #ff5dab);
+}
+.beam-tip {
+	position: absolute;
+	inset: -0.275em;
+	width: 0.55em;
+	height: 0.55em;
+	border-radius: 50%;
+	background: white;
+	box-shadow:
+		0 0 8px #fff,
+		0 0 14px #ff5998;
 }
 .map-node {
 	position: absolute;
@@ -365,30 +403,26 @@
 .issue-url {
 	font: 0.86rem var(--font-mono);
 }
-@keyframes trace-link {
+/* Along the curve M0 0 C0 .5 1 .5 1 1 the two directions are exactly these easings of one time. */
+@keyframes beam-across {
 	from {
-		stroke-dasharray: 1;
-		stroke-dashoffset: 1;
-	}
-	to {
-		stroke-dasharray: 1;
-		stroke-dashoffset: 0;
+		translate: calc(var(--away) * var(--across));
 	}
 }
-@keyframes light-branch {
+@keyframes beam-down {
+	from {
+		transform: translateY(calc(var(--away) * var(--down)));
+	}
+}
+@keyframes beam-fade {
 	from,
 	65% {
 		opacity: 1;
 	}
 }
-@keyframes trace-tip {
+@keyframes await-beam {
 	from {
-		opacity: 1;
-		stroke-dashoffset: 0;
-	}
-	to {
-		opacity: 1;
-		stroke-dashoffset: -1;
+		visibility: hidden;
 	}
 }
 @keyframes reveal-page {
@@ -404,31 +438,38 @@
 	.map-hint {
 		animation: pop 150ms ease-out 120ms backwards;
 	}
+	/* useGlide moves the nodes at this pace. */
 	.map-world {
 		--move: 380ms cubic-bezier(0.22, 1, 0.36, 1);
-		--trace: 440ms cubic-bezier(0.35, 0, 0.55, 1) 140ms;
 		transition: font-size var(--move);
 	}
 	.map-lines g {
 		transition: opacity 240ms;
 	}
-	.map-lines path {
+	/* Many faint links cost more to move than anyone sees. Their ends lie under the gliding nodes. */
+	.map-lines[data-dense="false"] path,
+	.map-lines [data-active="true"] path {
 		transition: d var(--move);
 	}
 	.map-lines [data-draw="true"] {
-		animation: light-branch 840ms ease-out;
+		animation: await-beam 1ms 546ms backwards;
 	}
-	.map-lines [data-draw="true"] path:not(.beam-tip) {
-		animation: trace-link var(--trace) backwards;
+	.map-beam {
+		animation: beam-fade 840ms ease-out;
 	}
-	.beam-tip {
-		filter: drop-shadow(0 0 4px #fff) drop-shadow(0 0 7px #ff5998);
-		animation: trace-tip var(--trace);
+	.beam-head,
+	.beam-window svg {
+		--away: -1;
+		animation:
+			beam-across 440ms cubic-bezier(0.3333, 0, 0.6667, 1) 140ms backwards,
+			beam-down 440ms cubic-bezier(0.3333, 0.5, 0.6667, 0.5) 140ms backwards;
+	}
+	/* The curve stands still while its window moves. */
+	.beam-window svg {
+		--away: 1;
 	}
 	.map-node {
 		transition:
-			left var(--move),
-			top var(--move),
 			box-shadow 220ms,
 			filter 150ms;
 	}

@@ -10,7 +10,9 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CrawlResult } from "../../shared/contracts";
+import { MapBeam, MapLink } from "./MapLink";
 import { type BadgeArt, heartArt, wingArt } from "./rootArt";
+import { useGlide } from "./useGlide";
 
 export function redirected(result: CrawlResult) {
 	return result.redirectUrl !== null;
@@ -130,11 +132,90 @@ function Wings() {
 const focusedAside = (map: HTMLElement) =>
 	map.querySelector<HTMLElement>('.map-node:focus:not([aria-pressed="true"])');
 
-/** The scroll offset nearest to the current one that shows a node and its focus ring. */
-function revealingOffset(offset: number, view: number, centre: number, extent: number) {
-	const reach = extent / 2 + 12;
-	return Math.min(centre - reach, Math.max(offset, centre + reach - view));
+/** The scroll position nearest to the current one that shows a node and its focus ring. */
+function offsetShowing(node: HTMLElement, map: HTMLElement): ScrollToOptions {
+	const nearest = (offset: number, view: number, centre: number, extent: number) => {
+		const reach = extent / 2 + 12;
+		return Math.min(centre - reach, Math.max(offset, centre + reach - view));
+	};
+	// A transform centres the node on its offset and moves it. The offset is where it comes to rest.
+	return {
+		left: nearest(map.scrollLeft, map.clientWidth, node.offsetLeft, node.offsetWidth),
+		top: nearest(map.scrollTop, map.clientHeight, node.offsetTop, node.offsetHeight),
+	};
 }
+
+interface MapNodeProps {
+	result: CrawlResult;
+	label: string;
+	x: number;
+	y: number;
+	/** The node waits for the link that leads to it. */
+	drawn: boolean;
+	onPath: boolean;
+	selected: boolean;
+	hinted: boolean;
+	onSelect: (url: string) => void;
+	onHint: (url: string | null) => void;
+}
+
+const MapNode = memo(function MapNode({
+	result,
+	label,
+	x,
+	y,
+	drawn,
+	onPath,
+	selected,
+	hinted,
+	onSelect,
+	onHint,
+}: MapNodeProps) {
+	const button = useRef<HTMLButtonElement>(null);
+	useGlide(button, x, y);
+	const { url } = result;
+	const root = result.depth === 0;
+	const Icon = nodeIcon(result);
+	// Let CSS trim only the prefix so the domain ending or page identifier survives.
+	const tail = root ? Math.min(7, label.length - label.lastIndexOf(".") - 1) : 4;
+	return (
+		<button
+			ref={button}
+			type="button"
+			className="map-node"
+			data-draw={drawn}
+			data-outcome={result.outcome}
+			data-root={root}
+			data-path={onPath}
+			aria-label={`Inspect ${url} · ${result.outcome}`}
+			aria-pressed={selected}
+			data-hint={hinted}
+			onPointerEnter={(event) => {
+				if (event.pointerType !== "touch") onHint(url);
+			}}
+			onPointerLeave={() => onHint(null)}
+			onFocus={(event) => {
+				if (event.currentTarget.matches(":focus-visible")) onHint(url);
+			}}
+			onBlur={() => onHint(null)}
+			style={{ left: x, top: y }}
+			onClick={() => onSelect(url)}
+		>
+			{root && <Wings />}
+			<Icon size="1.15em" strokeWidth={2.6} aria-hidden="true" />
+			<span className="map-label">
+				<span>{label.slice(0, -tail)}</span>
+				{label.slice(-tail)}
+			</span>
+		</button>
+	);
+});
+
+/**
+ * Only the newest links are drawn, so a burst of results stays cheap. The others appear together
+ * with their pages. At 20 pages a second every link is still drawn to its end.
+ */
+const MAX_BEAMS = 12;
 
 interface MapProps {
 	results: readonly CrawlResult[];
@@ -190,7 +271,25 @@ export const DiscoveryMap = memo(function DiscoveryMap({
 	const trail: Node[] = [];
 	for (let node = active; node; node = node.parent) trail.push(node);
 	trail.reverse();
-	const route = new Set(trail.map((node) => node.result.url));
+	const route = new Set(trail);
+	const isNew = ({ parent, result }: Node) => !!parent && !initialUrls.has(result.url);
+	const links = scene.nodes.flatMap((node) =>
+		node.parent
+			? [
+					{
+						key: node.result.url,
+						fromX: node.parent.x * sx,
+						fromY: node.parent.y * sy,
+						toX: node.x * sx,
+						toY: node.y * sy,
+						depth: node.result.depth,
+						active: route.has(node),
+						drawn: isNew(node),
+					},
+				]
+			: [],
+	);
+	const newest = new Set(results.slice(-MAX_BEAMS).map(({ url }) => url));
 	const x = active ? active.x * sx : width / 2;
 	const y = active ? active.y * sy : height / 2;
 	// The map follows the selection, except while the keyboard is on another node.
@@ -203,13 +302,7 @@ export const DiscoveryMap = memo(function DiscoveryMap({
 	useLayoutEffect(() => {
 		const map = viewport.current;
 		const node = map && focusedAside(map);
-		if (!node) return;
-		// The inline position is where the node goes, also while it still moves there.
-		const { left, top } = node.style;
-		map.scrollTo({
-			left: revealingOffset(map.scrollLeft, size.width, Number.parseFloat(left), node.offsetWidth),
-			top: revealingOffset(map.scrollTop, size.height, Number.parseFloat(top), node.offsetHeight),
-		});
+		if (node) map.scrollTo(offsetShowing(node, map));
 	}, [scene, sx, sy, size]);
 	return (
 		<div className="discovery">
@@ -232,62 +325,30 @@ export const DiscoveryMap = memo(function DiscoveryMap({
 			<div className="map-viewport" ref={viewport}>
 				<div className="map-world" style={{ width, height, fontSize: scale * 16 }}>
 					<svg className="map-lines" data-dense={results.length > 14} aria-hidden="true">
-						{scene.nodes.map((node) => {
-							const { parent, result } = node;
-							if (!parent) return null;
-							const middle = ((parent.y + node.y) * sy) / 2;
-							const path = `M${parent.x * sx} ${parent.y * sy} C${parent.x * sx} ${middle} ${node.x * sx} ${middle} ${node.x * sx} ${node.y * sy}`;
-							const draw = !initialUrls.has(result.url);
-							return (
-								<g key={result.url} data-draw={draw} data-active={route.has(result.url)}>
-									<path d={path} pathLength="1" strokeWidth="0.5em" stroke="#883972" />
-									<path
-										d={path}
-										pathLength="1"
-										strokeWidth="0.25em"
-										stroke={result.depth === 1 ? "#ff5998" : "#53efdc"}
-									/>
-									<path d={path} pathLength="1" strokeWidth="0.08em" stroke="white" />
-									{draw && <path className="beam-tip" d={path} pathLength="1" stroke="white" />}
-								</g>
-							);
-						})}
+						{links.map(({ key, ...link }) => (
+							<MapLink key={key} {...link} />
+						))}
 					</svg>
-					{scene.nodes.map(({ result, label, parent, x, y }) => {
-						const root = result.depth === 0;
-						const Icon = nodeIcon(result);
-						// Let CSS trim only the prefix so the domain ending or page identifier survives.
-						const tail = root ? Math.min(7, label.length - label.lastIndexOf(".") - 1) : 4;
+					{links.map(
+						({ key, drawn, ...link }) =>
+							drawn && newest.has(key) && <MapBeam key={key} {...link} />,
+					)}
+					{scene.nodes.map((node) => {
+						const { url } = node.result;
 						return (
-							<button
-								key={result.url}
-								type="button"
-								className="map-node"
-								data-draw={!!parent && !initialUrls.has(result.url)}
-								data-outcome={result.outcome}
-								data-root={root}
-								data-path={route.has(result.url)}
-								aria-label={`Inspect ${result.url} · ${result.outcome}`}
-								aria-pressed={selected === result.url}
-								data-hint={hint === result.url}
-								onPointerEnter={(event) => {
-									if (event.pointerType !== "touch") setHint(result.url);
-								}}
-								onPointerLeave={() => setHint(null)}
-								onFocus={(event) => {
-									if (event.currentTarget.matches(":focus-visible")) setHint(result.url);
-								}}
-								onBlur={() => setHint(null)}
-								style={{ left: x * sx, top: y * sy }}
-								onClick={() => onSelect(result.url)}
-							>
-								{root && <Wings />}
-								<Icon size="1.15em" strokeWidth={2.6} aria-hidden="true" />
-								<span className="map-label">
-									<span>{label.slice(0, -tail)}</span>
-									{label.slice(-tail)}
-								</span>
-							</button>
+							<MapNode
+								key={url}
+								result={node.result}
+								label={node.label}
+								x={node.x * sx}
+								y={node.y * sy}
+								drawn={isNew(node)}
+								onPath={route.has(node)}
+								selected={selected === url}
+								hinted={hint === url}
+								onSelect={onSelect}
+								onHint={setHint}
+							/>
 						);
 					})}
 					{!scene.nodes.length && (

@@ -258,30 +258,37 @@ test("Explorer draws only incoming links before revealing their pages", async ()
 		}
 		await show(2);
 		await show(3);
-		const lines = page.locator(".map-lines g");
-		expect(await lines.first().locator(".beam-tip").count()).toBe(0);
+		expect(await page.locator(".map-beam").count()).toBe(1);
+		/** How the newest link and its page look at a moment of their arrival. */
 		const sample = (ms: number) =>
 			page.evaluate((time) => {
 				for (const animation of document.getAnimations()) {
 					if (animation instanceof CSSAnimation) animation.currentTime = time;
 				}
-				const line = document.querySelector(".map-lines g:last-child path");
+				const settled = document.querySelector(".map-lines g:last-child");
 				const card = document.querySelector(".map-node:last-child");
-				if (!line || !card) throw new Error("Missing discovery");
-				return [
-					parseFloat(getComputedStyle(line).strokeDashoffset),
-					Number(getComputedStyle(card).opacity),
-				];
+				const beam = [...document.querySelectorAll(".map-beam")].at(-1);
+				const opening = beam?.querySelector(".beam-window")?.getBoundingClientRect();
+				const curve = beam?.querySelector("path")?.getBoundingClientRect();
+				if (!settled || !card || !beam || !opening || !curve) throw new Error("Missing discovery");
+				return {
+					drawn: Math.min(1, (opening.bottom - curve.top) / curve.height),
+					drawing: Number(getComputedStyle(beam).opacity),
+					settled: getComputedStyle(settled).visibility,
+					card: Number(getComputedStyle(card).opacity),
+				};
 			}, ms);
-		expect(await sample(0)).toEqual([1, 0]);
-		const [offset, opacity] = await sample(350);
-		expect(offset).toBeGreaterThan(0);
-		expect(offset).toBeLessThan(1);
-		expect(opacity).toBe(0);
-		expect(await sample(800)).toEqual([0, 1]);
+		const start = await sample(0);
+		expect(start).toMatchObject({ drawing: 1, settled: "hidden", card: 0 });
+		expect(start.drawn).toBeLessThan(0.1);
+		const halfway = await sample(350);
+		expect(halfway).toMatchObject({ drawing: 1, settled: "hidden", card: 0 });
+		expect(halfway.drawn).toBeGreaterThan(0.3);
+		expect(halfway.drawn).toBeLessThan(0.7);
+		expect(await sample(840)).toEqual({ drawn: 1, drawing: 0, settled: "visible", card: 1 });
 		await page.emulateMedia({ reducedMotion: "reduce" });
 		await show(4);
-		expect(await sample(0)).toEqual([0, 1]);
+		expect(await sample(0)).toMatchObject({ drawing: 0, settled: "visible", card: 1 });
 	});
 });
 
