@@ -15,7 +15,15 @@ export const scopes = {
 	},
 	runtime: {
 		mutate: ["server/runtime/*.ts"],
-		tests: ["server/runtime/__tests__", "server/__tests__/storageFailures.test.ts"],
+		tests: [
+			"server/runtime/__tests__",
+			"server/__tests__/crawlScenarios.test.ts",
+			"server/__tests__/hostPacing.test.ts",
+			"server/__tests__/storageFailures.test.ts",
+			// They prove what CrawlManager answers to a command.
+			"server/api/__tests__/createCrawl.test.ts",
+			"server/api/__tests__/savedCrawls.test.ts",
+		],
 	},
 	storage: {
 		mutate: ["server/storage/*.ts", "server/storage/repos/*.ts", "server/domain/export/*.ts"],
