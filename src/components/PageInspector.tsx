@@ -203,7 +203,11 @@ const StoredPageInspector = memo(function StoredPageInspector({
 			{result && <ResultDetails result={result} onSelect={onSelect} />}
 			<div className="meta">
 				{mediaType && <span>{mediaType}</span>}
-				{wordCount !== undefined && <span>{wordCount} words</span>}
+				{wordCount !== undefined && (
+					<span>
+						{wordCount} {wordCount === 1 ? "word" : "words"}
+					</span>
+				)}
 				{readingTime !== undefined && <span>{readingTime} min</span>}
 				{language && <span>{language}</span>}
 			</div>

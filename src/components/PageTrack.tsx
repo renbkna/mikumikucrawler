@@ -25,7 +25,11 @@ export const PageTrack = memo(function PageTrack({ pages }: { pages: readonly Cr
 						<div
 							className="pulse"
 							key={page.id}
-							title={words === undefined ? page.url : `${page.url} · ${words} words`}
+							title={
+								words === undefined
+									? page.url
+									: `${page.url} · ${words} ${words === 1 ? "word" : "words"}`
+							}
 						>
 							{envelope.map((point) => (
 								<i key={point} style={{ height: `${Math.max(4, 100 * amplitude * point)}%` }} />
