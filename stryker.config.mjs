@@ -76,8 +76,11 @@ export const scopes = {
 		],
 		tests: [
 			"src/api/__tests__",
-			"src/hooks/__tests__/crawlControllerReducer.test.ts",
 			"src/hooks/__tests__/crawlControllerState.test.ts",
+			"src/hooks/__tests__/crawlProgress.test.ts",
+			"src/hooks/__tests__/crawlSelection.test.ts",
+			"src/hooks/__tests__/crawlSettlement.test.ts",
+			"src/hooks/__tests__/stopCommands.test.ts",
 			"src/components/__tests__/ActionButtons.test.tsx",
 			"src/components/__tests__/CrawlStatistics.test.tsx",
 			"src/components/__tests__/CrawlerForm.test.tsx",
