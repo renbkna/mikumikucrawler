@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { link, page, redirect, SITE } from "./crawlFixture.js";
-import { pdfDocument, pdfPage } from "./pdfFixture.js";
 import { startCrawl } from "./virtualCrawl.js";
 
 const html = (source: string, headers: Record<string, string> = {}) =>
@@ -92,16 +91,6 @@ test.serial.each<
 	// Data says what it says. Only a page can be an error page.
 	["the number 404 as data", () => Response.json(404), 200, "success", null],
 	["the word Loading as data", () => Response.json("Loading"), 200, "success", null],
-	[
-		"a scanned PDF without text",
-		() =>
-			new Response(pdfDocument([pdfPage("")]), {
-				headers: { "content-type": "application/pdf" },
-			}),
-		200,
-		"success",
-		null,
-	],
 	["an error message as data", () => Response.json({ log: CRASH }), 200, "success", null],
 	["empty data", () => Response.json(""), 200, "success", null],
 ])("%s is recorded for what it is", async (_, answer, statusCode, outcome, reason) => {

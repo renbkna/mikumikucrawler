@@ -5,11 +5,17 @@ import { existsSync } from "node:fs";
 export const scopes = {
 	crawl: {
 		mutate: ["server/domain/crawl/*.ts", "server/domain/crawl/rendering/BrowserHost.ts"],
-		tests: ["server/domain/crawl/__tests__"],
+		tests: [
+			"server/domain/crawl/__tests__",
+			"server/__tests__/crawlScenarios.test.ts",
+			"server/__tests__/hostPacing.test.ts",
+			"server/__tests__/pageOutcomes.test.ts",
+			"server/__tests__/redirects.test.ts",
+		],
 	},
 	runtime: {
 		mutate: ["server/runtime/*.ts"],
-		tests: ["server/runtime/__tests__"],
+		tests: ["server/runtime/__tests__", "server/__tests__/storageFailures.test.ts"],
 	},
 	storage: {
 		mutate: ["server/storage/*.ts", "server/storage/repos/*.ts", "server/domain/export/*.ts"],
@@ -17,7 +23,7 @@ export const scopes = {
 	},
 	content: {
 		mutate: ["server/processors/*.ts"],
-		tests: ["server/processors/__tests__", "server/domain/crawl/__tests__/pagePipeline.test.ts"],
+		tests: ["server/processors/__tests__", "server/__tests__/pageOutcomes.test.ts"],
 	},
 	api: {
 		mutate: [

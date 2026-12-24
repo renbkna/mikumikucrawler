@@ -190,6 +190,7 @@ const fetchedPdf = (bytes: Uint8Array, release: () => void) =>
 
 test.each([
 	["a readable PDF", pdfDocument([pdfPage("Concert")]), { outcome: "success" }],
+	["a scanned PDF without text", pdfDocument([pdfPage("")]), { outcome: "success" }],
 	[
 		"a broken PDF",
 		Buffer.from("not a pdf"),
