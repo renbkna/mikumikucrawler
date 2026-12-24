@@ -32,6 +32,8 @@ import {
 } from "../rendering/routeAnswer.js";
 import { unrestrictedNavigation } from "./fetchFixture.js";
 
+const pageUrl = () => "https://page.example/";
+
 type Listener = (event: unknown) => unknown;
 
 /**
@@ -109,7 +111,7 @@ const answerRoute = (
 		signal: new AbortController().signal,
 		lifetime: new AbortController().signal,
 		budget: createDynamicRouteBudget(),
-		subrequests: createDynamicSubrequestAdmission({ delayMs: 0 }),
+		subrequests: createDynamicSubrequestAdmission({ pageUrl, delayMs: 0 }),
 		document: route.request().resourceType() === "document" ? documentRoute() : undefined,
 		...overrides,
 	});
@@ -347,7 +349,7 @@ describe("dynamic renderer network contract", () => {
 		() =>
 			onVirtualClock(async () => {
 				const evaluate = async () => ({ document: "", shadowRoots: "Leek Shop" });
-				const admission = createDynamicSubrequestAdmission();
+				const admission = createDynamicSubrequestAdmission({ pageUrl });
 				const script = admission.open();
 				// What the script asks for once it ran is answered between two samples.
 				setTimeout(() => {
@@ -1076,7 +1078,12 @@ describe("dynamic renderer network contract", () => {
 	}
 
 	test("a site answers a few requests at a time, on all its hosts, and holds up no other", async () => {
-		const admission = createDynamicSubrequestAdmission({ perPage: 4, perSite: 2, delayMs: 0 });
+		const admission = createDynamicSubrequestAdmission({
+			pageUrl: () => "https://www.shop.co.uk/",
+			perSite: 2,
+			foreign: 3,
+			delayMs: 0,
+		});
 		const urls = [
 			"https://ads.example/1.js",
 			"https://eu.ads.example/2.js",
@@ -1084,11 +1091,13 @@ describe("dynamic renderer network contract", () => {
 			"https://shop.co.uk/app.js",
 			"https://93.184.216.34/data.json",
 			"https://other.co.uk/late.js",
+			"https://cdn.shop.co.uk/style.js",
 		];
 		const { left, turns } = askTogether(admission, urls);
 		await eventLoopTurn();
-		// The third request waits for its site, and the last one for the page.
-		expect(left).toEqual([0, 1, 3, 4].map((index) => urls[index] ?? ""));
+		// The third request waits for its site. The sixth waits for any foreign site, which the
+		// requests to the page's own site never do.
+		expect(new Set(left)).toEqual(new Set([0, 1, 3, 4, 6].map((index) => urls[index] ?? "")));
 		turns[0]?.turn[Symbol.dispose]();
 		await turns[5]?.leaving;
 		turns[1]?.turn[Symbol.dispose]();
@@ -1096,7 +1105,12 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("redirects count for the site they lead to and never lock each other out", async () => {
-		const admission = createDynamicSubrequestAdmission({ perPage: 2, perSite: 1, delayMs: 0 });
+		const admission = createDynamicSubrequestAdmission({
+			pageUrl,
+			perSite: 1,
+			foreign: 2,
+			delayMs: 0,
+		});
 		const { left, turns } = askTogether(admission, [
 			"https://short.example/1",
 			"https://links.example/2",
@@ -1122,7 +1136,10 @@ describe("dynamic renderer network contract", () => {
 
 	test.serial("spaces requests to one host and leaves other hosts alone", () =>
 		onVirtualClock(async () => {
-			const admission = createDynamicSubrequestAdmission({ delayMs: 20 });
+			const admission = createDynamicSubrequestAdmission({
+				pageUrl,
+				delayMs: 20,
+			});
 			const startedAt = Date.now();
 			const left = async (url: string) => {
 				using turn = admission.open();
@@ -1141,7 +1158,11 @@ describe("dynamic renderer network contract", () => {
 	);
 
 	test.serial("applies same-host dispatch spacing to internal subrequest redirects", async () => {
-		const admission = createDynamicSubrequestAdmission({ perSite: 1, delayMs: 20 });
+		const admission = createDynamicSubrequestAdmission({
+			pageUrl,
+			perSite: 1,
+			delayMs: 20,
+		});
 		const dispatchTimes: number[] = [];
 		const { route } = createRoute({
 			url: "https://same.example/start.js",

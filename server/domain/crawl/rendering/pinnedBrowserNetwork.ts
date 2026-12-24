@@ -91,7 +91,7 @@ export async function configurePinnedBrowserPage(
 	const steps = [removeDatagramNetwork, ignoreStylesheetHashes, attachOpenShadowRoots];
 	await context.addInitScript({ content: steps.map((step) => `(${step})();`).join("\n") });
 	let { allowLocalhost } = options;
-	const subrequests = createDynamicSubrequestAdmission();
+	const subrequests = createDynamicSubrequestAdmission({ pageUrl: () => main.url });
 	const shared = { httpClient, signal, subrequests };
 
 	const answerDocument = async (route: PausedRoute, navigation: MainNavigation | undefined) => {

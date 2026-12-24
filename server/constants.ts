@@ -78,8 +78,9 @@ export const DYNAMIC_RENDERER_CONSTANTS = {
 		/** How often a page may start to leave a document that it shows. */
 		MAX_DEPARTURES_PER_PAGE: 10,
 		MAX_RESPONSE_BYTES_PER_PAGE: 20 * 1024 * 1024,
-		MAX_CONCURRENT_SUBREQUESTS: 16,
 		MAX_CONCURRENT_SUBREQUESTS_PER_SITE: 4,
+		/** Of all other sites together, next to those of the page's own site. */
+		MAX_CONCURRENT_FOREIGN_SUBREQUESTS: 16,
 		MIN_SUBREQUEST_DELAY_MS: 50,
 	},
 	VIEWPORT: { width: 1280, height: 720 },

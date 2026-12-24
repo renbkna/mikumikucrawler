@@ -22,8 +22,8 @@ test.each<[string, SiteRoute]>([
 		() =>
 			script(new ReadableStream({ start: (controller) => controller.enqueue(Buffer.from("//")) })),
 	],
-])("eight advertisement hosts that %s do not withhold the page's own script", async (_, tag) => {
-	const tags = Array.from({ length: 8 }, (_, index) => `https://ads${index}.test/tag.js`);
+])("twenty advertisement hosts that %s do not withhold the page's own script", async (_, tag) => {
+	const tags = Array.from({ length: 20 }, (_, index) => `https://ads${index}.test/tag.js`);
 	const { result, text } = await renderOnce({
 		"/": () =>
 			html(

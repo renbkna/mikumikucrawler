@@ -65,23 +65,38 @@ export interface SubrequestTurn extends Disposable {
 	leaveFor(url: string, signal?: AbortSignal): Promise<void>;
 }
 
-const { MAX_CONCURRENT_SUBREQUESTS, MAX_CONCURRENT_SUBREQUESTS_PER_SITE, MIN_SUBREQUEST_DELAY_MS } =
-	DYNAMIC_RENDERER_CONSTANTS.NETWORK_BUDGET;
+const {
+	MAX_CONCURRENT_FOREIGN_SUBREQUESTS,
+	MAX_CONCURRENT_SUBREQUESTS_PER_SITE,
+	MIN_SUBREQUEST_DELAY_MS,
+} = DYNAMIC_RENDERER_CONSTANTS.NETWORK_BUDGET;
+
+const hostOf = (url: string) => normalizeHostname(new URL(url).hostname);
+
+/** The registrable domain. Addresses and names such as "localhost" have none and stand alone. */
+function siteOf(url: string): string {
+	const host = hostOf(url);
+	return getPublicSuffix(host, { ignoreError: true }) ?? host;
+}
 
 /**
  * Paces what a page asks for. Each site, with all its hosts, answers a few requests at a time, so
- * sites that never answer hold up themselves and not the rest of the page.
+ * one that never answers holds up only itself. Many of them can take every place that the page has
+ * for foreign sites, but none of its own site.
  */
 export function createDynamicSubrequestAdmission({
-	perPage = MAX_CONCURRENT_SUBREQUESTS,
+	pageUrl,
 	perSite = MAX_CONCURRENT_SUBREQUESTS_PER_SITE,
+	foreign = MAX_CONCURRENT_FOREIGN_SUBREQUESTS,
 	delayMs = MIN_SUBREQUEST_DELAY_MS,
 }: {
-	perPage?: number;
+	/** The document that the page shows right now. */
+	pageUrl: () => string;
 	perSite?: number;
+	foreign?: number;
 	delayMs?: number;
-} = {}) {
-	const page = new WorkPermitPool(perPage);
+}) {
+	const foreignSites = new WorkPermitPool(foreign);
 	const sites = new Map<string, WorkPermitPool>();
 	const nextAllowedAt = new Map<string, number>();
 	const openTurns = new Set<SubrequestTurn>();
@@ -99,27 +114,26 @@ export function createDynamicSubrequestAdmission({
 			let place: { site?: string; leave: WorkLease } = { leave() {} };
 			const turn: SubrequestTurn = {
 				async leaveFor(url, signal) {
-					const hostname = normalizeHostname(new URL(url).hostname);
-					// Addresses and names such as "localhost" have no registrable domain.
-					const site = getPublicSuffix(hostname, { ignoreError: true }) ?? hostname;
+					const site = siteOf(url);
 					if (place.site !== site) {
-						// Always the site before the page. A redirect that kept its place in the page could
-						// wait for requests that have the site and wait for the page.
+						// Always the place at the site first. A redirect that kept its place among the foreign
+						// sites could wait for requests that have the site and wait for that place.
 						place.leave();
 						const pool = sites.get(site) ?? new WorkPermitPool(perSite);
 						sites.set(site, pool);
 						const leaveSite = await pool.acquire(signal);
 						place = { leave: leaveSite };
-						const leavePage = await page.acquire(signal);
+						const isForeign = site !== siteOf(pageUrl());
+						const leaveForeign = isForeign ? await foreignSites.acquire(signal) : undefined;
 						place = {
 							site,
 							leave() {
 								leaveSite();
-								leavePage();
+								leaveForeign?.();
 							},
 						};
 					}
-					await waitForHost(hostname, signal);
+					await waitForHost(hostOf(url), signal);
 				},
 				[Symbol.dispose]() {
 					place.leave();
