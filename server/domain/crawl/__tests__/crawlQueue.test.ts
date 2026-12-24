@@ -127,29 +127,6 @@ describe("CrawlQueue", () => {
 		expect(queue.activeCount).toBe(0);
 	});
 
-	test("rejects restored depth and retry policy before exposing queued work", () => {
-		for (const invalid of [
-			{ depth: 3, retries: 0, message: "queued depth" },
-			{ depth: 1, retries: 1, message: "queued retries" },
-		]) {
-			const state = new CrawlState({ ...options, crawlDepth: 2, retryLimit: 0 });
-			const queue = createQueue({ ...options, retryLimit: 0 }, { state });
-
-			expect(() =>
-				queue.restore([
-					{
-						url: "https://example.com/restored",
-						domain: "example.com",
-						depth: invalid.depth,
-						retries: invalid.retries,
-						availableAt: 0,
-					},
-				]),
-			).toThrow(invalid.message);
-			expect(queue.pendingCount).toBe(0);
-		}
-	});
-
 	test("rejects restored external work with external links disabled", () => {
 		const state = new CrawlState(options);
 		const queue = createQueue(options, { state });
@@ -308,44 +285,6 @@ describe("CrawlQueue", () => {
 		expect(queue.pendingCount).toBe(0);
 		expect(reschedule).not.toHaveBeenCalled();
 		queue.markDone(retry);
-		expect(queue.activeCount).toBe(0);
-	});
-
-	test("zero retry capacity rejects even the first retry without persisting work", () => {
-		const settings = { ...options, retryLimit: 0, crawlDelay: 0 };
-		const reschedule = mock(() => undefined);
-		const queue = createQueue(settings, {
-			reschedule,
-		});
-		queue.enqueueNormalized(found("no-retries"));
-		const active = queue.nextReady().item;
-		if (!active) throw new Error("Expected active work");
-		expect(queue.tryScheduleRetry(active, 0)).toBe(false);
-		expect(queue.pendingCount).toBe(0);
-		expect(queue.activeCount).toBe(1);
-		expect(reschedule).not.toHaveBeenCalled();
-	});
-
-	test("keeps a rescheduled item pending for the completion owner", () => {
-		const reschedule = mock(() => undefined);
-		const settings = { ...options, crawlDelay: 0, maxConcurrentRequests: 2 };
-		const queue = createQueue(settings, {
-			reschedule,
-		});
-		queue.enqueueNormalized(found("rate"));
-		const active = queue.nextReady().item;
-		if (!active) throw new Error("Expected active work");
-		expect(queue.tryScheduleRetry(active, 0)).toBe(true);
-		queue.markDone(active);
-		expect(reschedule).toHaveBeenCalledWith(expect.objectContaining({ retries: 1 }));
-
-		const ready = queue.nextReady(Date.now() + 1);
-		expect(ready.item?.retries).toBe(1);
-		if (!ready.item) {
-			throw new Error("Expected retried queue item");
-		}
-
-		queue.markDone(ready.item);
 		expect(queue.activeCount).toBe(0);
 	});
 

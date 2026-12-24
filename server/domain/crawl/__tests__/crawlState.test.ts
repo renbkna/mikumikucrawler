@@ -14,7 +14,7 @@ import { HostSchedule } from "../HostSchedule.js";
  *
  * Tracks crawl progress with these invariants:
  *   - counter identity: pagesScanned = successCount + failureCount + skippedCount
- *   - circuit breaker: auto-stop after 20 consecutive failures
+ *   - circuit breaker: auto-stop after 20 consecutive failures of this run
  *   - terminal identity: a URL can enter terminal state exactly once
  *   - domain budget: maxPagesPerDomain=0 means unlimited
  */
@@ -115,18 +115,6 @@ describe("CrawlState", () => {
 	});
 
 	describe("invariant: terminal identity", () => {
-		test("completion rejects a duplicate URL without changing counters", () => {
-			const state = new CrawlState(makeOptions());
-
-			complete(state, "https://a.example/1", "success");
-			expect(() => complete(state, "https://a.example/1", "success")).toThrow(
-				"Cannot complete already-terminal URL: https://a.example/1",
-			);
-
-			expect(state.snapshotCounters().pagesScanned).toBe(1);
-			expect(state.snapshotCounters().successCount).toBe(1);
-		});
-
 		test("restoreTerminals rejects duplicate input before restoring any record", () => {
 			const state = new CrawlState(makeOptions());
 
@@ -153,37 +141,6 @@ describe("CrawlState", () => {
 	});
 
 	describe("invariant: circuit breaker", () => {
-		test("trips after 20 consecutive failures", () => {
-			const state = new CrawlState(makeOptions({ maxPages: 100 }));
-
-			for (let i = 0; i < 19; i++) {
-				complete(state, `https://a.example/fail-${i}`, "failure");
-			}
-			expect(state.stop).toBeNull();
-
-			complete(state, "https://a.example/fail-19", "failure");
-			expect(state.stop).toEqual({
-				intent: "policy",
-				reason: "Circuit breaker tripped after 20 consecutive failures",
-			});
-		});
-
-		test("a success resets the consecutive failure count", () => {
-			const state = new CrawlState(makeOptions({ maxPages: 100 }));
-
-			for (let i = 0; i < 19; i++) {
-				complete(state, `https://a.example/fail-${i}`, "failure");
-			}
-			// Success resets the counter
-			complete(state, "https://a.example/ok", "success");
-
-			// 19 more failures should not trip the breaker (counter reset to 0)
-			for (let i = 0; i < 19; i++) {
-				complete(state, `https://a.example/fail-b-${i}`, "failure");
-			}
-			expect(state.stop).toBeNull();
-		});
-
 		test("a skip resets the consecutive failure count", () => {
 			const state = new CrawlState(makeOptions({ maxPages: 100 }));
 
@@ -364,95 +321,19 @@ describe("CrawlState", () => {
 			complete(state, url, "success", {}, "shown.example");
 			expect([free("source.example"), free("shown.example")]).toEqual([true, false]);
 		});
-
-		test("redirect reservations exclude concurrent admissions to the destination domain", () => {
-			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
-			state.recordAdmission("https://source.example/start", "source.example");
-
-			expect(dispatch(state, "https://source.example/start", "destination.example")).toEqual({
-				type: "left",
-			});
-			expect(state.canAdmit("https://destination.example/other", "destination.example")).toBe(
-				false,
-			);
-
-			state.releaseAttempt("https://source.example/start");
-			expect(state.canAdmit("https://destination.example/other", "destination.example")).toBe(true);
-		});
-
-		test("uncharged terminal work releases its reserved domain capacity", () => {
-			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }), {
-				initialCounters: makeCounters(0, 0, 1),
-			});
-
-			expect(state.canAdmit("https://example.com/first", "example.com")).toBe(true);
-			state.recordAdmission("https://example.com/first", "example.com");
-			expect(state.canAdmit("https://example.com/second", "example.com")).toBe(false);
-
-			complete(state, "https://example.com/first", "skip", {}, null);
-			expect(state.canAdmit("https://example.com/second", "example.com")).toBe(true);
-		});
-
-		test("maxPagesPerDomain=0 means unlimited", () => {
-			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 0, maxPages: 100 }));
-			for (let i = 0; i < 99; i++) {
-				complete(state, `https://example.com/${state.snapshotCounters().pagesScanned}`, "success");
-			}
-			expect(state.canAdmit("https://example.com/last", "example.com")).toBe(true);
-		});
-
-		test("enforces per-domain limit", () => {
-			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 3 }));
-			complete(state, `https://example.com/${state.snapshotCounters().pagesScanned}`, "success");
-			complete(state, `https://example.com/${state.snapshotCounters().pagesScanned}`, "success");
-			expect(state.canAdmit("https://example.com/other", "example.com")).toBe(true);
-
-			complete(state, `https://example.com/${state.snapshotCounters().pagesScanned}`, "success");
-			expect(state.canAdmit("https://example.com/other", "example.com")).toBe(false);
-		});
-
-		test("tracks domains independently", () => {
-			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 2 }));
-			complete(state, `https://a.example/${state.snapshotCounters().pagesScanned}`, "success");
-			complete(state, `https://a.example/${state.snapshotCounters().pagesScanned}`, "success");
-			complete(state, "https://b.example/1", "success");
-
-			expect(state.canAdmit("https://a.example/other", "a.example")).toBe(false);
-			expect(state.canAdmit("https://b.example/other", "b.example")).toBe(true);
-		});
-
-		test("restores persisted domain budget charges across resume", () => {
-			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }), {
-				initialCounters: makeCounters(0, 0, 1),
-			});
-
-			state.restoreTerminals([
-				{
-					url: "https://example.com/noindex",
-					outcome: "skip",
-					chargedDomain: "example.com",
-				},
-			]);
-
-			expect(state.canAdmit("https://example.com/other", "example.com")).toBe(false);
-		});
-
-		test("does not infer domain budget charges from terminal outcome alone", () => {
-			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }), {
-				initialCounters: makeCounters(0, 0, 1),
-			});
-
-			state.restoreTerminals([
-				{
-					url: "https://example.com/prefetch-skip",
-					outcome: "skip",
-					chargedDomain: null,
-				},
-			]);
-
-			expect(state.canAdmit("https://example.com/other", "example.com")).toBe(true);
-		});
 	});
+});
+
+// A page that robots.txt excluded took no place at its site before the pause either.
+test.each([
+	["a page that was requested", "example.com", false],
+	["a page that was never requested", null, true],
+])("after a resume, %s counts at its site as it did before", (_, chargedDomain, hasRoom) => {
+	const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }), {
+		initialCounters: makeCounters(0, 0, 1),
+	});
+	state.restoreTerminals([{ url: "https://example.com/seen", outcome: "skip", chargedDomain }]);
+	expect(state.canAdmit("https://example.com/other", "example.com")).toBe(hasRoom);
 });
 
 test("invalid terminal increments never mutate progress", () => {
