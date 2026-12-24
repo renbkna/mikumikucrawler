@@ -1,986 +1,219 @@
-import { describe, expect, mock, test, vi } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import type { CrawlOptions } from "../../../../shared/contracts/index.js";
 import { pdfDocument, pdfPage } from "../../../__tests__/pdfFixture.js";
 import {
 	createCrawlOptionsFixture,
 	queueItem,
 	silentLogger,
+	unanswered,
 } from "../../../__tests__/runtimeFixture.js";
 import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
-import { WorkPermitPool } from "../../../utils/WorkPermitPool.js";
 import type { RobotsPolicyEvaluator } from "../CrawlAdmissionPolicy.js";
+import { CrawlQueue, type QueueItem } from "../CrawlQueue.js";
 import { CrawlState } from "../CrawlState.js";
-import { FetchService, type FetchSuccess } from "../FetchService.js";
 import { HostSchedule } from "../HostSchedule.js";
 import { PagePipeline, type PagePipelineDependencies } from "../PagePipeline.js";
 import { fetchedHtml } from "./fetchFixture.js";
 
-type PagePipelineState = PagePipelineDependencies["state"];
-type PagePipelineQueue = PagePipelineDependencies["queue"];
-type PageFetcher = PagePipelineDependencies["fetchService"];
+// What becomes of a page whose transport does something that no static site can make it do. What a
+// site answers is tested in server/__tests__ with whole crawls.
+type Fetch = PagePipelineDependencies["fetchService"]["fetch"];
 
-const defaultState: PagePipelineState = {
-	remainingAdmissionCapacity: () => 10,
-	canAdmit: () => true,
-	stopSignal: new AbortController().signal,
-	tryDispatch: (_url, request, now) => request.tryLeave(now),
-	releaseAttempt: () => {},
-};
+const START = "https://example.com/start";
+const article = () => fetchedHtml(`<main>${"An article that stays. ".repeat(20)}</main>`);
 
-const defaultQueue: PagePipelineQueue = {
-	depthOf: () => 0,
-	enqueueNormalized: () => true,
-	isShorterPath: () => false,
-	shortenPath: () => undefined,
-	tryScheduleRetry: () => false,
-	postpone: () => undefined,
-};
-
-const defaultRobots: RobotsPolicyEvaluator = {
-	evaluateIdentity: async () => ({ type: "allowed" }),
-};
-
-function htmlFetcher(
-	effectiveUrl: string,
-	source: string,
-	facts: Partial<FetchSuccess> = {},
-): PageFetcher {
-	return { fetch: async () => fetchedHtml(source, { effectiveUrl, ...facts }) };
-}
-function noIndexPage() {
-	return htmlFetcher(
-		"https://example.com/noindex",
-		'<html><head><meta name="robots" content="noindex"></head><body><main>Do not index this page.</main><a href="/next">next</a></body></html>',
-	);
-}
-
-function createPipeline({
-	options,
-	state,
-	queue,
-	...services
-}: {
-	options?: Partial<CrawlOptions>;
-	state?: Partial<PagePipelineState>;
-	queue?: Partial<PagePipelineQueue>;
-	hosts?: HostSchedule;
-	fetchService: PageFetcher;
-	robotsService?: RobotsPolicyEvaluator;
-	eventSink?: PagePipelineDependencies["eventSink"];
-	itemTimeoutMs?: number;
-	localSeedUrl?: string;
-}): PagePipeline {
-	return new PagePipeline({
-		options: createCrawlOptionsFixture({ maxPages: 10, ...options }),
-		state: { ...defaultState, ...state },
-		queue: { ...defaultQueue, ...queue },
-		hosts: new HostSchedule(0),
+/** Processes the page at START, which `fetch` acquires, as the first job of a crawl. */
+function processPage(
+	fetch: Fetch,
+	{
+		options: overrides,
+		retries = 0,
+		signal,
+		...services
+	}: {
+		options?: Partial<CrawlOptions>;
+		retries?: number;
+		signal?: AbortSignal;
+		itemTimeoutMs?: number;
+		robotsService?: RobotsPolicyEvaluator;
+	} = {},
+) {
+	const options = createCrawlOptionsFixture({ target: START, retryLimit: 2, ...overrides });
+	const state = new CrawlState(options);
+	const hosts = new HostSchedule(0);
+	const rescheduled: QueueItem[] = [];
+	const queue = new CrawlQueue(options, state, hosts, {
+		enqueue() {},
+		shortenPath() {},
+		reschedule: (item) => rescheduled.push(item),
+		clear() {},
+	});
+	queue.restore([queueItem(START, { retries })]);
+	const { item } = queue.nextReady();
+	if (!item) throw new Error("The page is not ready");
+	const log: unknown[][] = [];
+	const pipeline = new PagePipeline({
+		options,
+		state,
+		hosts,
+		queue,
+		fetchService: { fetch },
+		robotsService: { evaluateIdentity: async () => ({ type: "allowed" }) },
+		eventSink: { log: (...entry) => log.push(entry) },
 		logger: silentLogger,
-		eventSink: { log: () => {} },
-		robotsService: defaultRobots,
 		localSeedUrl: null,
 		...services,
 	});
+	return { result: pipeline.process(item, signal), rescheduled, log };
 }
 
-describe("page pipeline contract", () => {
-	test.each([
-		["disallowed", "skip", "Disallowed"],
-		["blocked", "failure", "denied"],
-	] as const)(
-		"a %s initial robots gate finishes without fetching or charging a hostname",
-		async (type, outcome, message) => {
-			const fetch = mock<PageFetcher["fetch"]>(async () => {
-				throw new Error("unexpected fetch");
-			});
-			const log = mock<PagePipelineDependencies["eventSink"]["log"]>(() => {});
-			const pipeline = createPipeline({
-				options: { respectRobots: true },
-				robotsService: {
-					evaluateIdentity: async () => ({ type, reason: "denied" }),
-				},
-				fetchService: { fetch },
-				eventSink: { log },
-			});
-			expect(await pipeline.process(queueItem("https://example.com/"))).toMatchObject({
-				outcome,
-				reason: expect.stringContaining(message),
-				statusCode: null,
-				responseMs: null,
-				chargedDomain: null,
-			});
-			expect(fetch).not.toHaveBeenCalled();
-			expect(log.mock.calls[0]?.[1]).toBe(outcome === "failure" ? "error" : undefined);
-		},
+test("a page that runs out of time is tried again once its transport has let go", async () => {
+	const released = Promise.withResolvers<void>();
+	const cancelled = Promise.withResolvers<void>();
+	const { result, rescheduled, log } = processPage(
+		(_url, _navigation, signal) =>
+			unanswered({ signal }).then(article, async (error) => {
+				cancelled.resolve();
+				await released.promise;
+				throw error;
+			}),
+		{ itemTimeoutMs: 5, retries: 1 },
 	);
+	await cancelled.promise;
+	expect(rescheduled).toEqual([]);
+	released.resolve();
+	expect(await result).toEqual({ outcome: "rescheduled" });
+	expect(rescheduled).toMatchObject([{ url: START, retries: 2 }]);
+	expect(log).toEqual([[`[Crawler] Processing timeout: ${START} — retrying in 2s`]]);
+});
 
-	test("only the configured development seed and its robots.txt may be on this machine", async () => {
-		const localSeedUrl = "http://localhost:3000/";
-		const checks: boolean[] = [];
-		const grants: boolean[] = [];
-		const log = mock(() => {});
-		const pipeline = createPipeline({
-			localSeedUrl,
-			options: { respectRobots: true },
-			robotsService: {
-				evaluateIdentity: async (_identity, _signal, options) => {
-					checks.push(options?.allowLocalhostOnInitialRequest === true);
-					return {
-						type: "unavailable",
-						reason: "temporary outage",
-					};
-				},
-			},
-			fetchService: {
-				fetch: async (_url, navigation) => {
-					grants.push(navigation.allowLocalhost);
-					return { type: "unsupported", statusCode: 200, contentType: "" };
-				},
-			},
-			eventSink: { log },
-		});
-		for (const url of [localSeedUrl, "https://other.example/"]) {
-			expect(await pipeline.process(queueItem(url))).toMatchObject({
-				outcome: "skip",
-				reason: "Unsupported content type (missing)",
-			});
-			expect(log).toHaveBeenCalledWith(expect.stringContaining(`${url}: temporary outage`));
-		}
-		expect(checks).toEqual([true, false]);
-		expect(grants).toEqual([true, false]);
+test("a page that runs out of time for the last time fails where it had got to", async () => {
+	const { result, log } = processPage(
+		async (url, navigation, signal) => {
+			await navigation.authorize(url);
+			navigation.onRedirect("https://slow.example/");
+			await navigation.authorize("https://slow.example/");
+			return unanswered({ signal }).then(article);
+		},
+		{ itemTimeoutMs: 5, options: { retryLimit: 0, followExternalLinks: true } },
+	);
+	const reason = `[Crawler] Processing timeout terminal failure: ${START}`;
+	expect(await result).toMatchObject({
+		outcome: "failure",
+		reason,
+		chargedDomain: "slow.example",
+		redirectUrl: "https://slow.example/",
+		statusCode: null,
 	});
+	expect(log).toEqual([[reason, "error"]]);
+});
 
-	test.each([
-		["https://other.example/", false, "allowed", "left", "skip", "Cross-origin"],
-		["https://other.example/", true, "disallowed", "left", "skip", "disallowed by robots.txt"],
-		["https://other.example/", true, "blocked", "left", "failure", "denied"],
-		["https://other.example/", true, "allowed", "full", "skip", "budget exhausted"],
-		["https://example.com/landing", false, "allowed", "left", "failure", "Page not found"],
-		["https://other.example/", true, "unavailable", "left", "failure", "Page not found"],
-	] as const)(
-		"static redirect to %s (external %p, robots %s, budget %s)",
-		async (destination, followExternalLinks, robots, budget, outcome, reason) => {
-			const item = queueItem("https://example.com/");
-			const log = mock<PagePipelineDependencies["eventSink"]["log"]>(() => {});
-			const dispatched: string[] = [];
-			const fetchService = new FetchService({
-				logger: silentLogger,
-				acquirePdfWork: new WorkPermitPool(1).acquire,
-				dynamicRenderer: {
-					isEnabled: () => false,
-					render: async () => {
-						throw new Error("Unexpected browser");
-					},
-				},
-				httpClient: {
-					fetch: async ({ authorize, onRedirect, signal }) => {
-						await authorize?.(item.url, signal);
-						onRedirect?.(destination);
-						await authorize?.(destination, signal);
-						return new Response(null, { status: 404 });
-					},
-				},
-			});
-			const pipeline = createPipeline({
-				options: { followExternalLinks, respectRobots: true },
-				state: {
-					tryDispatch: (url, { host }) => {
-						expect(url).toBe(item.url);
-						dispatched.push(host);
-						return { type: dispatched.length > 1 ? budget : "left" };
-					},
-				},
-				fetchService,
-				eventSink: { log },
-				robotsService: {
-					evaluateIdentity: async (identity) => ({
-						type: identity.canonicalUrl === item.url ? "allowed" : robots,
-						reason: "denied",
-					}),
-				},
-			});
-			const contacted = reason === "Page not found";
-			expect(await pipeline.process(item)).toMatchObject({
-				outcome,
-				reason: expect.stringContaining(reason),
-				redirectUrl: destination,
-				statusCode: contacted ? 404 : null,
-				effectiveUrl: contacted ? destination : null,
-				chargedDomain: contacted ? new URL(destination).hostname : item.domain,
-			});
-			// A destination that a filter refuses never gets in line.
-			const lined = contacted || budget === "full" ? [new URL(destination).hostname] : [];
-			expect(dispatched).toEqual([item.domain, ...lined]);
-			const notices = log.mock.calls.filter(([message]) => message.startsWith("[Robots]"));
-			expect(notices).toHaveLength(robots === "unavailable" ? 1 : 0);
-			if (robots === "unavailable") expect(notices[0]?.[0]).toContain(`${destination}: denied`);
+test("a page that was already fetched is kept when its script still wants to go elsewhere", async () => {
+	const robots = Promise.withResolvers<void>();
+	let late: Promise<unknown> | undefined;
+	const { result } = processPage(
+		async (url, navigation) => {
+			await navigation.authorize(url);
+			late = Promise.resolve(navigation.authorize("https://example.com/login"));
+			late.catch(() => {});
+			setImmediate(robots.resolve);
+			return article();
 		},
-	);
-
-	test("a page that was already fetched is kept when its script still wants to go elsewhere", async () => {
-		const robots = Promise.withResolvers<void>();
-		const item = queueItem("https://example.com/");
-		let late: Promise<unknown> | undefined;
-		const pipeline = createPipeline({
+		{
 			options: { respectRobots: true },
 			robotsService: {
 				evaluateIdentity: async ({ canonicalUrl }) => {
-					if (canonicalUrl === item.url) return { type: "allowed" };
+					if (canonicalUrl === START) return { type: "allowed" };
 					await robots.promise;
 					return { type: "disallowed" };
 				},
 			},
-			fetchService: {
-				fetch: async (_url, navigation) => {
-					await navigation.authorize(item.url);
-					late = Promise.resolve(navigation.authorize("https://example.com/login"));
-					late.catch(() => {});
-					setImmediate(robots.resolve);
-					return fetchedHtml("<title>Kept</title><main>Something worth reading here.</main>");
-				},
-			},
-		});
-		expect(await pipeline.process(item)).toMatchObject({ outcome: "success", statusCode: 200 });
-		await expect(late).rejects.toThrow();
-	});
-
-	test("a malformed queued URL or broken fetcher fails visibly without spending a retry", async () => {
-		const tryScheduleRetry = mock(() => true);
-		const fetch = mock<PageFetcher["fetch"]>(async () => {
-			throw new Error("fetch invariant");
-		});
-		const pipeline = createPipeline({ fetchService: { fetch }, queue: { tryScheduleRetry } });
-		const item = queueItem("https://example.com/");
-		await expect(pipeline.process({ ...item, url: "http://[" })).rejects.toThrow("Invalid URL");
-		expect(fetch).not.toHaveBeenCalled();
-		await expect(pipeline.process(item)).rejects.toThrow("fetch invariant");
-		expect(tryScheduleRetry).not.toHaveBeenCalled();
-	});
-
-	test.serial(
-		"retry labels, terminal reasons and fetch duration reflect the final response",
-		async () => {
-			vi.useFakeTimers();
-			try {
-				vi.advanceTimersByTime(900);
-				const item = queueItem("https://example.com/");
-				for (const [type, statusCode, reason] of [
-					["rateLimited", 429, "Rate limited (HTTP 429)"],
-					["transientFailure", 200, "Response interrupted (HTTP 200)"],
-					["transientFailure", 500, "Transient failure (HTTP 500)"],
-					["transientFailure", 0, "Document request failed"],
-					["permanentFailure", 404, "Page not found (HTTP 404)"],
-					["permanentFailure", 410, "Server returned HTTP 410"],
-				] as const) {
-					const pipeline = createPipeline({
-						fetchService: {
-							fetch: async () => {
-								vi.advanceTimersByTime(17);
-								return { type, statusCode };
-							},
-						},
-					});
-					expect(await pipeline.process(item)).toMatchObject({
-						outcome: "failure",
-						reason,
-						statusCode: statusCode || null,
-						responseMs: 17,
-						effectiveUrl: statusCode ? item.url : null,
-					});
-				}
-			} finally {
-				vi.useRealTimers();
-			}
 		},
 	);
+	expect(await result).toMatchObject({ outcome: "success", statusCode: 200 });
+	await expect(late).rejects.toThrow();
+});
 
-	test.serial(
-		"exhausted item timeouts charge the current host and report terminal failure",
-		async () => {
-			vi.useFakeTimers();
-			try {
-				const log = mock(() => {});
-				const item = queueItem("https://example.com/");
-				const pipeline = createPipeline({
-					eventSink: { log },
-					itemTimeoutMs: 500,
-					fetchService: {
-						fetch: async (_url, _navigation, signal) => {
-							vi.advanceTimersByTime(500);
-							signal?.throwIfAborted();
-							throw new Error("item deadline missing");
-						},
-					},
-				});
-				expect(await pipeline.process(item)).toMatchObject({
-					outcome: "failure",
-					chargedDomain: item.domain,
-					reason: expect.stringContaining("Processing timeout"),
-				});
-				expect(log).toHaveBeenCalledWith(expect.stringContaining(item.url), "error");
-			} finally {
-				vi.useRealTimers();
-			}
-		},
-	);
-
-	test.each([
-		["<main>Loading...</main>", "failure", "No usable page content"],
-		["<main>404</main>", "skip", "Soft 404 skipped"],
-		['<meta name="robots" content="noindex"><main>404</main>', "skip", "Page requested noindex"],
-	] as const)("classifies an HTML shell %s", async (content, outcome, reason) => {
-		const item = queueItem("https://example.com/");
-		const effectiveUrl = "https://example.com/landing";
-		const pipeline = createPipeline({ fetchService: htmlFetcher(effectiveUrl, content) });
-		expect(await pipeline.process(item)).toMatchObject({ outcome, reason, effectiveUrl });
-	});
-	test.each([
-		["JSON that says 404", "application/json", { kind: "json", source: "404" }, "404"],
-		[
-			"JSON that says Loading",
-			"application/json",
-			{ kind: "json", source: '"Loading"' },
-			"Loading",
-		],
-		[
-			"a scanned PDF without text",
-			"application/pdf",
-			{ kind: "pdf", bytes: pdfDocument([pdfPage("")]), release: () => {} },
-			"",
-		],
-	] as const)("%s is a page, not an HTML shell", async (_, contentType, document, mainContent) => {
-		const item = queueItem("https://example.com/");
-		const pipeline = createPipeline({
-			fetchService: htmlFetcher(item.url, "", { document, contentType }),
-		});
-		expect(await pipeline.process(item)).toMatchObject({
-			outcome: "success",
-			page: { mainContent },
-		});
-	});
-
-	test("records unsupported response types as skipped pages", async () => {
-		const eventSink = {
-			log: mock(() => undefined),
-		};
-		const pipeline = createPipeline({
-			fetchService: {
-				fetch: async () => ({
-					type: "unsupported",
-					statusCode: 200,
-					contentType: "application/x-apple-diskimage",
-				}),
-			},
-			eventSink,
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/download"));
-
-		expect(result).toMatchObject({ outcome: "skip" });
-		expect(eventSink.log).toHaveBeenCalledWith(
-			"[Crawler] Unsupported content type application/x-apple-diskimage: https://example.com/download",
-		);
-	});
-
-	test("surfaces blocked fetch reasons to the event sink", async () => {
-		const eventSink = {
-			log: mock(() => undefined),
-		};
-		const hosts = new HostSchedule(200);
-		const pipeline = createPipeline({
-			hosts,
-			fetchService: {
-				fetch: async () => ({
-					type: "blocked",
-					statusCode: 403,
-					reason: "Consent wall could not be bypassed for https://www.youtube.com/watch?v=test",
-				}),
-			},
-			eventSink,
-		});
-
-		const result = await pipeline.process(queueItem("https://www.youtube.com/watch?v=test"));
-
-		expect(hosts.getDelay("www.youtube.com")).toBe(400);
-		expect(result).toMatchObject({
-			outcome: "failure",
-			chargedDomain: "www.youtube.com",
-		});
-		expect(eventSink.log).toHaveBeenCalledWith(
-			"[Crawler] Consent wall could not be bypassed for https://www.youtube.com/watch?v=test",
-			"error",
-		);
-	});
-
-	test("XHTML responses admit discovered links through the HTML pipeline", async () => {
-		const enqueueNormalized = mock(() => true);
-		const pipeline = createPipeline({
-			queue: {
-				enqueueNormalized,
-			},
-			fetchService: htmlFetcher("https://example.com/page", "", {
-				document: {
-					kind: "html",
-					source: '<html><body><main>XHTML</main><a href="/next">Next</a></body></html>',
-					xhtml: true,
-				},
-				contentType: "application/xhtml+xml; charset=utf-8",
-				contentLength: 75,
-			}),
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/page"));
-
-		expect(enqueueNormalized).toHaveBeenCalledWith(
-			expect.objectContaining({
-				url: "https://example.com/next",
-				domain: "example.com",
-				depth: 1,
-			}),
-		);
-		expect(result).toMatchObject({
-			outcome: "success",
-			chargedDomain: "example.com",
-		});
-	});
-
-	test("aborted processing rejects before returning a late success", async () => {
-		const controller = new AbortController();
-		const pipeline = createPipeline({
-			fetchService: {
-				fetch: async (_url, _navigation, signal) => {
-					expect(signal).toBeDefined();
-					controller.abort(new Error("timeout"));
-					expect(signal?.aborted).toBe(true);
-					return fetchedHtml("<html><body><main>late</main></body></html>");
-				},
-			},
-		});
-
-		await expect(
-			pipeline.process(queueItem("https://example.com/late"), controller.signal),
-		).rejects.toThrow("timeout");
-	});
-
-	test("persists a substantial 404 error-handling guide as ordinary content", async () => {
-		const eventSink = {
-			log: mock(() => undefined),
-		};
-		const content = `<html><head><title>404 Error Handling Guide</title></head><body><main>${"Substantial error-handling guidance. ".repeat(120)}</main></body></html>`;
-		const pipeline = createPipeline({
-			fetchService: htmlFetcher("https://example.com/", content),
-			eventSink,
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/"));
-
-		if (result.outcome !== "success") throw new Error("Expected a page");
-		expect(result.eventPayload.url).toBe("https://example.com/");
-		expect(result.eventPayload).not.toHaveProperty("id");
-		expect(result).toMatchObject({
-			outcome: "success",
-			chargedDomain: "example.com",
-		});
-		expect(eventSink.log).toHaveBeenCalledWith("[Crawler] Crawled https://example.com/", "success");
-	});
-
-	test("rendered client error shells return terminal failure without page data", async () => {
-		const eventSink = {
-			log: mock(() => undefined),
-		};
-		const pipeline = createPipeline({
-			fetchService: htmlFetcher(
-				"https://example.com/crashed-app",
-				"<html><body><main>Oops! Something went wrong Application error: a client-side exception has occurred Try Again Reload Page</main></body></html>",
-				{ contentLength: 270_622 },
-			),
-			eventSink,
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/crashed-app"));
-
-		expect(result).toEqual({
-			outcome: "failure",
-			redirectUrl: null,
-			responseMs: expect.any(Number),
-			statusCode: 200,
-			reason: expect.any(String),
-			effectiveUrl: expect.any(String),
-			chargedDomain: "example.com",
-		});
-		expect(result).not.toHaveProperty("page");
-		expect(eventSink.log).toHaveBeenCalledWith(
-			"[Crawler] Client error shell detected: https://example.com/crashed-app",
-			"error",
-		);
-	});
-
-	test("noindex terminal pages count against the domain budget", async () => {
-		const pipeline = createPipeline({
-			fetchService: noIndexPage(),
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/noindex"));
-
-		expect(result).toEqual({
-			outcome: "skip",
-			discoveredLinkCount: 1,
-			redirectUrl: null,
-			responseMs: expect.any(Number),
-			statusCode: 200,
-			reason: expect.any(String),
-			effectiveUrl: expect.any(String),
-			chargedDomain: "example.com",
-		});
-	});
-
-	test("combines split mixed-case robots tags before terminal classification", async () => {
-		const enqueueNormalized = mock(() => true);
-		const pipeline = createPipeline({
-			queue: { enqueueNormalized },
-			fetchService: htmlFetcher(
-				"https://example.com/split-robots",
-				'<html><head><meta name="RoBoTs" content="NoIndex"><meta name="rObOtS" content="NoFoLlOw"></head><body><main>Split directives.</main><a href="/next">next</a></body></html>',
-			),
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/split-robots"));
-
-		expect(result).toEqual({
-			outcome: "skip",
-			discoveredLinkCount: 1,
-			redirectUrl: null,
-			responseMs: expect.any(Number),
-			statusCode: 200,
-			reason: expect.any(String),
-			effectiveUrl: expect.any(String),
-			chargedDomain: "example.com",
-		});
-		expect(result).not.toHaveProperty("page");
-		expect(enqueueNormalized).not.toHaveBeenCalled();
-	});
-
-	test("the X-Robots-Tag header counts as much as the page's own rules", async () => {
-		const enqueueNormalized = mock(() => true);
-		const process = (xRobotsTag: string) =>
-			createPipeline({
-				queue: { enqueueNormalized },
-				fetchService: htmlFetcher(
-					"https://example.com/",
-					'<main>An article</main><a href="/next">next</a>',
-					{ xRobotsTag },
-				),
-			}).process(queueItem("https://example.com/"));
-
-		expect(await process("nofollow")).toMatchObject({
-			outcome: "success",
-			page: { discoveredLinkCount: 1 },
-		});
-		expect(enqueueNormalized).not.toHaveBeenCalled();
-		expect(await process("noindex")).toMatchObject({
-			outcome: "skip",
-			reason: "Page requested noindex",
-		});
-		expect(enqueueNormalized).toHaveBeenCalledTimes(1);
-	});
-
-	test("abort during noindex link admission rejects before terminal classification", async () => {
-		const controller = new AbortController();
-		const evaluated: string[] = [];
-		const enqueueNormalized = mock(() => true);
-		const pipeline = createPipeline({
-			queue: { enqueueNormalized },
-			options: {
-				target: "https://example.com",
-				respectRobots: true,
-			},
-			fetchService: noIndexPage(),
-			robotsService: {
-				evaluateIdentity: async (identity) => {
-					evaluated.push(identity.canonicalUrl);
-					if (identity.canonicalUrl.endsWith("/next")) controller.abort(new Error("force stop"));
-					return { type: "allowed" };
-				},
-			},
-		});
-
-		await expect(
-			pipeline.process(queueItem("https://example.com/noindex"), controller.signal),
-		).rejects.toThrow("force stop");
-		expect(evaluated).toEqual(["https://example.com/noindex", "https://example.com/next"]);
-		expect(enqueueNormalized).not.toHaveBeenCalled();
-	});
-
-	test.each([
-		[false, false, 0],
-		[false, true, 1],
-		[true, false, 0],
-		[true, true, 1],
-	] as const)(
-		"external links %p and media counting %p are independent",
-		async (followExternalLinks, countMedia, expectedMedia) => {
-			const enqueueNormalized = mock(() => true);
-			const pipeline = createPipeline({
-				options: { followExternalLinks, countMedia },
-				queue: { enqueueNormalized },
-				fetchService: htmlFetcher(
-					"https://example.com/post",
-					'<main>Article</main><img src="/image.png"><a href="https://other.example/next">Other</a>',
-				),
-			});
-			const result = await pipeline.process(queueItem("https://example.com/post"));
-			expect(result).toMatchObject({
-				outcome: "success",
-				chargedDomain: "example.com",
-				page: { mediaCount: expectedMedia, discoveredLinkCount: 1 },
-			});
-			expect(enqueueNormalized).toHaveBeenCalledTimes(followExternalLinks ? 1 : 0);
-		},
-	);
-
-	test("preserves retryable active work after a graceful pause request", async () => {
-		const tryScheduleRetry = mock(() => true);
-		const item = queueItem("https://example.com/");
-		const pipeline = createPipeline({
-			options: {
-				retryLimit: 1,
-			},
-			queue: {
-				tryScheduleRetry,
-			},
-			fetchService: {
-				fetch: async () => ({
-					type: "transientFailure",
-					statusCode: 500,
-				}),
-			},
-		});
-
-		await expect(pipeline.process(item)).resolves.toEqual({
-			outcome: "rescheduled",
-		});
-		expect(tryScheduleRetry).toHaveBeenCalledWith(item, 1000, null);
-	});
-
-	test("queue refusal turns retryable fetch outcomes into terminal failures", async () => {
-		for (const type of ["rateLimited", "transientFailure"] as const) {
-			const tryScheduleRetry = mock(() => false);
-			const pipeline = createPipeline({
-				options: { retryLimit: 2 },
-				queue: { tryScheduleRetry },
-				fetchService: {
-					fetch: async () => ({ type, statusCode: type === "rateLimited" ? 429 : 500 }),
-				},
-			});
-			await expect(pipeline.process(queueItem("https://example.com/"))).resolves.toEqual({
-				outcome: "failure",
-				redirectUrl: null,
-				responseMs: expect.any(Number),
-				statusCode: type === "rateLimited" ? 429 : 500,
-				reason: expect.any(String),
-				effectiveUrl: expect.any(String),
-				chargedDomain: "example.com",
-			});
-			expect(tryScheduleRetry).toHaveBeenCalledTimes(1);
+test("a page that may not leave its document is still saved", async () => {
+	const refusals: unknown[] = [];
+	const { result } = processPage(async (url, navigation, signal) => {
+		await navigation.authorize(url, signal);
+		try {
+			await navigation.leave().authorize("https://other.example/", signal);
+		} catch (error) {
+			refusals.push(error);
 		}
+		signal?.throwIfAborted();
+		return article();
 	});
-
-	test("owns retry fallback timing for rate limits without retry-after", async () => {
-		const tryScheduleRetry = mock(() => true);
-		const hosts = new HostSchedule(200);
-		const log = mock(() => {});
-		const item = queueItem("https://example.com/", { retries: 1 });
-		const pipeline = createPipeline({
-			options: {
-				retryLimit: 2,
-			},
-			eventSink: { log },
-			hosts,
-			queue: {
-				tryScheduleRetry,
-			},
-			fetchService: {
-				fetch: async () => ({
-					type: "rateLimited",
-					statusCode: 429,
-				}),
-			},
-		});
-
-		await expect(pipeline.process(item)).resolves.toEqual({
-			outcome: "rescheduled",
-		});
-		expect(tryScheduleRetry).toHaveBeenCalledWith(item, 2000, null);
-		// The host is slowed down as much, but it did not ask to be left alone.
-		expect(hosts.getDelay("example.com")).toBe(2000);
-		expect(hosts.closedUntil("example.com")).toBe(0);
-		expect(log).toHaveBeenCalledWith(`[Crawler] Rate limited: ${item.url} — retrying in 2s`);
+	expect(await result).toMatchObject({
+		outcome: "success",
+		redirectUrl: null,
+		chargedDomain: "example.com",
 	});
+	expect(refusals).toEqual([expect.any(OutboundPolicyError)]);
+});
 
-	test("waits for timed-out attempt cleanup before handing work to the retry owner", async () => {
-		const tryScheduleRetry = mock(() => true);
-		let attemptSignal: AbortSignal | undefined;
-		const log = mock(() => {});
-		const attemptAborted = Promise.withResolvers<void>();
-		const releaseCleanup = Promise.withResolvers<void>();
-		const item = queueItem("https://example.com/stalled", { retries: 1 });
-		const pipeline = createPipeline({
-			options: {
-				retryLimit: 2,
+test.each([
+	[
+		"arrives there",
+		true,
+		{ chargedDomain: "files.example", redirectUrl: "https://files.example/setup" },
+	],
+	["stays where it is", false, { chargedDomain: "example.com", redirectUrl: null }],
+] as const)(
+	"a page that leaves for another host and %s is charged there",
+	async (_, arrives, charged) => {
+		const { result } = processPage(
+			async (url, navigation, signal) => {
+				await navigation.authorize(url, signal);
+				const departure = navigation.leave();
+				await departure.authorize("https://example.com/download", signal);
+				departure.onRedirect("https://files.example/setup");
+				await departure.authorize("https://files.example/setup", signal);
+				if (arrives) departure.onArrival();
+				return { type: "unsupported", statusCode: 200, contentType: "application/zip" };
 			},
-			queue: { tryScheduleRetry },
-			fetchService: {
-				fetch: async (_url, _navigation, signal) => {
-					attemptSignal = signal;
-					await new Promise<void>((resolve) => {
-						signal?.addEventListener("abort", () => resolve(), { once: true });
-					});
-					attemptAborted.resolve();
-					await releaseCleanup.promise;
-					signal?.throwIfAborted();
-					throw new Error("unreachable");
-				},
-			},
-			itemTimeoutMs: 5,
-			eventSink: { log },
-		});
-
-		const processing = pipeline.process(item);
-		await attemptAborted.promise;
-		expect(tryScheduleRetry).not.toHaveBeenCalled();
-		releaseCleanup.resolve();
-		await expect(processing).resolves.toEqual({ outcome: "rescheduled" });
-		expect(attemptSignal?.aborted).toBe(true);
-		expect(log).toHaveBeenCalledWith(`[Crawler] Processing timeout: ${item.url} — retrying in 2s`);
-		expect(tryScheduleRetry).toHaveBeenCalledWith(item, 2000, null);
-	});
-
-	test("classifies redirected links against the effective document while preserving requested identity", async () => {
-		const enqueueNormalized = mock(() => true);
-		const pipeline = createPipeline({
-			options: {
-				followExternalLinks: true,
-			},
-			queue: {
-				enqueueNormalized,
-			},
-			fetchService: {
-				fetch: async (_url, navigation, signal) => {
-					await navigation.authorize("https://example.com/start", signal);
-					navigation.onRedirect("https://final.example/docs/index.html");
-					await navigation.authorize("https://final.example/docs/index.html", signal);
-					return fetchedHtml(
-						'<html><main>Redirected article</main><a href="child">child</a></html>',
-						{ effectiveUrl: "https://final.example/docs/index.html" },
-					);
-				},
-			},
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/start"));
-
-		expect(enqueueNormalized).toHaveBeenCalledWith(
-			expect.objectContaining({ url: "https://final.example/docs/child" }),
+			{ options: { followExternalLinks: true } },
 		);
-		if (result.outcome !== "success") throw new Error("Expected a page");
-		expect(result.eventPayload.url).toBe("https://example.com/start");
-		expect(result.page.effectiveUrl).toBe("https://final.example/docs/index.html");
-		expect(result.redirectUrl).toBe("https://final.example/docs/index.html");
-		expect(result).toMatchObject({
-			chargedDomain: "final.example",
-		});
+		expect(await result).toMatchObject(charged);
+	},
+);
+
+/** A PDF as the fetch service hands it on, with what gives its place in memory back. */
+const fetchedPdf = (bytes: Uint8Array, release: () => void) =>
+	fetchedHtml("", {
+		document: { kind: "pdf", bytes, release },
+		contentType: "application/pdf",
+		contentLength: bytes.length,
 	});
 
-	test("a page that may not leave its document is still saved", async () => {
-		const refusals: unknown[] = [];
-		const pipeline = createPipeline({
-			fetchService: {
-				fetch: async (_url, navigation, signal) => {
-					await navigation.authorize("https://example.com/start", signal);
-					try {
-						await navigation.leave().authorize("https://other.example/", signal);
-					} catch (error) {
-						refusals.push(error);
-					}
-					signal?.throwIfAborted();
-					return fetchedHtml(`<html><main>${"An article that stays. ".repeat(20)}</main></html>`);
-				},
-			},
-		});
-		const result = await pipeline.process(queueItem("https://example.com/start"));
+test.each([
+	["a readable PDF", pdfDocument([pdfPage("Concert")]), { outcome: "success" }],
+	[
+		"a broken PDF",
+		Buffer.from("not a pdf"),
+		{ outcome: "failure", reason: "Content processing failed" },
+	],
+])("%s holds its place in memory until it is read", async (_, bytes, expected) => {
+	const release = mock(() => {});
+	const { result } = processPage(async () => fetchedPdf(bytes, release));
+	await new Promise(setImmediate);
+	expect(release).not.toHaveBeenCalled();
+	expect(await result).toMatchObject(expected);
+	expect(release).toHaveBeenCalledTimes(1);
+});
 
-		expect(refusals).toEqual([expect.any(OutboundPolicyError)]);
-		expect(result).toMatchObject({
-			outcome: "success",
-			redirectUrl: null,
-			chargedDomain: "example.com",
-		});
-	});
-
-	test.each([
-		[
-			"arrives there",
-			true,
-			{ chargedDomain: "files.example", redirectUrl: "https://files.example/setup" },
-		],
-		["stays where it is", false, { chargedDomain: "example.com", redirectUrl: null }],
-	] as const)(
-		"a page that leaves for another host and %s is charged there",
-		async (_, arrives, at) => {
-			const pipeline = createPipeline({
-				options: { followExternalLinks: true },
-				fetchService: {
-					fetch: async (_url, navigation, signal) => {
-						await navigation.authorize("https://example.com/start", signal);
-						const departure = navigation.leave();
-						await departure.authorize("https://example.com/download", signal);
-						departure.onRedirect("https://files.example/setup");
-						await departure.authorize("https://files.example/setup", signal);
-						if (arrives) departure.onArrival();
-						return { type: "unsupported", statusCode: 200, contentType: "application/zip" };
-					},
-				},
-			});
-			expect(await pipeline.process(queueItem("https://example.com/start"))).toMatchObject(at);
+test("a PDF that arrives as the crawl ends gives its place in memory back unread", async () => {
+	const crawl = new AbortController();
+	const release = mock(() => {});
+	const { result } = processPage(
+		async () => {
+			crawl.abort(new Error("Force stop requested"));
+			return fetchedPdf(Buffer.from("unused"), release);
 		},
+		{ signal: crawl.signal },
 	);
-
-	test("serializes redirects that converge on one destination delay lane", async () => {
-		const reserveTimes: number[] = [];
-		const options = createCrawlOptionsFixture({ followExternalLinks: true });
-		const state = new CrawlState(options);
-		const hosts = new HostSchedule(options.crawlDelay, {
-			onChanged: (record) => {
-				if (record.delayKey === "shared.example") reserveTimes.push(record.nextAllowedAt);
-			},
-		});
-		const sources = ["one", "two"].map((source) => queueItem(`https://${source}.example/`));
-		for (const item of sources) state.recordAdmission(item.url, item.domain);
-		const pipeline = new PagePipeline({
-			options,
-			state,
-			hosts,
-			logger: silentLogger,
-			queue: defaultQueue,
-			robotsService: defaultRobots,
-			eventSink: { log: () => {} },
-			localSeedUrl: null,
-			fetchService: {
-				fetch: async (url, navigation, signal) => {
-					await navigation.authorize(url, signal);
-					await navigation.authorize("https://shared.example/final", signal);
-					return { type: "unsupported", statusCode: 200, contentType: "application/zip" };
-				},
-			},
-		});
-
-		await Promise.all(sources.map((item) => pipeline.process(item)));
-
-		expect(reserveTimes).toHaveLength(2);
-		expect((reserveTimes[1] ?? 0) - (reserveTimes[0] ?? 0)).toBeGreaterThanOrEqual(
-			options.crawlDelay,
-		);
-	});
-
-	const reopensAt = Date.now() + 30_000;
-	test.each([
-		["far back in line", { type: "wait", waitMs: 120_000 }, undefined],
-		["at a host that is closed for a while", { type: "closed", until: reopensAt }, reopensAt],
-	] as const)(
-		"a page %s that sent nothing yet frees its job without using a retry",
-		async (_, departure, availableAt) => {
-			const item = queueItem("https://slow.example/");
-			const postpone = mock<PagePipelineQueue["postpone"]>(() => {});
-			const tryScheduleRetry = mock(() => true);
-			const pipeline = createPipeline({
-				hosts: new HostSchedule(60_000),
-				queue: { postpone, tryScheduleRetry },
-				state: { tryDispatch: () => departure },
-				fetchService: {
-					fetch: async (url, navigation, signal) => {
-						await Promise.allSettled([navigation.authorize(url, signal)]);
-						// The transport can be busy with other parts of the page, so it is told as well.
-						signal?.throwIfAborted();
-						throw new Error("The attempt went on");
-					},
-				},
-			});
-			expect(await pipeline.process(item)).toEqual({ outcome: "rescheduled" });
-			expect(postpone.mock.calls).toEqual([[item, availableAt]]);
-			expect(tryScheduleRetry).not.toHaveBeenCalled();
-		},
-	);
-
-	test("discovers links in navigation-only shells without saving an empty article", async () => {
-		const enqueueNormalized = mock(() => true);
-		const pipeline = createPipeline({
-			queue: { enqueueNormalized },
-			fetchService: htmlFetcher(
-				"https://example.com/shell",
-				`<html><body><nav><a href="/shell-link">link</a></nav><script>${"x".repeat(2000)}</script></body></html>`,
-			),
-		});
-
-		const result = await pipeline.process(queueItem("https://example.com/shell"));
-
-		expect(result).toMatchObject({
-			outcome: "skip",
-			discoveredLinkCount: 1,
-			reason: "Links only, no readable text",
-		});
-		expect(enqueueNormalized).toHaveBeenCalledWith(
-			expect.objectContaining({
-				url: "https://example.com/shell-link",
-				depth: 1,
-				parentUrl: "https://example.com/shell",
-			}),
-		);
-		expect(result).not.toHaveProperty("page");
-	});
-
-	/** A PDF as the fetch service hands it on, with what gives its place in memory back. */
-	const fetchedPdf = (bytes: Uint8Array, release: () => void) =>
-		fetchedHtml("", {
-			document: { kind: "pdf", bytes, release },
-			contentType: "application/pdf",
-			contentLength: bytes.length,
-		});
-
-	test.each([
-		["a readable PDF", pdfDocument([pdfPage("Concert")]), { outcome: "success" }],
-		[
-			"a broken PDF",
-			Buffer.from("not a pdf"),
-			{ outcome: "failure", reason: "Content processing failed" },
-		],
-	] as const)("%s holds its place in memory until it is read", async (_, bytes, expected) => {
-		const release = mock(() => undefined);
-		const pipeline = createPipeline({
-			fetchService: { fetch: async () => fetchedPdf(bytes, release) },
-		});
-
-		const pending = pipeline.process(queueItem("https://example.com/program.pdf"));
-		await Bun.sleep(0);
-		expect(release).not.toHaveBeenCalled();
-		expect(await pending).toMatchObject({ ...expected, chargedDomain: "example.com" });
-		expect(release).toHaveBeenCalledTimes(1);
-	});
-
-	test("releases PDF work when cancellation wins immediately after fetch", async () => {
-		const controller = new AbortController();
-		const release = mock(() => undefined);
-		const pipeline = createPipeline({
-			fetchService: {
-				fetch: async () => {
-					controller.abort(new Error("cancelled after PDF fetch"));
-					return fetchedPdf(Buffer.from("unused"), release);
-				},
-			},
-		});
-
-		await expect(
-			pipeline.process(queueItem("https://example.com/file.pdf"), controller.signal),
-		).rejects.toThrow("cancelled after PDF fetch");
-		expect(release).toHaveBeenCalledTimes(1);
-	});
+	await expect(result).rejects.toThrow("Force stop requested");
+	expect(release).toHaveBeenCalledTimes(1);
 });

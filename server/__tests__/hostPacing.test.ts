@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { redirect, SITE, type SiteRoutes } from "./crawlFixture.js";
+import { link, page, redirect, SITE, type SiteRoutes } from "./crawlFixture.js";
 import { startQueuedCrawl } from "./virtualCrawl.js";
 
 const OTHER = "https://other.test";
@@ -168,6 +168,62 @@ test.serial.each([
 			...others.map((path, n): [number, string] => [left[n] ?? 0, path]),
 		]);
 		expect(crawl.messages.filter((message) => message.includes("Postponed"))).toEqual([]);
+	},
+);
+
+test.serial(
+	"pages far back in the line of a slow host leave their jobs to other hosts",
+	async () => {
+		const slow = ["/a", "/b", "/c", "/d", "/e"];
+		const found = [`${OTHER}/1`, `${OTHER}/2`, `${OTHER}/3`];
+		const takingASecond = (answer: () => Response) => async () => {
+			await Bun.sleep(1000);
+			return answer();
+		};
+		await using crawl = startQueuedCrawl(
+			{
+				...pages(...slow),
+				// When the crawl hears of the delay, every job but one has a page of this host.
+				...robots("Crawl-delay: 60", 900),
+				[`${OTHER}/robots.txt`]: () => new Response("", { status: 404 }),
+				[`${OTHER}/`]: takingASecond(() => page("Other", found.map((url) => link(url)).join(" "))),
+				...Object.fromEntries(found.map((url) => [url, takingASecond(json)])),
+			},
+			[`${OTHER}/`, ...slow.map((path) => SITE + path)],
+			{ crawlDelay: 200, maxConcurrentRequests: 5 },
+		);
+		expect(await crawl.finish()).toMatchObject({ status: "completed" });
+		expect(crawl.requests.filter(([, url]) => !url.endsWith("/robots.txt"))).toEqual([
+			[0, `${OTHER}/`],
+			[900, "/a"],
+			[1000, `${OTHER}/1`],
+			[1200, `${OTHER}/2`],
+			[1400, `${OTHER}/3`],
+			...slow.slice(1).map((path, n): [number, string] => [60_900 + n * 60_000, path]),
+		]);
+		expect(crawl.results()).toEqual(noRetries(9));
+	},
+);
+
+test.serial(
+	"pages of several sites that redirect to one site arrive there one by one",
+	async () => {
+		const sources = ["https://one.test/", "https://two.test/", "https://three.test/"] as const;
+		await using crawl = startQueuedCrawl(
+			{
+				...Object.fromEntries(sources.map((url, n) => [url, () => redirect(`${SITE}/${n}`)])),
+				...pages("/0", "/1", "/2"),
+			},
+			sources,
+			{ respectRobots: false, crawlDelay: 200 },
+		);
+		expect(await crawl.finish()).toMatchObject({ counters: { successCount: 3 } });
+		expect(crawl.requests).toEqual([
+			...sources.map((url): [number, string] => [0, url]),
+			[0, "/0"],
+			[200, "/1"],
+			[400, "/2"],
+		]);
 	},
 );
 
