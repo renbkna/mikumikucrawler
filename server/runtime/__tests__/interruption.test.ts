@@ -129,6 +129,7 @@ test("the next server settles what the last one left open, and nothing that runs
 		crawlRuns.transition(status, status, { stopReason, eventSequence: 12 });
 	}
 
+	expect(await manager.stop("running", "force")).toMatchObject({ type: "not-active" });
 	const live = manager.get("live");
 	manager.recoverOrphanedActiveCrawls();
 	expect(manager.get("live")).toEqual(live);
