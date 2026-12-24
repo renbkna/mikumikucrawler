@@ -1,15 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ElementHandle, Page } from "playwright";
 import type { Logger } from "../../../config/logging.js";
-import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
+import { DYNAMIC_RENDERER_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
 import { raceAbort } from "../../../utils/abort.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import { CONSENT_WORDS, requiresStrictConsentBypass } from "../consent.js";
-import {
-	isClosedBrowserTargetError,
-	isRecoverableBrowserError,
-	MAX_RENDERED_DOM_NODES,
-} from "./browserPage.js";
+import { isClosedBrowserTargetError, isRecoverableBrowserError } from "./browserPage.js";
 
 /**
  * - none: nothing on the page asks for consent, or its text was there without a way to accept
@@ -231,7 +227,7 @@ export async function dismissConsentPrompt(
 						press,
 						pressed,
 						strict,
-						maxNodes: MAX_RENDERED_DOM_NODES,
+						maxNodes: REQUEST_CONSTANTS.MAX_HTML_NODES,
 						maxPromptChars: MAX_PROMPT_CHARS,
 						maxMarkupChars: MAX_MARKUP_CHARS,
 					});

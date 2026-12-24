@@ -12,8 +12,6 @@ import { hasReadableHtmlText } from "../PageDecisionPolicy.js";
 import type { RenderedSnapshot } from "./contracts.js";
 import type { PageLoading } from "./pageBudget.js";
 
-export const MAX_RENDERED_DOM_NODES = 50_000;
-
 /** Playwright reports these conditions only through error text; this is the one place that reads it. */
 const CLOSED_TARGET_MARKER = "Target page, context or browser has been closed";
 const TRANSIENT_BROWSER_MARKERS = [
@@ -79,7 +77,7 @@ export function waitForReadableBody(
 				try {
 					text = await page.evaluate(readVisibleText, {
 						maxChars: 2048,
-						maxNodes: MAX_RENDERED_DOM_NODES,
+						maxNodes: REQUEST_CONSTANTS.MAX_HTML_NODES,
 						exclude: MAIN_CONTENT_NOISE_SELECTOR,
 					});
 					if (!text.document.trim() && !text.shadowRoots.trim())
@@ -395,7 +393,7 @@ export async function extractRenderedSnapshot(
 				},
 				{
 					maxBytes: REQUEST_CONSTANTS.MAX_TEXT_DOCUMENT_BYTES,
-					maxNodes: MAX_RENDERED_DOM_NODES,
+					maxNodes: REQUEST_CONSTANTS.MAX_HTML_NODES,
 				},
 			),
 	});

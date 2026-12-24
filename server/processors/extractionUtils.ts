@@ -11,6 +11,7 @@ import { truncateUtf8Text, withoutLineBreakMarks } from "../../shared/text.js";
 import { normalizeCanonicalHttpUrl } from "../../shared/url.js";
 import { config } from "../config/env.js";
 import type { Logger } from "../config/logging.js";
+import { REQUEST_CONSTANTS } from "../constants.js";
 import { parseRobotsDirectives } from "../domain/crawl/PageDecisionPolicy.js";
 import type { ProcessedContent, RobotsDirectives } from "../types.js";
 import { getErrorMessage } from "../utils/helpers.js";
@@ -28,7 +29,6 @@ const FOCUSED_CONTENT =
 const BROAD_CONTENT = "article,.content";
 const SUBSTANTIAL_MAIN_CONTENT_LENGTH = 100;
 const BODY_FALLBACK_ADVANTAGE_LENGTH = 100;
-const MAX_MAIN_CONTENT_DOM_NODES = 50_000;
 const MAX_MEDIA_CANDIDATES = 1_000;
 
 type MainContentCandidateKind = "broad" | "focused";
@@ -85,8 +85,8 @@ function requireReadableSize(body: PageElement): void {
 	for (let node = rest.pop(); node; node = rest.pop()) {
 		// Charge children before allocating space to visit them, also those that are never shown.
 		discovered += node.children.length;
-		if (discovered > MAX_MAIN_CONTENT_DOM_NODES)
-			throw new Error(`HTML main-content DOM exceeds ${MAX_MAIN_CONTENT_DOM_NODES} nodes`);
+		if (discovered > REQUEST_CONSTANTS.MAX_HTML_NODES)
+			throw new Error(`HTML main-content DOM exceeds ${REQUEST_CONSTANTS.MAX_HTML_NODES} nodes`);
 		for (const child of node.children) if ("children" in child) rest.push(child);
 	}
 }

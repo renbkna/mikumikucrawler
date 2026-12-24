@@ -47,6 +47,8 @@ export const REQUEST_CONSTANTS = {
 	MAX_ROBOTS_RESPONSE_BYTES: 512 * 1024,
 	/** Maximum decoded HTML/JSON document size admitted to processing (2 MiB). */
 	MAX_TEXT_DOCUMENT_BYTES: 2 * 1024 * 1024,
+	/** Elements, texts and comments of the largest HTML page that is read, rendered or parsed. */
+	MAX_HTML_NODES: 50_000,
 } as const;
 
 /** Documents are read by worker processes, so that no document can fill the server's memory. */

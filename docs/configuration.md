@@ -31,10 +31,20 @@ page delays, robots rules and memory checks still apply.
 
 the browser closes after the last dynamic crawl. separate worker processes read
 the documents, up to two for HTML and JSON and one for PDF, so a document can
-neither hold up the server nor fill its memory. it fails when reading takes
-longer than 5 seconds, or 30 for a PDF, or when its worker reaches 512 MiB.
-HTML that grows beyond 100,000 elements or 500,000 attributes fails as well.
-workers end after 15 idle seconds and usually take 70 to 200 MiB each.
+neither hold up the server nor fill its memory. workers end after 15 idle seconds
+and usually take 70 to 200 MiB each. a document fails beyond any of these limits,
+or when its worker reaches 512 MiB:
+
+| Document | Size after decompression | Content                                              | Reading time |
+| -------- | ------------------------ | ---------------------------------------------------- | ------------ |
+| HTML     | 2 MiB                    | 50,000 nodes in the body                             | 5 seconds    |
+| JSON     | 2 MiB                    |                                                      | 5 seconds    |
+| PDF      | 50 MiB                   | 1,000 pages, 1 MiB of text in at most 200,000 pieces | 30 seconds   |
+
+each element, comment and stretch of text between tags is a node, also when that
+text is only a line break. a rendered page is measured once more as the browser
+shows it. **Issues** says "Response too large" or "Content processing failed", and
+the server log names the limit behind the second one.
 
 `MEMORY_THRESHOLD_MB` defaults to 600 MiB (350 on Render). before launching
 Chromium or opening a page, the server checks its own RSS, without workers and
@@ -79,6 +89,11 @@ of a robots.txt larger than 512 KiB, the lines in the first 512 KiB apply.
 
 a page that redirects to where robots.txt, the external links setting or a full
 hostname budget does not let the crawl go counts as skipped, like a direct link there.
+
+**Per domain** also counts the addresses that are still queued. each holds a place of its
+hostname until it ends, and a link found while all places are taken isn't queued.
+once it ends it counts for the hostname that its redirects led to. an address that
+robots.txt excludes gives its place back.
 
 page-level robots rules apply to generic directives and those addressed to
 the configured crawler. inactive templates do not supply metadata or media.

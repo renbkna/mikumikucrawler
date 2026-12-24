@@ -76,7 +76,7 @@ choose **Miku Miku Beam!** for the animated intro or **Quick launch** to go stra
 | Per domain            | 0       | 0–1,000 per hostname. Zero means unlimited.                                                      |
 | Parallel jobs         | 5       | 1–10 pages at once                                                                               |
 | Retry limit           | 3       | 0–5 retries per page for retryable failures                                                      |
-| Page delay            | 1 s     | 200–10,000 ms between page dispatches to the same hostname                                       |
+| Page delay            | 1 s     | 200–10,000 ms between document requests to the same hostname, redirects included                 |
 | Render JavaScript     | On      | Use Playwright with Chromium for dynamic pages                                                   |
 | Respect robots.txt    | On      | Check exclusions and crawl delays. If rules are unavailable, the crawler logs why and continues. |
 | Skip original source  | Off     | Omit original HTML and JSON while keeping extracted text for search and JSON export              |
