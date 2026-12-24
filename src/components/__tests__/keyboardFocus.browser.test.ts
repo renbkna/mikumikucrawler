@@ -261,3 +261,22 @@ test("a crawl that ends by itself takes the focus from Pause to the heading", as
 		expect(await focused(page)).toBe(TARGET);
 	});
 });
+
+test("a control that goes away when it is pressed gives the focus to the heading", async () => {
+	await withMonitor(async (page) => {
+		// The launch button with music. Reduced motion leaves its intro out.
+		const field = page.getByLabel("Target URL");
+		await field.fill(TARGET);
+		await field.press("Enter");
+		const music = button(page, "Stop music");
+		await music.press("Enter");
+		await music.waitFor({ state: "detached" });
+		expect(await focused(page), "Stop music").toBe(TARGET);
+
+		await page.evaluate("addPage('');settle('completed');document.activeElement.blur()");
+		const dismiss = button(page, "Dismiss notification");
+		await dismiss.press("Enter");
+		await dismiss.waitFor({ state: "detached" });
+		expect(await focused(page), "Dismiss notification").toBe(TARGET);
+	});
+});

@@ -103,6 +103,7 @@ export default function App() {
 						<button
 							type="button"
 							className="icon-btn"
+							ref={handOver}
 							onClick={beam.skip}
 							aria-label="Stop music"
 							title="Stop music"
@@ -392,7 +393,12 @@ export default function App() {
 					</footer>
 				</>
 			)}
-			<ToastRegion toasts={toasts} visible={!dialog && !beam.cue} onDismiss={dismissToast} />
+			<ToastRegion
+				toasts={toasts}
+				visible={!dialog && !beam.cue}
+				onDismiss={dismissToast}
+				fallback={heading}
+			/>
 			{beam.cue && (
 				<TheatreOverlay beam={beam} canPause={crawl.canPause} pause={crawl.pauseCrawl} />
 			)}

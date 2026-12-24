@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { TOAST_DEFAULTS } from "../constants";
 import type { Toast } from "../types";
 
@@ -118,10 +118,12 @@ interface ToastRegionProps {
 	/** False while a modal dialog or the launch sequence covers the page; toasts wait, paused, until it is shown. */
 	visible: boolean;
 	onDismiss: (id: number) => void;
+	/** Takes the focus of the last toast when it cannot go back to where it came from. */
+	fallback: RefObject<HTMLElement | null>;
 }
 
 /** The one place notifications appear: a named region screen-reader users can find and revisit. */
-export function ToastRegion({ toasts, visible, onDismiss }: Readonly<ToastRegionProps>) {
+export function ToastRegion({ toasts, visible, onDismiss, fallback }: Readonly<ToastRegionProps>) {
 	const returnFocusRef = useRef<HTMLElement | null>(null);
 	// The ref decides what is announced; the state mirrors it for the fallback live region.
 	const announcedRef = useRef(new Set<number>());
@@ -149,17 +151,23 @@ export function ToastRegion({ toasts, visible, onDismiss }: Readonly<ToastRegion
 		if (changed) setAnnouncedIds(new Set(announcedRef.current));
 	}, [toasts, visible]);
 
-	const closeFocused = useCallback((toastElement: HTMLElement) => {
-		if (!toastElement.contains(document.activeElement)) return;
-		// Toasts already leaving are inert; prefer the next remaining toast, then the previous one.
-		const siblings = [...(toastElement.parentElement?.children ?? [])].filter(
-			(element) => element === toastElement || !(element as HTMLElement).inert,
-		);
-		const index = siblings.indexOf(toastElement);
-		const neighbour = siblings[index + 1] ?? siblings[index - 1];
-		const next = neighbour?.querySelector("button") ?? returnFocusRef.current;
-		next?.focus();
-	}, []);
+	const closeFocused = useCallback(
+		(toastElement: HTMLElement) => {
+			const hasFocus = () => toastElement.contains(document.activeElement);
+			if (!hasFocus()) return;
+			// Toasts already leaving are inert; prefer the next remaining toast, then the previous one.
+			const siblings = [...(toastElement.parentElement?.children ?? [])].filter(
+				(element) => element === toastElement || !(element as HTMLElement).inert,
+			);
+			const index = siblings.indexOf(toastElement);
+			const neighbour = siblings[index + 1] ?? siblings[index - 1];
+			const next = neighbour?.querySelector("button") ?? returnFocusRef.current;
+			next?.focus();
+			// It came from no element, or from one that has gone or is disabled by now.
+			if (hasFocus()) fallback.current?.focus({ preventScroll: true });
+		},
+		[fallback],
+	);
 
 	return (
 		<section

@@ -17,9 +17,12 @@ const root = createRoot(document.getElementById('root'));
 window.toasts = [];
 window.visible = true;
 window.announced = [];
+window.opener = true;
+const fallback = React.createRef();
 window.render = () => flushSync(() => root.render(h(React.Fragment, null,
-  h('button', {id: 'before'}, 'before'),
-  h(ToastRegion, {toasts: window.toasts, visible: window.visible, onDismiss: (id) => {
+  h('h1', {id: 'fallback', tabIndex: -1, ref: fallback}, 'Page'),
+  window.opener && h('button', {id: 'before'}, 'before'),
+  h(ToastRegion, {toasts: window.toasts, visible: window.visible, fallback, onDismiss: (id) => {
     window.toasts = window.toasts.filter((t) => t.id !== id);
     window.render();
   }}))));
@@ -175,6 +178,26 @@ test("closing the focused toast moves focus to the next toast, then back", async
 		await page.keyboard.press("Enter");
 		expect(await page.evaluate("document.activeElement.id"), "the leaving toast is skipped").toBe(
 			"before",
+		);
+	});
+});
+
+test("the focus of a closed toast has somewhere to go when it cannot go back", async () => {
+	await withToasts({ ariaNotify: true }, async (page) => {
+		const dismiss = page.getByRole("button", { name: "Dismiss notification" });
+		// As when Shift+Tab enters the page at its end.
+		await page.evaluate("add(1, 'First')");
+		await dismiss.press("Enter");
+		expect(await page.evaluate("document.activeElement.id"), "from nowhere").toBe("fallback");
+		await page.clock.runFor(400);
+
+		await page.evaluate("add(2, 'Second')");
+		await page.locator("#before").focus();
+		await page.keyboard.press("Tab");
+		await page.evaluate("opener = false; render()");
+		await dismiss.press("Enter");
+		expect(await page.evaluate("document.activeElement.id"), "from a button that has gone").toBe(
+			"fallback",
 		);
 	});
 });
