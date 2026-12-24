@@ -4,6 +4,7 @@ import {
 	link,
 	page,
 	renderOnce,
+	SITE,
 	settled,
 	startScenario,
 	storedPaths,
@@ -108,6 +109,37 @@ test("links inside shadow roots are followed", async () => {
 	await settled(storage, id, "completed", 25_000);
 	expect(storedPaths(storage, id)).toEqual(["/", "/leek"]);
 });
+
+test.each([
+	["header", "open", "<b>Leek Shop</b><button>Log in</button>"],
+	["cookie note", "closed", "<p>We use cookies to improve this site.</p><button>Close</button>"],
+])(
+	"a %s in a shadow root does not pass for the article that is still loading",
+	async (_, mode, content) => {
+		await using scenario = startScenario({
+			"/": () =>
+				html(`<shop-part></shop-part><div id="app"></div>
+				<script>
+					document.querySelector("shop-part").attachShadow({ mode: "${mode}" }).innerHTML = "${content}";
+					fetch("/article").then((response) => response.text()).then((article) => {
+						document.querySelector("#app").innerHTML = "<main>" + article + "</main>";
+					});
+				</script>`),
+			"/article": async () => {
+				await Bun.sleep(600);
+				return new Response(`<h1>Leek soup</h1><p>Cut three leeks.</p>${link("/more")}`);
+			},
+			"/more": () => page("More", "Onion soup."),
+		});
+		const { manager, storage } = scenario;
+		const id = crypto.randomUUID();
+		manager.create(id, crawlOptions({ dynamic: true, respectRobots: false }));
+		await settled(storage, id, "completed", 25_000);
+		expect(storedPaths(storage, id)).toEqual(["/", "/more"]);
+		const saved = Array.from(storage.repos.pages.iterateForExport(id));
+		expect(saved.find(({ url }) => url === `${SITE}/`)?.content).toContain("Cut three leeks.");
+	},
+);
 
 test("an app that mounts in a shadow root is saved as soon as its text is there", async () => {
 	const { result, text } = await renderOnce({

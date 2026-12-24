@@ -170,6 +170,23 @@ function createRoute(input: {
 	return { route, calls };
 }
 
+/** Runs `work` on a clock that jumps to the next timer whenever the work waits for one. */
+async function onVirtualClock(work: () => Promise<unknown>): Promise<void> {
+	vi.useFakeTimers();
+	try {
+		let done = false;
+		const finished = work().finally(() => (done = true));
+		for (;;) {
+			await eventLoopTurn();
+			if (done) break;
+			if (vi.getTimerCount() > 0) vi.advanceTimersToNextTimer();
+		}
+		await finished;
+	} finally {
+		vi.useRealTimers();
+	}
+}
+
 describe("dynamic renderer network contract", () => {
 	test("leaves process lifecycle ownership with the server runtime", async () => {
 		const listenerCounts = {
@@ -263,13 +280,15 @@ describe("dynamic renderer network contract", () => {
 		["characters", { maxChars: 12, maxNodes: 100 }, "abcdefghijkl"],
 		["nodes", { maxChars: 100, maxNodes: 3 }, "abcdefghijklmnop"],
 	])("a readiness sample stops at its limit of %s", (_, limits, sample) => {
+		const getRootNode = () => document;
 		const documentElement = {
 			nodeType: 1,
 			childNodes: [
-				{ nodeType: 3, nodeValue: "abcdefgh" },
-				{ nodeType: 3, nodeValue: "ijklmnop" },
+				{ nodeType: 3, nodeValue: "abcdefgh", getRootNode },
+				{ nodeType: 3, nodeValue: "ijklmnop", getRootNode },
 				{
 					nodeType: 3,
+					getRootNode,
 					get nodeValue() {
 						throw new Error("must not be read");
 					},
@@ -278,16 +297,17 @@ describe("dynamic renderer network contract", () => {
 			matches: () => false,
 			checkVisibility: () => true,
 		};
+		const document = { documentElement, body: {} };
 		const text = runInNewContext(
 			`(${readVisibleText.toString()})(${JSON.stringify({ ...limits, exclude: "nav" })})`,
 			{
-				document: { documentElement, body: {} },
+				document,
 				getComputedStyle: () => ({ display: "block", visibility: "visible" }),
 				HTMLSlotElement: class {},
 				Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
 			},
 		);
-		expect(text).toBe(sample);
+		expect(text).toEqual({ document: sample, shadowRoots: "" });
 	});
 
 	test("retires the page and settles evaluation before an abort escapes", async () => {
@@ -316,10 +336,32 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("a readable initial document needs only one readiness sample", async () => {
-		const evaluate = mock(async () => "Already rendered");
-		await waitForReadableBody({ evaluate } as unknown as Page, "navigation");
+		const evaluate = mock(async () => ({ document: "Already rendered", shadowRoots: "Menu" }));
+		const loading = { idleSince: () => undefined };
+		await waitForReadableBody({ evaluate } as unknown as Page, loading, "navigation");
 		expect(evaluate).toHaveBeenCalledTimes(1);
 	});
+
+	test.serial(
+		"a page whose text is all in shadow roots is ready once nothing was loading for a while",
+		() =>
+			onVirtualClock(async () => {
+				const evaluate = async () => ({ document: "", shadowRoots: "Leek Shop" });
+				const admission = createDynamicSubrequestAdmission();
+				const script = admission.open();
+				// What the script asks for once it ran is answered between two samples.
+				setTimeout(() => {
+					script[Symbol.dispose]();
+					setTimeout(() => {
+						const article = admission.open();
+						setTimeout(() => article[Symbol.dispose](), 40);
+					}, 230);
+				}, 1_010);
+				const startedAt = performance.now();
+				await waitForReadableBody({ evaluate } as unknown as Page, admission, "navigation");
+				expect(performance.now() - startedAt).toBe(1_600);
+			}),
+	);
 
 	test.each(["snapshot", "readiness"] as const)(
 		"an aborted %s ends once its page is closed, even if Playwright never settles it",
@@ -337,7 +379,7 @@ describe("dynamic renderer network contract", () => {
 			const operation =
 				step === "snapshot"
 					? extractRenderedSnapshot(page, controller.signal)
-					: waitForReadableBody(page, "navigation", controller.signal);
+					: waitForReadableBody(page, { idleSince: () => 0 }, "navigation", controller.signal);
 			await evaluationStarted.promise;
 			controller.abort(new Error("item deadline"));
 
@@ -1078,23 +1120,6 @@ describe("dynamic renderer network contract", () => {
 		await following;
 	});
 
-	/** Runs `work` on a clock that jumps to the next timer whenever the work waits for one. */
-	async function onVirtualClock(work: () => Promise<unknown>): Promise<void> {
-		vi.useFakeTimers();
-		try {
-			let done = false;
-			const finished = work().finally(() => (done = true));
-			for (;;) {
-				await eventLoopTurn();
-				if (done) break;
-				if (vi.getTimerCount() > 0) vi.advanceTimersToNextTimer();
-			}
-			await finished;
-		} finally {
-			vi.useRealTimers();
-		}
-	}
-
 	test.serial("spaces requests to one host and leaves other hosts alone", () =>
 		onVirtualClock(async () => {
 			const admission = createDynamicSubrequestAdmission({ delayMs: 20 });
@@ -1513,8 +1538,9 @@ const songSnapshot = {
 /** Which step of a render asks the page, told by the limits it sends along. */
 const stepOf = (limits: object) =>
 	"maxBytes" in limits ? "snapshot" : "words" in limits ? "consent" : "readiness";
+const readable = (text: string) => ({ document: text, shadowRoots: "" });
 /** What an ordinary page answers in each step. */
-const pageAnswers = { snapshot: songSnapshot, consent: "none", readiness: "Music" };
+const pageAnswers = { snapshot: songSnapshot, consent: "none", readiness: readable("Music") };
 
 // Exercise the real renderer and route handler. Only the Playwright page and transport are simulated.
 async function routedRenderer(httpClient: HttpClient) {
@@ -1727,7 +1753,7 @@ test("an unresolved strict consent wall is reported using the routed destination
 	page.goto.mockImplementationOnce(async () => route(finalUrl));
 	page.evaluate.mockImplementation(async (_cb, limits) => {
 		if (stepOf(limits) === "consent") throw new Error("control not actionable");
-		return "Before you continue";
+		return readable("Before you continue");
 	});
 	try {
 		expect(await renderer.render(songUrl, unrestrictedNavigation)).toEqual({
@@ -1851,7 +1877,7 @@ test.each(["refused", "failed"] as const)(
 		page.evaluate.mockImplementationOnce(async () => {
 			await route("https://example.com/out");
 			await redirect("https://example.com/next");
-			return "Music";
+			return pageAnswers.readiness;
 		});
 		const statuses: number[] = [];
 		const onArrival = mock(() => {});
@@ -1896,7 +1922,7 @@ test.serial(
 					await route("https://example.com/after");
 					vi.advanceTimersByTime(3900);
 				}
-				return "Music";
+				return pageAnswers.readiness;
 			}
 			return "press" in limits && limits.press ? "prompt" : "none";
 		});

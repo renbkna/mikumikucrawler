@@ -24,6 +24,7 @@ import type {
 	DynamicRenderAttempt,
 } from "./rendering/contracts.js";
 import { MainDocument } from "./rendering/mainDocument.js";
+import type { PageLoading } from "./rendering/pageBudget.js";
 import {
 	configurePinnedBrowserPage,
 	createDynamicBrowserContextOptions,
@@ -187,12 +188,13 @@ export class DynamicRenderer implements CrawlRenderer {
 			using _closeOnAbort = onAbort(signal, () => {
 				abortCleanup ??= this.closePageSafely(page);
 			});
+			let loading: PageLoading;
 			{
 				using _loading = clock;
 				using _stopNavigation = onAbort(clock.signal, () => {
 					abortCleanup ??= this.closePageSafely(page);
 				});
-				await configurePinnedBrowserPage(page, {
+				loading = await configurePinnedBrowserPage(page, {
 					httpClient: this.httpClient,
 					signal: clock.signal,
 					lifetime: lifetime.signal,
@@ -219,7 +221,7 @@ export class DynamicRenderer implements CrawlRenderer {
 				clock.signal.throwIfAborted();
 			}
 
-			await waitForReadableBody(page, "navigation", signal);
+			await waitForReadableBody(page, loading, "navigation", signal);
 			const readinessOutcome = routeOutcome();
 			if (readinessOutcome) return readinessOutcome;
 
@@ -232,7 +234,7 @@ export class DynamicRenderer implements CrawlRenderer {
 			const consentOutcome = routeOutcome();
 			if (consentOutcome) return consentOutcome;
 			if (consent === "dismissed") {
-				await waitForReadableBody(page, "consent", signal);
+				await waitForReadableBody(page, loading, "consent", signal);
 				const reloadOutcome = routeOutcome();
 				if (reloadOutcome) return reloadOutcome;
 			}

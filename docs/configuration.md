@@ -46,6 +46,8 @@ browser and the workers.
 with JavaScript rendering on, Chromium can proceed immediately if the page is
 readable. on initially empty pages or after dismissing a consent prompt, it
 waits up to four seconds for visible text to stay stable for 300 ms.
+text that only web components show may be a header or a cookie note, so nothing
+may be loading during those 300 ms either.
 a stable navigation menu can finish that wait early when there’s no loading
 indicator or empty main region. its links can be followed without saving
 the menu as an article. a loading label alone doesn't count as readable text. HTML with

@@ -84,6 +84,8 @@ export function createDynamicSubrequestAdmission({
 	const page = new WorkPermitPool(perPage);
 	const sites = new Map<string, WorkPermitPool>();
 	const nextAllowedAt = new Map<string, number>();
+	const openTurns = new Set<SubrequestTurn>();
+	let idleSince = 0;
 
 	const waitForHost = async (hostname: string, signal?: AbortSignal) => {
 		const now = Date.now();
@@ -95,7 +97,7 @@ export function createDynamicSubrequestAdmission({
 	return {
 		open(): SubrequestTurn {
 			let place: { site?: string; leave: WorkLease } = { leave() {} };
-			return {
+			const turn: SubrequestTurn = {
 				async leaveFor(url, signal) {
 					const hostname = normalizeHostname(new URL(url).hostname);
 					// Addresses and names such as "localhost" have no registrable domain.
@@ -119,10 +121,22 @@ export function createDynamicSubrequestAdmission({
 					}
 					await waitForHost(hostname, signal);
 				},
-				[Symbol.dispose]: () => place.leave(),
+				[Symbol.dispose]() {
+					place.leave();
+					if (openTurns.delete(turn)) idleSince = performance.now();
+				},
 			};
+			openTurns.add(turn);
+			return turn;
 		},
+		idleSince: () => (openTurns.size ? undefined : idleSince),
 	};
+}
+
+/** What a page still loads after its document. */
+export interface PageLoading {
+	/** When the page got its last answer, on the clock of `performance`. Undefined while it waits. */
+	idleSince(): number | undefined;
 }
 
 export type DynamicSubrequestAdmission = ReturnType<typeof createDynamicSubrequestAdmission>;

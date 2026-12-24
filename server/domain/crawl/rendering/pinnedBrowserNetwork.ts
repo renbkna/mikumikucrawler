@@ -4,7 +4,7 @@ import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import type { MainDocument, MainNavigation } from "./mainDocument.js";
 import { attachOpenShadowRoots } from "./openShadowRoots.js";
-import { createDynamicSubrequestAdmission } from "./pageBudget.js";
+import { createDynamicSubrequestAdmission, type PageLoading } from "./pageBudget.js";
 import { type PausedRoute, pausedByPlaywright, routeRedirectedDocuments } from "./pausedRoute.js";
 import { fulfillRouteWithPinnedHttpClient, type PageRequestContext } from "./routeAnswer.js";
 
@@ -84,7 +84,7 @@ export interface PinnedBrowserPageOptions
 export async function configurePinnedBrowserPage(
 	page: Page,
 	{ main, logger, ...options }: PinnedBrowserPageOptions,
-): Promise<void> {
+): Promise<PageLoading> {
 	const { httpClient, signal, lifetime } = options;
 	const context = page.context();
 	const mainFrame = page.mainFrame();
@@ -140,4 +140,5 @@ export async function configurePinnedBrowserPage(
 	await routeRedirectedDocuments(page, (route) =>
 		settle(route, answerDocument(route, main.navigation)),
 	);
+	return subrequests;
 }

@@ -10,6 +10,7 @@ import { onAbort, raceAbort } from "../../../utils/abort.js";
 import { OperationTimeoutError, runWithTimeout } from "../../../utils/timeout.js";
 import { hasReadableHtmlText } from "../PageDecisionPolicy.js";
 import type { RenderedSnapshot } from "./contracts.js";
+import type { PageLoading } from "./pageBudget.js";
 
 export const MAX_RENDERED_DOM_NODES = 50_000;
 
@@ -51,8 +52,11 @@ export function isDocumentLoaded(page: Page): Promise<boolean> {
 
 // An app shell can paint controls before it fills in the content. Already readable
 // pages pass immediately. After a blank or a consent action, sample until stable.
+// Text that only shadow roots show may be a header, a chat button or a cookie note,
+// so it must stay the same while nothing is loading either.
 export function waitForReadableBody(
 	page: Page,
+	loading: PageLoading,
 	stage: "navigation" | "consent",
 	signal?: AbortSignal,
 ) {
@@ -70,17 +74,15 @@ export function waitForReadableBody(
 			let changedAt = 0;
 			while (performance.now() < deadline) {
 				operationSignal.throwIfAborted();
-				let text = "";
+				let text: VisibleText = { document: "", shadowRoots: "" };
 				let navigation = "";
 				try {
-					text = (
-						await page.evaluate(readVisibleText, {
-							maxChars: 2048,
-							maxNodes: MAX_RENDERED_DOM_NODES,
-							exclude: MAIN_CONTENT_NOISE_SELECTOR,
-						})
-					).trim();
-					if (!text)
+					text = await page.evaluate(readVisibleText, {
+						maxChars: 2048,
+						maxNodes: MAX_RENDERED_DOM_NODES,
+						exclude: MAIN_CONTENT_NOISE_SELECTOR,
+					});
+					if (!text.document.trim() && !text.shadowRoots.trim())
 						navigation = await page.evaluate(readNavigationSample, {
 							selector: NAVIGATION_SELECTOR,
 							limit: MAX_EXTRACTED_LINKS_PER_PAGE,
@@ -89,13 +91,21 @@ export function waitForReadableBody(
 					// A navigation can replace the execution context between samples.
 					if (isClosedBrowserTargetError(error) || !isRecoverableBrowserError(error)) throw error;
 				}
-				if (!hasReadableHtmlText(text)) text = "";
-				if (text && previous === undefined && stage === "navigation") return;
-				const sample = text ? `text:${text}` : navigation ? `links:${navigation}` : "";
+				const inDocument = hasReadableHtmlText(text.document);
+				const inShadowRoots = !inDocument && hasReadableHtmlText(text.shadowRoots);
+				if (inDocument && previous === undefined && stage === "navigation") return;
+				let sample = navigation && `links:${navigation}`;
+				if (inDocument) sample = `text:${text.document}`;
+				else if (inShadowRoots) sample = `shadow roots:${text.shadowRoots}`;
+				const now = performance.now();
 				if (sample !== previous) {
 					previous = sample;
-					changedAt = performance.now();
-				} else if (sample && performance.now() - changedAt >= 300) return;
+					changedAt = now;
+				}
+				const settledAt = inShadowRoots
+					? Math.max(changedAt, loading.idleSince() ?? now)
+					: changedAt;
+				if (sample && now - settledAt >= 300) return;
 				// The final snapshot and normal content checks decide empty or changing pages.
 				if (performance.now() + pollMs >= deadline) return;
 				await sleep(pollMs, undefined, { signal: operationSignal });
@@ -130,19 +140,25 @@ function readNavigationSample({ selector, limit }: { selector: string; limit: nu
 	return links.length ? JSON.stringify(links) : "";
 }
 
+/** Joined as in DOM textContent. Text of the document that a shadow root shows is the document's. */
+interface VisibleText {
+	document: string;
+	shadowRoots: string;
+}
+
 /**
- * The start of the text a reader sees, joined as in DOM textContent. Runs in the page. An element
- * shows its shadow root instead of its children, and a slot in there shows the children it is given.
+ * The start of the text a reader sees. Runs in the page. An element shows its shadow root instead
+ * of its children, and a slot in there shows the children it is given.
  */
 export function readVisibleText(options: {
 	maxChars: number;
 	maxNodes: number;
 	exclude: string;
-}): string {
+}): VisibleText {
 	const root = document.documentElement;
-	if (!document.body || document.readyState === "loading") return "";
+	const text: VisibleText = { document: "", shadowRoots: "" };
+	if (!document.body || document.readyState === "loading") return text;
 
-	let text = "";
 	let visitedNodes = 0;
 	const open: { element: Element; nodes: ArrayLike<Node>; next: number }[] = [
 		{ element: root, nodes: [root], next: 0 },
@@ -154,10 +170,11 @@ export function readVisibleText(options: {
 			continue;
 		}
 		visitedNodes += 1;
-		if (visitedNodes > options.maxNodes || text.length >= options.maxChars) break;
+		if (visitedNodes > options.maxNodes || text.document.length >= options.maxChars) break;
 		if (node.nodeType === Node.TEXT_NODE && node.nodeValue) {
-			if (getComputedStyle(current.element).visibility === "visible")
-				text += node.nodeValue.slice(0, options.maxChars - text.length);
+			if (getComputedStyle(current.element).visibility !== "visible") continue;
+			const tree = node.getRootNode() === document ? "document" : "shadowRoots";
+			text[tree] += node.nodeValue.slice(0, options.maxChars - text[tree].length);
 		} else if (node.nodeType === Node.ELEMENT_NODE) {
 			const element = node as Element;
 			if (
