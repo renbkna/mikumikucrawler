@@ -4,12 +4,12 @@ import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type BrowserContextOptions, chromium } from "playwright";
-import { htmlDocumentResponse, silentLogger } from "../../../__tests__/runtimeFixture.js";
-import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
-import { DynamicRenderer } from "../DynamicRenderer.js";
-import { BrowserHost } from "../rendering/BrowserHost.js";
-import { createDynamicBrowserContextOptions } from "../rendering/pinnedBrowserNetwork.js";
-import { unrestrictedNavigation } from "./fetchFixture.js";
+import { unrestrictedNavigation } from "../domain/crawl/__tests__/fetchFixture.js";
+import { DynamicRenderer } from "../domain/crawl/DynamicRenderer.js";
+import { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
+import { createDynamicBrowserContextOptions } from "../domain/crawl/rendering/pinnedBrowserNetwork.js";
+import { OutboundPolicyError } from "../outbound/HttpClient.js";
+import { htmlDocumentResponse, silentLogger } from "./runtimeFixture.js";
 
 // Launching Chromium alone can pass Bun's 5 s default on a loaded machine.
 setDefaultTimeout(30_000);
