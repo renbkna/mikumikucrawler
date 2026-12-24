@@ -98,6 +98,21 @@ test("a launch and a resume read the saved crawl once, when their stream has ope
 	});
 });
 
+test("a crawl whose stream neither opens nor fails is read again every five seconds", async () => {
+	await withController(async (page) => {
+		await page.clock.install();
+		await startCrawl(page);
+		await page.waitForFunction("c.runPhase === 'running'");
+		for (const saved of [1, 2]) {
+			await page.evaluate(`savedPages = ${saved}`);
+			await page.clock.runFor(5_000);
+			await page.waitForFunction(`c.storedPageCount === ${saved}`);
+			expect(await page.evaluate("snapshotCalls.length")).toBe(saved);
+		}
+		expect(await page.evaluate("c.connectionState")).toBe("connecting");
+	});
+});
+
 test("a crawl that ends is never shown running without its connection", async () => {
 	const finish = Promise.withResolvers<void>();
 	const routes = {
