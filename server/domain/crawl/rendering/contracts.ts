@@ -1,6 +1,8 @@
 export interface RenderedSnapshot {
 	content: string;
 	analysisHtml?: string;
+	/** Whether both are written in XML syntax. An XHTML page with shadow roots is written as HTML. */
+	xhtml: boolean;
 	effectiveUrl: string;
 }
 

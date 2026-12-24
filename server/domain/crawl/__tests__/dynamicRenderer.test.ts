@@ -213,6 +213,7 @@ describe("dynamic renderer network contract", () => {
 	test("captures rendered content and effective URL in one document observation", async () => {
 		const snapshot = {
 			content: "<html><title>Final document</title></html>",
+			xhtml: false,
 			effectiveUrl: "https://www.youtube.com/shorts/final-id",
 		};
 		const evaluate = mock(async (_callback: unknown, _limits: object) => snapshot);
@@ -1553,6 +1554,7 @@ test("a replacement browser waits for the retired launch and its asynchronous cl
 const songUrl = "https://example.com/song";
 const songSnapshot = {
 	content: "<main>Music</main>",
+	xhtml: true,
 	effectiveUrl: `${songUrl}#lyrics`,
 };
 
