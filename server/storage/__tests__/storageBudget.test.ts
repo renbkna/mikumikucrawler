@@ -257,8 +257,12 @@ test("a crawl reserves 8 MiB for each page unless told otherwise", () => {
 test("a page that would take the database past its limit is refused as a whole", () => {
 	const { crawlRuns, pages } = storage.repos;
 	const { id: crawlId, target: url } = crawlRuns.createRun("large", createCrawlOptionsFixture());
-	const maxBytes = storage.budget.usage().usedBytes + 10.5 * PAGE_BYTES;
+	const { usedBytes } = storage.budget.usage();
+	const maxBytes = usedBytes + 10.5 * PAGE_BYTES;
 	new DurableStorageBudget(db, { maxBytes });
+	expect(db.query("PRAGMA max_page_count").get()).toEqual({
+		max_page_count: usedBytes / PAGE_BYTES + 10,
+	});
 
 	const save = (bytes: number) =>
 		persistPageFixture(storage, { crawlId, url, mainContent: "x".repeat(bytes) });
