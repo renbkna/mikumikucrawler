@@ -1,6 +1,7 @@
 import type { PageContentResponse } from "../../shared/contracts/index.js";
 import { isPageContentResponse } from "../../shared/contracts/index.js";
 import { api } from "./client";
+import { aboutCrawl } from "./missingCrawls";
 import { createRequestSignal } from "./requestLifetime";
 import { type ApiResult, requestApi } from "./result";
 
@@ -12,7 +13,7 @@ export function getPageContent(
 	signal?: AbortSignal,
 ): Promise<ApiResult<PageContentResponse>> {
 	const requestSignal = createRequestSignal(signal, PAGE_CONTENT_REQUEST_TIMEOUT_MS);
-	return requestApi(
+	const request = requestApi(
 		() =>
 			api.api
 				.crawls({ id: crawlId })
@@ -24,4 +25,5 @@ export function getPageContent(
 			failureMessage: "Failed to load",
 		},
 	);
+	return aboutCrawl(crawlId, request);
 }

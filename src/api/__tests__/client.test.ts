@@ -13,6 +13,7 @@ import {
 	subscribeToCrawlEvents,
 } from "../crawls";
 import { getApiErrorMessage } from "../errors";
+import { onCrawlMissing } from "../missingCrawls";
 import { getPageContent } from "../pages";
 import { searchStoredPages } from "../search";
 
@@ -329,6 +330,30 @@ describe("API client", () => {
 			expect(await send()).toStrictEqual({ ok: false, error: body.error, status });
 		}
 	});
+
+	test.each(requests.filter(([name]) => !["create", "saved list", "deletion"].includes(name)))(
+		"a %s request passes on that the API does not have its crawl, and no other failure",
+		async (_, send) => {
+			const heard = mock((_crawlId: string, _reason: string) => {});
+			const stopListening = onCrawlMissing(heard);
+			for (const other of [
+				Response.json({ error: "Page not found for crawl" }, { status: 404 }),
+				Response.json({ error: "Not Found" }, { status: 404 }),
+				new Response("404 page not found", { status: 404 }),
+				Response.json({ error: "Crawl is already running" }, { status: 409 }),
+			]) {
+				respondWith(other);
+				await send();
+			}
+			expect(heard).not.toHaveBeenCalled();
+			respondWith(Response.json({ error: "Crawl not found" }, { status: 404 }));
+			await send();
+			expect(heard.mock.calls).toEqual([[id, "Crawl not found"]]);
+			stopListening();
+			await send();
+			expect(heard).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	// A caller may only read an answer of the API from `status`: a request that got none can still have been accepted.
 	test.each(requests)(

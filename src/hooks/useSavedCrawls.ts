@@ -6,6 +6,7 @@ import {
 	listResumableCrawls,
 	resumeCrawl as resumeCrawlRequest,
 } from "../api/crawls";
+import { isCrawlMissing } from "../api/missingCrawls";
 import { isActiveRunPhase, isSavedMutation } from "./crawlControllerState";
 import type { useCrawlCommands } from "./useCrawlCommands";
 
@@ -86,7 +87,8 @@ export function useSavedCrawls(
 					const alreadyResumed = status === 409 && unansweredResumes.current.has(sessionId);
 					if (!rejected || alreadyResumed) {
 						const recovery = await getCrawlRecoverySnapshot(sessionId, signal);
-						if (recovery.ok || recovery.status === 404) unansweredResumes.current.delete(sessionId);
+						if (recovery.ok || isCrawlMissing(recovery))
+							unansweredResumes.current.delete(sessionId);
 						else unansweredResumes.current.add(sessionId);
 						return recovery.ok && !isResumableCrawlStatus(recovery.data.crawl.status)
 							? recovery
@@ -94,8 +96,6 @@ export function useSavedCrawls(
 					}
 					// An explicit rejection cannot establish a new selection. Another client
 					// may have changed the currently displayed run, so refresh it in place.
-					if (status === 404)
-						dispatch({ type: "crawlMissing", crawlId: sessionId, reason: result.error });
 					if (status === 409) {
 						dispatch({ type: "resumableSessionUnavailable", sessionId });
 						if (stateRef.current.activeCrawlId === sessionId) {

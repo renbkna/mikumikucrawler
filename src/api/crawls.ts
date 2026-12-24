@@ -16,6 +16,7 @@ import {
 } from "../../shared/contracts/index.js";
 import { parseCrawlEventEnvelope } from "../../shared/contracts/validation.js";
 import { api, createCrawlEventSource, getCrawlExportUrl } from "./client";
+import { aboutCrawl } from "./missingCrawls";
 import { createRequestSignal } from "./requestLifetime";
 import { type ApiResult, mapApiResult, readFailure, requestApi, settleRequest } from "./result";
 
@@ -73,7 +74,7 @@ function requestSnapshot(
 ): Promise<ApiResult<CrawlRecoverySnapshot>> {
 	const crawl = api.api.crawls({ id: crawlId });
 	const options = { fetch: { signal: createRequestSignal(lifetimeSignal) } };
-	return requestApi(
+	const request = requestApi(
 		() =>
 			action === "snapshot"
 				? crawl.snapshot.get(options)
@@ -85,6 +86,7 @@ function requestSnapshot(
 			action === "snapshot" ? CRAWL_RECOVERY_RESPONSE_MESSAGES : CRAWL_RESPONSE_MESSAGES,
 		),
 	);
+	return aboutCrawl(crawlId, request);
 }
 
 export function getCrawlRecoverySnapshot(crawlId: string, lifetimeSignal?: AbortSignal) {
@@ -138,7 +140,7 @@ export function downloadCrawlExport(
 	format: CrawlExportFormat,
 	signal?: AbortSignal,
 ): Promise<ApiResult<{ blob: Blob; filename: string }>> {
-	return settleRequest(async () => {
+	const download = settleRequest(async () => {
 		const response = await fetch(getCrawlExportUrl(crawlId, format), { signal: signal ?? null });
 		if (!response.ok) {
 			const body: unknown = await response.json().catch(() => undefined);
@@ -154,6 +156,7 @@ export function downloadCrawlExport(
 			},
 		};
 	});
+	return aboutCrawl(crawlId, download);
 }
 
 function createEnvelopeListener(

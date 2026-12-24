@@ -48,6 +48,7 @@ window.savePage = () => {
 `;
 
 const network = `
+import {aboutCrawl} from "./missingCrawls";
 // Like the real module, a lost request resolves to a failure without a status.
 window.posts=[];
 export async function createCrawl(id, options) {
@@ -60,11 +61,12 @@ export async function createCrawl(id, options) {
   if(window.loseCreate)return {ok:false,error:"create response lost"};
  return {ok: true, data: window.run};
 }
-export async function getCrawlRecoverySnapshot(id, signal) {
+export const getCrawlRecoverySnapshot = (id, signal) => aboutCrawl(id, readSnapshot(signal));
+async function readSnapshot(signal) {
   const call = {signal};
   window.snapshotCalls.push(call);
  if(window.offline||window.failSnapshot)return {ok:false,error:"snapshot unavailable"};
-  if(!window.run)return {ok:false,status:404,error:"not found"};
+  if(!window.run)return {ok:false,status:404,error:"Crawl not found"};
  const snapshot = storedSnapshot();
   if (window.holdSnapshot) await new Promise(resolve => {call.release = resolve;});
   return {ok: true, data: snapshot};
@@ -83,7 +85,7 @@ export async function deleteCrawl() {
 }
 export function downloadCrawlExport() {throw new Error('Unexpected export');}
 export async function resumeCrawl(id, signal) {
-  if(window.resumeFailure)return window.resumeFailure;
+  if(window.resumeFailure)return aboutCrawl(id, Promise.resolve(window.resumeFailure));
   if(window.loseResume)return {ok:false,error:"resume response lost"};
   window.run.status = 'running';
   return getCrawlRecoverySnapshot(id, signal);

@@ -359,7 +359,6 @@ function removeResumableSession(
 	return {
 		...sessions,
 		items: sessions.items.filter((session) => session.id !== sessionId),
-		isLoading: false,
 	};
 }
 

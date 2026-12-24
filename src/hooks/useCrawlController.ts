@@ -13,6 +13,7 @@ import {
 	getCrawlRecoverySnapshot,
 	stopCrawl as stopCrawlRequest,
 } from "../api/crawls";
+import { isCrawlMissing } from "../api/missingCrawls";
 import type { ApiFailure, ApiResult } from "../api/result";
 import {
 	canExport,
@@ -47,7 +48,7 @@ interface StartOperation {
 /** Whether a failed launch proves that its crawl does not exist and never will. */
 export function isStartOperationSettled(createFailure: ApiFailure, recovery: ApiFailure): boolean {
 	return (
-		createFailure.status === 422 || (createFailure.status !== undefined && recovery.status === 404)
+		createFailure.status === 422 || (createFailure.status !== undefined && isCrawlMissing(recovery))
 	);
 }
 
@@ -152,7 +153,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 					// Only a read can reconcile an older launch after edits. Reposting
 					// its ID would create work with settings the user has replaced.
 					const recovered = await getCrawlRecoverySnapshot(previous.crawlId, signal);
-					if (signal.aborted || (!recovered.ok && recovered.status !== 404)) return recovered;
+					if (signal.aborted || (!recovered.ok && !isCrawlMissing(recovered))) return recovered;
 					releaseStartOperation(previous);
 					if (recovered.ok && isActiveCrawlStatus(recovered.data.crawl.status)) {
 						addToast(
@@ -213,8 +214,6 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 			const result = await downloadCrawlExport(crawlId, format, signal);
 			if (signal.aborted) return;
 			if (!result.ok) {
-				if (result.status === 404)
-					dispatch({ type: "crawlMissing", crawlId, reason: result.error });
 				addToast("error", result.error);
 				return;
 			}
@@ -231,7 +230,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 			}, 100);
 			addToast("success", `${format.toUpperCase()} download ready`);
 		},
-		[addToast, dispatch, getControllerLifetimeSignal],
+		[addToast, getControllerLifetimeSignal],
 	);
 
 	const clearLogs = useCallback(() => dispatch({ type: "logsCleared" }), [dispatch]);

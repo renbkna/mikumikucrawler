@@ -174,7 +174,10 @@ test("a proxy that answers for the server ends nothing, and the tab catches up a
 	});
 });
 
-test("a crawl that disappears from the server ends in its tab", async () => {
+test.each([
+	["the next look at it", (page: Page) => page.clock.runFor(5_000)],
+	["a pause", (page: Page) => page.evaluate("c.pauseCrawl()")],
+])("a crawl that disappears from the server ends in its tab, found out by %s", async (_, ask) => {
 	const answer = Promise.withResolvers<void>();
 	const routes = {
 		"/": async () => {
@@ -200,7 +203,7 @@ test("a crawl that disappears from the server ends in its tab", async () => {
 				if (response.url().endsWith("/snapshot")) reads.push(response.status());
 			});
 
-			await page.clock.runFor(5_000);
+			await ask(page);
 			await page.waitForFunction("!c.isCrawling && c.canStart");
 			expect(await page.evaluate("[c.activeCrawlId, c.runPhase, c.stopReason]")).toEqual([
 				id,

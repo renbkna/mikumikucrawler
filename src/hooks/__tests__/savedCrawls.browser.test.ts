@@ -2,14 +2,14 @@ import { expect, test } from "bun:test";
 import { pauseExample, startExample, withController } from "./controllerFixture.js";
 
 test.each([
-	[404, 0],
-	[409, 0],
-	[422, 1],
-	[503, 1],
-	[507, 1],
+	[404, "Crawl not found", 0],
+	[409, "Resume rejected", 0],
+	[422, "Resume rejected", 1],
+	[503, "Resume rejected", 1],
+	[507, "Resume rejected", 1],
 ] as const)(
 	"HTTP %i on resume preserves the selection and only removes stale sessions",
-	async (status, remaining) => {
+	async (status, error, remaining) => {
 		await withController(async (page) => {
 			await startExample(page);
 			await page.evaluate(
@@ -18,13 +18,13 @@ test.each([
 			await page.waitForFunction("c.runPhase==='completed'");
 			await page.evaluate(`
 				window.savedList=[{...run,id:'other',status:'paused'}];
-				window.resumeFailure={ok:false,status:${status},error:'Resume rejected'};
+				window.resumeFailure={ok:false,status:${status},error:'${error}'};
 				window.run=${status}===404 ? null : {...savedList[0],status:${status}===409?'completed':'paused'};
 				c.refreshResumableSessions()`);
 			await page.waitForFunction("c.resumableSessions.length===1");
 			expect(await page.evaluate("c.resumeCrawl('other')")).toBe(false);
 			await page.waitForFunction(
-				"c.resumableSessionsError==='Resume rejected' && !c.isSavedMutationPending",
+				`c.resumableSessionsError==='${error}' && !c.isSavedMutationPending`,
 			);
 			expect(
 				await page.evaluate(

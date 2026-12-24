@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCrawlRecoverySnapshot } from "../api/crawls";
 import { getApiErrorMessage } from "../api/errors";
+import { onCrawlMissing } from "../api/missingCrawls";
 import type { ApiResult } from "../api/result";
 import type { Toast } from "../types";
 import { type CrawlControllerAction, crawlControllerReducer } from "./crawlControllerReducer";
@@ -44,6 +45,10 @@ function useControllerState({ addToast }: UseCrawlControllerOptions) {
 			return transition.state !== previous;
 		},
 		[addToast],
+	);
+	useEffect(
+		() => onCrawlMissing((crawlId, reason) => dispatch({ type: "crawlMissing", crawlId, reason })),
+		[dispatch],
 	);
 
 	return { state, stateRef, dispatch };

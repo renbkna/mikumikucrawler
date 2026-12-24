@@ -43,6 +43,9 @@ createRoot(document.getElementById("root")).render(createElement(StrictMode,null
 `;
 
 const api = `
+import {aboutCrawl} from "./missingCrawls";
+const stored=(id,answer)=>aboutCrawl(id,Promise.resolve(
+	server.crawl?.id===id?{ok:true,data:answer()}:{ok:false,status:404,error:"Crawl not found"}));
 async function command(name,answer){
 	server.commands.push(name);
 	await server.held;
@@ -67,10 +70,7 @@ export const stopCrawl=(id,mode)=>command(mode,()=>{
 	return snapshot();
 });
 export const deleteCrawl=()=>command("delete",()=>{server.saved=server.saved.slice(1);return null});
-export async function downloadCrawlExport(id){
-	return server.crawl?.id===id?{ok:true,data:{blob:new Blob(["{}"]),filename:"crawl.json"}}
-		:{ok:false,status:404,error:"Crawl not found"};
-}
+export const downloadCrawlExport=id=>stored(id,()=>({blob:new Blob(["{}"]),filename:"crawl.json"}));
 export function subscribeToCrawlEvents(id,handlers){
 	server.stream=handlers;
 	queueMicrotask(()=>{
@@ -80,9 +80,7 @@ export function subscribeToCrawlEvents(id,handlers){
 	});
 	return {close(){if(server.stream===handlers)server.stream=null}};
 }
-export async function getCrawlRecoverySnapshot(id){
-	return server.crawl?.id===id?{ok:true,data:snapshot()}:{ok:false,status:404,error:"Crawl not found"};
-}
+export const getCrawlRecoverySnapshot=id=>stored(id,snapshot);
 export async function getPageContent(id,pageId,signal){
 	// StrictMode mounts everything twice and gives up the first request before it leaves.
 	await null;
@@ -90,10 +88,10 @@ export async function getPageContent(id,pageId,signal){
 	server.reads.push(pageId);
 	const list=Array.from({length:30},(_,i)=>'<li><a href="/'+pageId+"/"+i+'">Link '+i+"</a></li>").join("");
 	const text=Array.from({length:60},(_,i)=>"<p>Paragraph "+i+"</p>").join("");
-	return {ok:true,data:{effectiveUrl:"https://example.com/"+pageId,
-		content:"<main><h1>Text of page "+pageId+"</h1>"+text+"<ul>"+list+"</ul></main>"}};
+	return stored(id,()=>({effectiveUrl:"https://example.com/"+pageId,
+		content:"<main><h1>Text of page "+pageId+"</h1>"+text+"<ul>"+list+"</ul></main>"}));
 }
-export async function searchStoredPages(id,query){return {ok:true,data:{query,count:0,results:[]}}}
+export const searchStoredPages=id=>stored(id,()=>({count:0,results:[]}));
 `;
 
 export async function withMonitor(run: (page: Page) => Promise<void>): Promise<void> {

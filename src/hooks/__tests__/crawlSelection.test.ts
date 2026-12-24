@@ -163,6 +163,8 @@ test("a failed refresh keeps the last list, and removing one saved crawl leaves 
 		expect(state).toMatchObject({ activeCrawlId: paused.id, runPhase: "paused" });
 		expect(state.resumableSessions).toEqual({ items: [paused], isLoading: false, error: null });
 	}
+	const missing = { type: "crawlMissing", crawlId: other.id, reason: "Crawl not found" } as const;
+	expect(reduce(loading, missing).state.resumableSessions.isLoading).toBe(true);
 });
 
 test("a shown crawl that can no longer be resumed leaves the saved list but stays on screen", () => {

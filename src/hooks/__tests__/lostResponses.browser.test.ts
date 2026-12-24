@@ -117,6 +117,21 @@ test.each([
 	});
 });
 
+test("a resume without an answer finds out that its crawl is deleted", async () => {
+	await withServedController({}, async (page, { manager, storage }) => {
+		const { crawlRuns } = storage.repos;
+		crawlRuns.createRun("deleted", crawlOptions());
+		crawlRuns.transition("deleted", "paused", { stopReason: null, eventSequence: 0 });
+		await page.evaluate("c.refreshResumableSessions()");
+		await page.waitForFunction("c.resumableSessions.length === 1");
+		expect(manager.delete("deleted")).toEqual({ type: "deleted" });
+		await loseNextResponse(page, "**/resume");
+		expect(await page.evaluate("c.resumeCrawl('deleted')")).toBe(false);
+		await page.waitForFunction("!c.isSavedMutationPending");
+		expect(await page.evaluate(savedIds)).toEqual([]);
+	});
+});
+
 test("a finished crawl stays on screen while an earlier resume has no answer", async () => {
 	const finish = Promise.withResolvers<void>();
 	const routes = {

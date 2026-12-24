@@ -5,6 +5,7 @@ import {
 	isSettledCrawlEventType,
 } from "../../shared/contracts/index.js";
 import { getCrawlRecoverySnapshot, subscribeToCrawlEvents } from "../api/crawls";
+import { isCrawlMissing } from "../api/missingCrawls";
 import type { CrawlControllerAction } from "./crawlControllerReducer";
 import {
 	type ConnectionState,
@@ -81,9 +82,8 @@ export function useCrawlLiveConnection({
 				job.queued = false;
 				const result = await getCrawlRecoverySnapshot(crawlId, signal);
 				if (!isCurrent()) return;
-				if (!result.ok && result.status === 404) {
-					// The server has no such crawl anymore. That is final, so nothing asks again.
-					dispatch({ type: "crawlMissing", crawlId, reason: result.error });
+				if (!result.ok && isCrawlMissing(result)) {
+					// That is final, so nothing asks again.
 					setRetryCrawlId(null);
 					onRecoveryError(`Could not refresh stored crawl state: ${result.error}`);
 					return;

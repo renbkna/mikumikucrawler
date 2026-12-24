@@ -1,6 +1,7 @@
 import { API_LIST_LIMIT_BOUNDS } from "../../shared/contracts/http.js";
 import { isSearchResponse, type SearchResponse } from "../../shared/contracts/index.js";
 import { api } from "./client";
+import { aboutCrawl } from "./missingCrawls";
 import { createRequestSignal } from "./requestLifetime";
 import { type ApiResult, mapApiResult, requestApi } from "./result";
 
@@ -12,23 +13,24 @@ export async function searchStoredPages(
 	signal?: AbortSignal,
 ): Promise<ApiResult<DurablePageSearchResult>> {
 	const requestSignal = createRequestSignal(signal);
-	return mapApiResult(
-		await requestApi(
-			() =>
-				api.api.search.get({
-					query: { crawlId, q: query, limit: API_LIST_LIMIT_BOUNDS.max },
-					fetch: { signal: requestSignal },
-				}),
-			{
-				isValid: isSearchResponse,
-				invalidMessage: "Unexpected search response",
-				failureMessage: "Search failed",
-				identity: {
-					matches: (search) => search.crawlId === crawlId && search.query === query,
-					message: "Unexpected search response",
-				},
+	const request = requestApi(
+		() =>
+			api.api.search.get({
+				query: { crawlId, q: query, limit: API_LIST_LIMIT_BOUNDS.max },
+				fetch: { signal: requestSignal },
+			}),
+		{
+			isValid: isSearchResponse,
+			invalidMessage: "Unexpected search response",
+			failureMessage: "Search failed",
+			identity: {
+				matches: (search) => search.crawlId === crawlId && search.query === query,
+				message: "Unexpected search response",
 			},
-		),
-		({ count, results }) => ({ count, results }),
+		},
 	);
+	return mapApiResult(await aboutCrawl(crawlId, request), ({ count, results }) => ({
+		count,
+		results,
+	}));
 }

@@ -15,7 +15,10 @@ export const ApiErrorSchema = t.Object({
 
 export type ApiError = Static<typeof ApiErrorSchema>;
 
-/** The answer of every request about a crawl that the server does not have. */
+/**
+ * The answer to every request about a crawl that the server does not have. The app tells it from
+ * other 404 answers by its text, which 2.0.0 sends as well.
+ */
 export const CRAWL_NOT_FOUND = { error: "Crawl not found" } as const satisfies ApiError;
 
 export const DeleteCrawlResponseSchema = t.Object({
