@@ -15,7 +15,6 @@ test.each([
 		<PageInspector
 			panel={createRef()}
 			crawlId="crawl"
-			following={false}
 			result={undefined}
 			onSelect={() => {}}
 			captured={new Map()}
