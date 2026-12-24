@@ -4,11 +4,11 @@ export interface RenderedSnapshot {
 	effectiveUrl: string;
 }
 
+/** A shown document is always successful HTML. The renderer hands every other answer on unread. */
 interface DynamicRenderResult extends RenderedSnapshot {
 	statusCode: number;
 	contentType: string;
 	xRobotsTag: string | null;
-	retryAfter: string | null;
 }
 
 /** Every render outcome that settles the document, as opposed to falling back to a static fetch. */
@@ -24,11 +24,8 @@ export type RawDocument = { type: "raw"; response: Response; url: string };
 export type DynamicRenderAttempt =
 	| RawDocument
 	| DynamicDocumentAttempt
-	| {
-			type: "staticFallback";
-			reason: "renderer-unavailable" | "content-unavailable";
-			targetUrl?: string;
-	  };
+	/** The browser is gone or showed nothing. `targetUrl` is where the page is, as far as known. */
+	| { type: "staticFallback"; targetUrl: string };
 
 // The pipeline authorizes crawl destinations; transports invoke this capability.
 export type DestinationAuthorizer = (url: string, signal?: AbortSignal) => Promise<void> | void;

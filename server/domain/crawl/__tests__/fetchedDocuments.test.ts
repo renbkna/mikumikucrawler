@@ -19,7 +19,6 @@ const rendered = (
 		statusCode: 200,
 		contentType,
 		xRobotsTag: null,
-		retryAfter: null,
 		...page,
 	},
 });

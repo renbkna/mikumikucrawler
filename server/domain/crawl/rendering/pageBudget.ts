@@ -5,7 +5,7 @@ import { readLimitedResponseBody } from "../../../utils/responseBody.js";
 import { type WorkLease, WorkPermitPool } from "../../../utils/WorkPermitPool.js";
 
 type BudgetedBody =
-	| { type: "body"; bytes: Uint8Array }
+	| { type: "body"; bytes: Buffer }
 	| { type: "rejected"; reason: "response-budget" | "response-too-large" };
 
 /**

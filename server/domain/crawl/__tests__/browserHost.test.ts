@@ -115,7 +115,7 @@ test("launch failure disables rendering for the rest of that crawl and releases 
 	expect(renderer.isEnabled()).toBe(false);
 	expect(await renderer.render("https://example.com/", unrestrictedNavigation)).toEqual({
 		type: "staticFallback",
-		reason: "renderer-unavailable",
+		targetUrl: "https://example.com/",
 	});
 	expect(launch).toHaveBeenCalledTimes(1);
 	await expect(host.connect()).rejects.toThrow("no active crawls");
@@ -218,7 +218,7 @@ test("cancelling one renderer during a shared launch releases only its own lease
 	expect(disabled.isEnabled()).toBe(false);
 	expect(await disabled.render("https://example.com/", unrestrictedNavigation)).toEqual({
 		type: "staticFallback",
-		reason: "renderer-unavailable",
+		targetUrl: "https://example.com/",
 	});
 	expect(launch).not.toHaveBeenCalled();
 	const first = create(true);
@@ -342,7 +342,6 @@ test("a relaunch that is refused turns rendering off at once and leaves no Chrom
 			},
 		},
 	});
-	const unavailable = { type: "staticFallback", reason: "renderer-unavailable" } as const;
 	expect(await renderer.initialize()).toBeUndefined();
 
 	connected = false;
@@ -355,8 +354,8 @@ test("a relaunch that is refused turns rendering off at once and leaves no Chrom
 	await Bun.sleep(0);
 	closing.resolve();
 
-	expect(await refused).toEqual(unavailable);
-	expect(await next).toEqual(unavailable);
+	expect(await refused).toEqual({ type: "staticFallback", targetUrl: "https://example.com/1" });
+	expect(await next).toEqual({ type: "staticFallback", targetUrl: "https://example.com/2" });
 	expect(renderer.isEnabled()).toBe(false);
 	expect(launch).toHaveBeenCalledTimes(1);
 	await expect(host.connect()).rejects.toThrow("no active crawls");

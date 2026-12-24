@@ -83,7 +83,7 @@ function crawlPage(services: {
 
 const noRenderer: DocumentRenderer = {
 	isEnabled: () => false,
-	render: async () => ({ type: "staticFallback", reason: "renderer-unavailable" }),
+	render: async (targetUrl) => ({ type: "staticFallback", targetUrl }),
 };
 
 test.serial("a PDF that waits for other PDFs is still read afterwards", async () => {

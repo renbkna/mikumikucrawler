@@ -9,7 +9,7 @@ import type { DynamicRenderAttempt } from "../rendering/contracts.js";
 import { answering, fetchPage, rendering } from "./fetchFixture.js";
 
 const url = "https://example.com/";
-const STATIC: DynamicRenderAttempt = { type: "staticFallback", reason: "renderer-unavailable" };
+const STATIC: DynamicRenderAttempt = { type: "staticFallback", targetUrl: url };
 
 test("static fetches ask the navigation owner about every request", async () => {
 	const events: string[] = [];
@@ -59,7 +59,6 @@ test.each([
 		async () =>
 			({
 				type: "staticFallback",
-				reason: "content-unavailable",
 				targetUrl: "https://example.com/landing",
 			}) as const,
 	],
@@ -155,7 +154,6 @@ test("carries the effective URL from static and dynamic acquisition", async () =
 		statusCode: 200,
 		contentType: "text/html",
 		xRobotsTag: null,
-		retryAfter: null,
 	};
 	expect(await fetchPage(rendering({ type: "success", result }))).toMatchObject({
 		type: "success",
@@ -170,9 +168,7 @@ test.each([
 ])("localhost is granted %s", async (_, allowLocalhost, targetUrl, granted) => {
 	const queued = "http://localhost:3000/";
 	const grants: unknown[] = [];
-	const parts = targetUrl
-		? rendering({ type: "staticFallback", reason: "content-unavailable", targetUrl })
-		: {};
+	const parts = targetUrl ? rendering({ type: "staticFallback", targetUrl }) : {};
 	const httpClient: HttpClient = {
 		fetch: async ({ url, allowLocalhostOnInitialRequest }) => {
 			grants.push([url, allowLocalhostOnInitialRequest]);

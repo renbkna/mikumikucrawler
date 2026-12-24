@@ -25,7 +25,6 @@ export interface DynamicDocumentResponse {
 	statusCode: number;
 	contentType: string;
 	xRobotsTag: string | null;
-	retryAfter: string | null;
 }
 
 export type DynamicRouteResult =
@@ -214,7 +213,6 @@ async function decideAnswer(
 			}
 		}
 		if (isBrowserRedirect) {
-			await disposeResponseBody(response);
 			return {
 				type: "fulfilled",
 				response: { status: response.status, headers: createRouteFulfillHeaders(response.headers) },
@@ -238,7 +236,7 @@ async function decideAnswer(
 			response: {
 				status: response.status,
 				headers: createRouteFulfillHeaders(response.headers),
-				body: Buffer.from(body.bytes),
+				body: body.bytes,
 			},
 			...(document
 				? {
@@ -247,7 +245,6 @@ async function decideAnswer(
 							statusCode: response.status,
 							contentType,
 							xRobotsTag: response.headers.get("x-robots-tag"),
-							retryAfter: response.headers.get("retry-after"),
 						},
 					}
 				: {}),

@@ -110,7 +110,7 @@ function createCleanupControlledRenderer(
 	return {
 		isEnabled: () => false,
 		initialize: async () => undefined,
-		render: async () => ({ type: "staticFallback", reason: "renderer-unavailable" }),
+		render: async (targetUrl) => ({ type: "staticFallback", targetUrl }),
 		close: async () => {
 			closeStarted.resolve();
 			await releaseClose.promise;
@@ -2151,7 +2151,7 @@ describe("crawl manager contract", () => {
 						enabled = false;
 						return "Falling back to static crawling";
 					},
-					render: async () => ({ type: "staticFallback", reason: "renderer-unavailable" }),
+					render: async (targetUrl) => ({ type: "staticFallback", targetUrl }),
 					close: async () => {},
 				},
 			});

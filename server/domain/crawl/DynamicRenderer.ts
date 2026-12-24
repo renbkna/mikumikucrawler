@@ -29,11 +29,6 @@ import {
 	createDynamicBrowserContextOptions,
 } from "./rendering/pinnedBrowserNetwork.js";
 
-const RENDERER_UNAVAILABLE: DynamicRenderAttempt = {
-	type: "staticFallback",
-	reason: "renderer-unavailable",
-};
-
 /**
  * Dynamic renderer contract:
  * - leases a shared browser and owns one isolated context per rendered page
@@ -146,7 +141,7 @@ export class DynamicRenderer implements CrawlRenderer {
 		onDocumentStatus: (statusCode: number) => void = () => {},
 	): Promise<DynamicRenderAttempt> {
 		signal?.throwIfAborted();
-		if (!this.isEnabled()) return RENDERER_UNAVAILABLE;
+		if (!this.isEnabled()) return { type: "staticFallback", targetUrl: url };
 
 		try {
 			await this.connect(signal);
@@ -155,7 +150,7 @@ export class DynamicRenderer implements CrawlRenderer {
 			await this.turnOff();
 			this.logger.warn(`Failed to relaunch Playwright: ${getErrorMessage(err)}`);
 		}
-		if (!this.isEnabled()) return RENDERER_UNAVAILABLE;
+		if (!this.isEnabled()) return { type: "staticFallback", targetUrl: url };
 
 		return this.host.withPage(
 			signal,
@@ -179,7 +174,6 @@ export class DynamicRenderer implements CrawlRenderer {
 		const main = new MainDocument(url, clock.wrap(navigation), onDocumentStatus, lifetime.signal);
 		const contentUnavailable = (): DynamicRenderAttempt => ({
 			type: "staticFallback",
-			reason: "content-unavailable",
 			targetUrl: main.url,
 		});
 		// Routes report asynchronously. After every awaited page step, an outcome they
@@ -273,7 +267,6 @@ export class DynamicRenderer implements CrawlRenderer {
 					statusCode: finalDocumentResponse.statusCode,
 					contentType: finalDocumentResponse.contentType,
 					xRobotsTag: finalDocumentResponse.xRobotsTag,
-					retryAfter: finalDocumentResponse.retryAfter,
 				},
 			};
 		} catch (err) {

@@ -608,7 +608,6 @@ describe("dynamic renderer network contract", () => {
 				statusCode: 200,
 				contentType: "text/html",
 				xRobotsTag: null,
-				retryAfter: null,
 			},
 		});
 	});
@@ -1221,7 +1220,7 @@ describe("dynamic renderer network contract", () => {
 				await renderer.render("https://www.youtube.com/watch?v=test", unrestrictedNavigation),
 			).toEqual({
 				type: "staticFallback",
-				reason: "renderer-unavailable",
+				targetUrl: "https://www.youtube.com/watch?v=test",
 			});
 			expect(launch).toHaveBeenCalledTimes(2);
 		} finally {
@@ -1648,7 +1647,6 @@ test("a navigation during extraction cannot pair one document's metadata with an
 	try {
 		expect(await renderer.render(songUrl, unrestrictedNavigation)).toEqual({
 			type: "staticFallback",
-			reason: "content-unavailable",
 			targetUrl: landing,
 		});
 	} finally {
@@ -1690,7 +1688,6 @@ test.each(["invalid URL", "recoverable", "unexpected"] as const)(
 		try {
 			expect(await renderer.render(songUrl, unrestrictedNavigation)).toEqual({
 				type: "staticFallback",
-				reason: "content-unavailable",
 				targetUrl: songUrl,
 			});
 		} finally {
@@ -1760,7 +1757,6 @@ test.serial("navigation timeout closes a stalled page and never reads its DOM", 
 		vi.advanceTimersByTime(10000);
 		expect(await result).toEqual({
 			type: "staticFallback",
-			reason: "content-unavailable",
 			targetUrl: songUrl,
 		});
 		expect(page.evaluate).not.toHaveBeenCalled();
@@ -2020,7 +2016,6 @@ test.each([
 							statusCode: 203,
 							contentType: "text/html",
 							xRobotsTag: "noindex",
-							retryAfter: "15",
 						},
 					});
 					break;
@@ -2036,7 +2031,6 @@ test.each([
 				case "unavailable":
 					expect(result).toEqual({
 						type: "staticFallback",
-						reason: "content-unavailable",
 						targetUrl: url,
 					});
 					break;

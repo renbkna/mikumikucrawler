@@ -5,7 +5,7 @@ const readAbortError = (signal: AbortSignal) => abortError(signal, "Response bod
 const LINE_FEED = 0x0a;
 const CARRIAGE_RETURN = 0x0d;
 
-export type LimitedResponseBody = { type: "body"; bytes: Uint8Array } | { type: "tooLarge" };
+export type LimitedResponseBody = { type: "body"; bytes: Buffer } | { type: "tooLarge" };
 
 export async function disposeResponseBody(response: Response): Promise<void> {
 	await response.body?.cancel().catch(() => undefined);
@@ -22,13 +22,13 @@ async function readUpTo(
 	maxBytes: number,
 	signal?: AbortSignal,
 	charge?: (bytes: number) => boolean,
-): Promise<{ bytes: Uint8Array; complete: boolean }> {
+): Promise<{ bytes: Buffer; complete: boolean }> {
 	if (signal?.aborted) {
 		await disposeResponseBody(response);
 		signal.throwIfAborted();
 	}
 	const reader = response.body?.getReader();
-	if (!reader) return { bytes: new Uint8Array(), complete: true };
+	if (!reader) return { bytes: Buffer.alloc(0), complete: true };
 
 	const chunks: Uint8Array[] = [];
 	let length = 0;

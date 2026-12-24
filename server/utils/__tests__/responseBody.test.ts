@@ -104,7 +104,7 @@ test.each(["3", "4oops", "-8", "9, 3"])(
 test("a missing body is empty and an already aborted read cancels a present body", async () => {
 	expect(await readLimitedResponseBody(new Response(null), 0)).toEqual({
 		type: "body",
-		bytes: new Uint8Array(),
+		bytes: Buffer.alloc(0),
 	});
 	let cancelled = false;
 	const response = new Response(

@@ -162,7 +162,7 @@ export class FetchService {
 				return await this.readResponse(attempt.response, attempt.url, context);
 			}
 			case "staticFallback":
-				return { type: "static", url: attempt.targetUrl ?? requestUrl };
+				return { type: "static", url: attempt.targetUrl };
 			case "consentBlocked":
 				// Without the browser the page would only show its consent wall again.
 				this.deps.logger.warn(attempt.message);
