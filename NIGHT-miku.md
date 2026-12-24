@@ -34,7 +34,7 @@ The full list is under "Done".
 | Live map, main-thread time for 200 pages     | 2.9 s            | 2.3 s                                               |
 | Live map, longest stall                      | 350–500 ms       | 83–117 ms                                           |
 | Rendered crawl, work per page in the server  | 40 ms            | 19 ms                                               |
-| Tests                                        | 1,023            | about 1,760                                         |
+| Tests                                        | 1,023            | 1,775                                               |
 
 The map was measured again at 12:50 UTC, after its last fix and on a container half as fast by then: longest stall 500–633 ms with 2.0.0, 217–317 ms now. The last fix itself cost nothing: 212 ms before it, 213 ms after it, on average of four runs.
 
@@ -50,7 +50,7 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 
 **Unfinished:** nothing. The branch `claude/miku-crawler-v2-solidity-74qm8h-unfinished-vismap` held one map change for a while. It is finished and in here, so you can delete that branch.
 
-The week's usage ran out at about 03:45 UTC, before the last changes had their second check. That check ran from 11:20 to 12:45 UTC. It found five faults that the night itself had brought in, one of them serious: an error page of a proxy, for example during a server restart, ended the crawl in the app for good. All five are fixed. The check of the rendered pages was cut short: until then it had found one gap, which 2.0.0 has as well (see "Known limits").
+The week's usage ran out at about 03:45 UTC, before the last changes had their second check. That check ran from 11:20 to 12:45 UTC. It found five faults that the night itself had brought in, one of them serious: an error page of a proxy, for example during a server restart, ended the crawl in the app for good. All five are fixed, and another agent went through the fixes for the deleted and unreachable crawls. The fixes to the map follow a checker's own prototypes and tests, but nobody checked the result again. The check of the rendered pages was cut short: until then it had found one gap, which 2.0.0 has as well (see "Known limits").
 
 **What is next:** see "Next". **What I need from you:** see "For you to decide". Each item has a recommendation, and none is urgent.
 
