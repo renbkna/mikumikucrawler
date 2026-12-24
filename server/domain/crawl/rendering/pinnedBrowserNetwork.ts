@@ -9,7 +9,11 @@ import { type PausedRoute, pausedByPlaywright, routeRedirectedDocuments } from "
 import { fulfillRouteWithPinnedHttpClient, type PageRequestContext } from "./routeAnswer.js";
 
 export function createDynamicBrowserContextOptions(): BrowserContextOptions {
-	return { serviceWorkers: "block", viewport: DYNAMIC_RENDERER_CONSTANTS.VIEWPORT };
+	return {
+		acceptDownloads: false,
+		serviceWorkers: "block",
+		viewport: DYNAMIC_RENDERER_CONSTANTS.VIEWPORT,
+	};
 }
 
 export function createDynamicBrowserLaunchArgs(): string[] {

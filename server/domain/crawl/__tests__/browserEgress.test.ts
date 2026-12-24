@@ -4,6 +4,7 @@ import { htmlDocumentResponse, silentLogger } from "../../../__tests__/runtimeFi
 import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
 import { BrowserHost } from "../rendering/BrowserHost.js";
+import { createDynamicBrowserContextOptions } from "../rendering/pinnedBrowserNetwork.js";
 import { unrestrictedNavigation } from "./fetchFixture.js";
 
 // Launching Chromium alone can pass Bun's 5 s default on a loaded machine.
@@ -103,4 +104,26 @@ test("a page and its workers find every WebSocket unreachable, and none leaves C
 		await renderer.close();
 	}
 	expect(service.connections).toEqual([]);
+});
+
+test("a page cannot fill the server's disk with downloads that its scripts make up", async () => {
+	const host = new BrowserHost(silentLogger);
+	const release = host.retain();
+	try {
+		const browser = await host.connect();
+		const page = await browser.newPage(createDynamicBrowserContextOptions());
+		const [download] = await Promise.all([
+			page.waitForEvent("download"),
+			page.evaluate(() => {
+				const link = document.createElement("a");
+				link.download = "large.bin";
+				link.href = URL.createObjectURL(new Blob([new Uint8Array(1024)]));
+				link.click();
+			}),
+		]);
+		// Null means that the whole file was written.
+		expect(await download.failure()).not.toBeNull();
+	} finally {
+		await release();
+	}
 });
