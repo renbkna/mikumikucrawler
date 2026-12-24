@@ -2,7 +2,9 @@ import { documentKind } from "../../../../shared/documentKind.js";
 import {
 	type HttpClient,
 	isOutboundPolicyError,
+	type RedirectChain,
 	redirectLocation,
+	TooManyRedirectsError,
 } from "../../../outbound/HttpClient.js";
 import { maxProcessableDocumentBytes } from "../../../processors/contentTypes.js";
 import { onAbort } from "../../../utils/abort.js";
@@ -47,6 +49,7 @@ export type DynamicRouteResult =
 			reason:
 				| "policy"
 				| "unsupported-method"
+				| "too-many-redirects"
 				| "request-budget"
 				| "response-budget"
 				| "response-too-large"
@@ -60,6 +63,8 @@ export interface MainDocumentRoute {
 	allowLocalhost: boolean;
 	/** Whether another document is shown until this one takes its place. */
 	leaving: boolean;
+	/** All requests for the document, of which Chromium asks for each redirect by itself. */
+	chain: RedirectChain;
 	/** Asked right before each request for the document leaves. */
 	authorize: DestinationAuthorizer;
 	onRedirect: (url: string) => void;
@@ -96,6 +101,9 @@ function describeFailure(error: unknown): DynamicRouteResult {
 	}
 	if (isOutboundPolicyError(error)) {
 		return { type: "aborted", reason: "policy", message: error.message };
+	}
+	if (error instanceof TooManyRedirectsError) {
+		return { type: "aborted", reason: "too-many-redirects" };
 	}
 	return { type: "aborted", reason: "transport-failure", message: getErrorMessage(error) };
 }
@@ -177,6 +185,7 @@ async function decideAnswer(
 		...(document
 			? {
 					redirect: "manual",
+					chain: document.chain,
 					allowLocalhostOnInitialRequest: document.allowLocalhost,
 					authorize: document.authorize,
 					onRedirect: document.onRedirect,

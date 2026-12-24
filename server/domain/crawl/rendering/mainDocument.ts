@@ -1,4 +1,5 @@
 import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
+import { RedirectChain } from "../../../outbound/HttpClient.js";
 import { disposeResponseBody } from "../../../utils/responseBody.js";
 import type { DocumentDeparture, DocumentNavigation, DynamicRenderAttempt } from "./contracts.js";
 import { createDynamicRouteBudget, type DynamicRouteBudget } from "./pageBudget.js";
@@ -20,6 +21,8 @@ function classifyFailure(result: AbortedRoute, url: string): DynamicRenderAttemp
 				type: "policyBlocked",
 				message: result.message ?? `Dynamic document navigation denied for ${url}`,
 			};
+		case "too-many-redirects":
+			return { type: "tooManyRedirects" };
 		case "request-budget":
 			return {
 				type: "policyBlocked",
@@ -125,6 +128,7 @@ export class MainDocument {
 				signal: AbortSignal.any([this.pageLifetime, ended.signal]),
 				budget: createDynamicRouteBudget(),
 				leaving: departure !== undefined,
+				chain: new RedirectChain(),
 				authorize,
 				onRedirect,
 				onStatus: (statusCode) => {

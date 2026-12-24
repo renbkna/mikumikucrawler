@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { DefaultResolver, OutboundPolicyError } from "../HttpClient.js";
+import { DefaultResolver, OutboundPolicyError, TooManyRedirectsError } from "../HttpClient.js";
 import { clientFor } from "./clientFixture.js";
 
 const START = "https://example.com/start";
@@ -212,8 +212,8 @@ test("fails after the maximum redirect hop count", async () => {
 		go(`/${Number(new URL(url).pathname.slice(1)) + 1}`),
 	);
 
-	await expect(client.fetch({ url: "https://example.com/0" })).rejects.toThrow(
-		"Too many redirects",
+	await expect(client.fetch({ url: "https://example.com/0" })).rejects.toBeInstanceOf(
+		TooManyRedirectsError,
 	);
 	// One initial request plus ten followed redirects.
 	expect(requests).toHaveLength(11);
@@ -234,8 +234,8 @@ describe("a URL that comes back in a redirect chain", () => {
 
 	test("fails fast when the request is the same", async () => {
 		const { client, log } = site(() => go("/"));
-		await expect(client.fetch({ url: "https://example.com/" })).rejects.toThrow(
-			"Redirect loop detected",
+		await expect(client.fetch({ url: "https://example.com/" })).rejects.toBeInstanceOf(
+			TooManyRedirectsError,
 		);
 		expect(log).toEqual(["GET /"]);
 	});
@@ -275,16 +275,16 @@ describe("a URL that comes back in a redirect chain", () => {
 	test("ends at the hop limit when every answer sets a new cookie", async () => {
 		let visits = 0;
 		const { client, log } = site(() => go("/", 302, `visit=${++visits}; Path=/`));
-		await expect(client.fetch({ url: "https://example.com/" })).rejects.toThrow(
-			"Too many redirects",
+		await expect(client.fetch({ url: "https://example.com/" })).rejects.toBeInstanceOf(
+			TooManyRedirectsError,
 		);
 		expect(log).toHaveLength(11);
 	});
 
 	test("ends at once when a cookie changes nothing", async () => {
 		const { client, log } = site(() => go("/", 302, "visitor=1; Path=/"));
-		await expect(client.fetch({ url: "https://example.com/" })).rejects.toThrow(
-			"Redirect loop detected",
+		await expect(client.fetch({ url: "https://example.com/" })).rejects.toBeInstanceOf(
+			TooManyRedirectsError,
 		);
 		expect(log).toEqual(["GET /", "GET / visitor=1"]);
 	});

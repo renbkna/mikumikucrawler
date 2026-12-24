@@ -89,6 +89,7 @@ of a robots.txt larger than 512 KiB, the lines in the first 512 KiB apply.
 
 a page that redirects to where robots.txt, the external links setting or a full
 hostname budget does not let the crawl go counts as skipped, like a direct link there.
+a page that redirects in a circle or more than ten times fails without another try.
 
 **Per domain** also counts the addresses that are still queued. each holds a place of its
 hostname until it ends, and a link found while all places are taken isn't queued.

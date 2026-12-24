@@ -1,7 +1,11 @@
 import { type DocumentKind, documentKind, isXhtml } from "../../../shared/documentKind.js";
 import type { Logger } from "../../config/logging.js";
 import { DYNAMIC_RENDER_TIMEOUT_MS, FETCH_HEADERS, TIMEOUT_CONSTANTS } from "../../constants.js";
-import { type HttpClient, isOutboundPolicyError } from "../../outbound/HttpClient.js";
+import {
+	type HttpClient,
+	isOutboundPolicyError,
+	TooManyRedirectsError,
+} from "../../outbound/HttpClient.js";
 import { maxProcessableDocumentBytes } from "../../processors/contentTypes.js";
 import { decodeDocument } from "../../processors/documentDecoding.js";
 import type { AcquiredDocument } from "../../types.js";
@@ -34,7 +38,7 @@ export interface FetchSuccess {
 
 export type FetchFailure =
 	| { type: "rateLimited" | "transientFailure"; statusCode: number; retryAfterMs?: number }
-	| { type: "permanentFailure"; statusCode: number }
+	| { type: "permanentFailure" | "tooManyRedirects"; statusCode: number }
 	| { type: "unsupported"; statusCode: number; contentType: string }
 	| { type: "blocked"; statusCode: number; reason: string };
 
@@ -174,6 +178,8 @@ export class FetchService {
 					`[Fetch] Dynamic document transport failed for ${requestUrl}: ${attempt.message}`,
 				);
 				return interruptedResponse(receivedStatus);
+			case "tooManyRedirects":
+				return { type: "tooManyRedirects", statusCode: 0 };
 			case "tooLarge":
 				return responseTooLarge(requestUrl, attempt.statusCode);
 			case "unsupported":
@@ -225,6 +231,9 @@ export class FetchService {
 			signal?.throwIfAborted();
 			if (isOutboundPolicyError(error)) {
 				return { type: "blocked", statusCode: 0, reason: error.message };
+			}
+			if (error instanceof TooManyRedirectsError) {
+				return { type: "tooManyRedirects", statusCode: 0 };
 			}
 			this.deps.logger.warn(
 				`[Fetch] Transient fetch failure for ${requestUrl}: ${getErrorMessage(error)}`,

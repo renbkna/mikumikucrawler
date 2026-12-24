@@ -5,7 +5,11 @@ import type { Browser, BrowserContext, Frame, Page, Route } from "playwright";
 import { silentLogger } from "../../../__tests__/runtimeFixture.js";
 import { config } from "../../../config/env.js";
 import { DYNAMIC_RENDERER_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
-import { type HttpClient, OutboundPolicyError } from "../../../outbound/HttpClient.js";
+import {
+	type HttpClient,
+	OutboundPolicyError,
+	RedirectChain,
+} from "../../../outbound/HttpClient.js";
 import { OperationTimeoutError } from "../../../utils/timeout.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
 import { BrowserHost } from "../rendering/BrowserHost.js";
@@ -97,6 +101,7 @@ const documentRoute = (overrides: Partial<MainDocumentRoute> = {}): MainDocument
 	onRedirect: () => {},
 	onStatus: () => {},
 	onResult: () => {},
+	chain: new RedirectChain(),
 	...overrides,
 });
 

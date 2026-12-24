@@ -19,6 +19,7 @@ export type DynamicDocumentAttempt =
 	| { type: "consentBlocked"; message: string; statusCode: number }
 	| { type: "policyBlocked"; message: string }
 	| { type: "transportFailure"; message: string }
+	| { type: "tooManyRedirects" }
 	| { type: "tooLarge"; statusCode: number }
 	| { type: "unsupported"; contentType: string; statusCode: number };
 

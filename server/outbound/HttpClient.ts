@@ -43,6 +43,30 @@ export function isOutboundPolicyError(error: unknown): error is OutboundPolicyEr
 	return error instanceof OutboundPolicyError;
 }
 
+/** A site answers with one redirect after another. It would do so again. */
+export class TooManyRedirectsError extends Error {
+	constructor(url: string) {
+		super(`Too many redirects for ${url}`);
+		this.name = "TooManyRedirectsError";
+	}
+}
+
+/** The requests on the way from an address to the answer that its redirects lead to. */
+export class RedirectChain {
+	private readonly sent = new Set<string>();
+
+	/**
+	 * Refuses one redirect too many, and a request that would get the same answer again. Sites
+	 * redirect to the same URL to set a cookie or after a form, so method and cookies count too.
+	 */
+	add(method: string, url: string, cookies: string): void {
+		const request = `${method} ${url} ${cookies}`;
+		if (this.sent.has(request) || this.sent.size > MAX_REDIRECT_HOPS)
+			throw new TooManyRedirectsError(url);
+		this.sent.add(request);
+	}
+}
+
 /** Methods that carry a request body; only rendered pages' own scripts send them. */
 export type BodyMethod = "POST" | "PUT";
 
@@ -57,6 +81,8 @@ type HttpClientRequest = HttpClientRequestMethod & {
 	signal?: AbortSignal | undefined;
 	/** Returns a redirect to a public address, without its body, instead of following it. */
 	redirect?: "manual";
+	/** The redirects that led to this request, when a browser follows them one by one. */
+	chain?: RedirectChain;
 	/** Grants localhost only to this request's first hop; redirects remain public-only. */
 	allowLocalhostOnInitialRequest?: boolean;
 	/** Observe a normalized HTTP Location independently of whether it can be followed. */
@@ -187,15 +213,11 @@ export class PinnedHttpClient implements HttpClient {
 			signal,
 		});
 
-		const sent = new Set<string>();
-		for (let redirects = 0; ; redirects++) {
+		const chain = request.chain ?? new RedirectChain();
+		for (;;) {
 			signal?.throwIfAborted();
-			// Sites redirect to the same URL to set a cookie or after a form. Only the same request
-			// again would get the same answer again.
 			const cookie = await cookies.getCookieString(url.href);
-			const identity = `${method} ${url.href} ${cookie}`;
-			if (sent.has(identity)) throw new Error(`Redirect loop detected for ${url.href}`);
-			sent.add(identity);
+			chain.add(method, url.href, cookie);
 			await request.authorize?.(url.href, signal);
 
 			const hopHeaders = new Headers(headers);
@@ -218,7 +240,6 @@ export class PinnedHttpClient implements HttpClient {
 			await disposeResponseBody(response);
 			const next = normalizeOutboundUrl(new URL(location, url).href);
 			request.onRedirect?.(next.href);
-			if (redirects >= MAX_REDIRECT_HOPS) throw new Error(`Too many redirects for ${request.url}`);
 			addresses = await this.resolver.resolveHost(next.hostname, { signal });
 
 			if (request.redirect === "manual") {

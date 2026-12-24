@@ -264,6 +264,8 @@ export class PagePipeline {
 					"failure",
 					statusCode === 404 ? "Page not found (HTTP 404)" : `Server returned HTTP ${statusCode}`,
 				);
+			case "tooManyRedirects":
+				return finish("failure", "Too many redirects");
 			case "unsupported":
 				return finish("skip", `Unsupported content type ${fetched.contentType || "(missing)"}`);
 		}
