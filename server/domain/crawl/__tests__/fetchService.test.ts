@@ -150,7 +150,6 @@ test("carries the effective URL from static and dynamic acquisition", async () =
 	});
 	const result = {
 		content: "<main>dynamic</main>",
-		xhtml: false,
 		effectiveUrl: "https://dynamic.example/final/",
 		statusCode: 200,
 		contentType: "text/html",

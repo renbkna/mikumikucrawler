@@ -185,15 +185,15 @@ export class FetchService {
 			case "unsupported":
 				return attempt;
 			case "success": {
-				const { content, analysisHtml, xhtml, effectiveUrl } = attempt.result;
-				const { statusCode, contentType, xRobotsTag } = attempt.result;
+				const { content, analysisHtml, effectiveUrl, statusCode, contentType, xRobotsTag } =
+					attempt.result;
 				return {
 					type: "success",
 					document: {
 						kind: "html",
 						source: content,
 						...(analysisHtml === undefined ? {} : { analysisHtml }),
-						xhtml,
+						xhtml: isXhtml(contentType),
 					},
 					effectiveUrl,
 					statusCode,

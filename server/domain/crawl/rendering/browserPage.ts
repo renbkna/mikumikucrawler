@@ -246,7 +246,7 @@ export async function extractRenderedSnapshot(
 				({ maxBytes, maxNodes }) => {
 					const root = document.documentElement;
 					if (!root) {
-						return { content: "", xhtml: false, effectiveUrl: window.location.href };
+						return { content: "", effectiveUrl: window.location.href };
 					}
 					// Bound the walk before serialization. Count the resulting markup literally
 					// because the browser has already escaped it.
@@ -320,10 +320,7 @@ export async function extractRenderedSnapshot(
 					}
 
 					// Shadow roots are saved as the templates that declare them, so the source reads like one
-					// that a server sends. Only HTML has such templates, so an XHTML page with shadow roots is
-					// written as HTML. getHTML leaves out the tag of the element itself.
-					const xhtml =
-						shadowRoots.length === 0 && document.contentType === "application/xhtml+xml";
+					// that a server sends. getHTML leaves out the tag of the element itself.
 					const serialize = () => {
 						if (shadowRoots.length === 0) return root.outerHTML;
 						const page = document.implementation.createHTMLDocument();
@@ -380,7 +377,6 @@ export async function extractRenderedSnapshot(
 					return {
 						content,
 						...(analysisHtml !== undefined ? { analysisHtml } : {}),
-						xhtml,
 						effectiveUrl: window.location.href,
 					};
 				},

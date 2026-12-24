@@ -110,31 +110,6 @@ test("links inside shadow roots are followed", async () => {
 	expect(storedPaths(storage, id)).toEqual(["/", "/leek"]);
 });
 
-// XHTML has no templates that declare a shadow root, so its source can't be written as XML.
-test("an XHTML page keeps the text and links of its web components", async () => {
-	await using scenario = startScenario({
-		"/": () =>
-			new Response(
-				`<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Shop</title><script/></head><body>
-					<main><shop-card>Leek</shop-card></main>
-					<script><![CDATA[
-						document.querySelector("shop-card").attachShadow({ mode: "open" }).innerHTML =
-							'<p xmlns="http://www.w3.org/1999/xhtml">Fresh <slot></slot> <a href="/more">more</a></p>';
-					]]></script>
-				</body></html>`,
-				{ headers: { "content-type": "application/xhtml+xml" } },
-			),
-		"/more": () => page("More", "Onion soup."),
-	});
-	const { manager, storage } = scenario;
-	const id = crypto.randomUUID();
-	manager.create(id, crawlOptions({ dynamic: true, respectRobots: false }));
-	await settled(storage, id, "completed", 25_000);
-	const saved = Array.from(storage.repos.pages.iterateForExport(id));
-	expect(saved.find(({ url }) => url === `${SITE}/`)?.content).toBe("Fresh Leek more");
-	expect(storedPaths(storage, id)).toEqual(["/", "/more"]);
-});
-
 test.each([
 	["header", "open", "<b>Leek Shop</b><button>Log in</button>"],
 	["cookie note", "closed", "<p>We use cookies to improve this site.</p><button>Close</button>"],

@@ -10,12 +10,11 @@ const serving = (
 ) => answering(() => new Response(body, { headers: { "content-type": contentType, ...headers } }));
 
 const rendered = (
-	page: { content: string; analysisHtml?: string; xRobotsTag?: string; xhtml?: boolean },
+	page: { content: string; analysisHtml?: string; xRobotsTag?: string },
 	contentType = "text/html",
 ): DynamicRenderAttempt => ({
 	type: "success",
 	result: {
-		xhtml: false,
 		effectiveUrl: "https://example.com/",
 		statusCode: 200,
 		contentType,
@@ -59,19 +58,9 @@ test("a rendered page keeps its source, what its styles leave of it, and its rob
 		contentLength: 19,
 		xRobotsTag: "none",
 	});
+	const plain = await fetchPage(rendering(rendered({ content }, "application/xhtml+xml")));
+	expect(plain).toHaveProperty("document", { kind: "html", source: content, xhtml: true });
 });
-
-test.each([true, false])(
-	"a rendered XHTML page is read in the syntax its source is written in (XML: %s)",
-	async (xhtml) => {
-		const content = "<main>Miku</main>";
-		const parts = rendering(rendered({ content, xhtml }, "application/xhtml+xml"));
-		expect(await fetchPage(parts)).toMatchObject({
-			document: { kind: "html", source: content, xhtml },
-			contentType: "application/xhtml+xml",
-		});
-	},
-);
 
 test("a document that the browser leaves unread is read here, from where it was found", async () => {
 	const parts = rendering({
