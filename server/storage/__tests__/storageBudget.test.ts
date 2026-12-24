@@ -192,11 +192,19 @@ test("a full disk refuses a crawl as storage without room and keeps every run", 
 	reserve(0.1);
 });
 
-test("making room needs little disk space for a large search index and gives all of it back", () => {
-	using file = createDatabaseFile();
+/** Moves the test to a database on the disk. */
+function useDatabaseFile() {
+	const file = createDatabaseFile();
 	storage.close();
 	storage = createStorageFixture(file.path);
 	db = getTestDatabase(storage);
+	const databaseBytes = () => statSync(file.path).size;
+	const logBytes = () => statSync(`${file.path}-wal`).size;
+	return Object.assign(file, { databaseBytes, logBytes });
+}
+
+test("making room needs little disk space for a large search index and gives all of it back", () => {
+	using file = useDatabaseFile();
 	saveRun("removed", "completed", { words: 100_000 });
 	saveRun("large", "paused", { words: 200_000 });
 	storage.repos.crawlRuns.deleteRun("removed");
@@ -208,12 +216,11 @@ test("making room needs little disk space for a large search index and gives all
 	db.run("PRAGMA wal_autocheckpoint = 50");
 	db.run("PRAGMA wal_checkpoint(TRUNCATE)");
 	const { usedBytes } = budget.usage();
-	const database = statSync(file.path).size;
-	const logBytes = () => statSync(`${file.path}-wal`).size;
+	const databaseBytes = file.databaseBytes();
 	let mostLogBytes = 0;
 	const run = db.run.bind(db);
 	using _watch = spyOn(db, "run").mockImplementation((...statement) => {
-		mostLogBytes = Math.max(mostLogBytes, logBytes());
+		mostLogBytes = Math.max(mostLogBytes, file.logBytes());
 		return run(...statement);
 	});
 
@@ -222,9 +229,37 @@ test("making room needs little disk space for a large search index and gives all
 	expect(finds("large")).toBe(true);
 	expect(mostLogBytes).toBeGreaterThan(0);
 	expect(mostLogBytes).toBeLessThan((indexBytes ?? 0) / 2);
-	expect(logBytes()).toBe(0);
-	expect(statSync(file.path).size).toBe(database);
+	expect(file.logBytes()).toBe(0);
+	expect(file.databaseBytes()).toBe(databaseBytes);
 });
+
+// The deletion of 60000 words leaves enough free pages to rewrite the index in place, that of 5000
+// does not.
+test.each([60_000, 5000])(
+	"a saved run is only deleted once the disk has every byte of the search for space back (%d words)",
+	(words) => {
+		using file = useDatabaseFile();
+		saveRun("removed", "completed", { words });
+		const { usedBytes } = storage.budget.usage();
+		saveRun("finished", "completed", { words: 30_000 });
+		const runBytes = storage.budget.usage().usedBytes - usedBytes;
+		saveRun("paused", "paused", { words: 30_000 });
+		storage.repos.crawlRuns.deleteRun("removed");
+		const { budget } = filledBudget();
+		db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+		const sizes = () => ({ database: file.databaseBytes(), log: file.logBytes() });
+		const before = sizes();
+
+		let whileDeleted: unknown;
+		// Room for one and a half of the two runs that are left.
+		const maxPages = Math.floor((budget.usage().maxBytes - 1.5 * runBytes) / PAGE_BYTES);
+		budget.reserve("next", { maxPages, pagesScanned: 0 }, () => {
+			whileDeleted = { runs: savedRuns(), ...sizes() };
+		});
+		expect(whileDeleted).toEqual({ runs: ["paused"], ...before });
+		expect(file.logBytes()).toBe(0);
+	},
+);
 
 test("making room skips a run whose runtime still settles and undoes a failed admission", () => {
 	saveRun("settling", "completed", { completedAt: "2026-01-01 00:00:00" });
