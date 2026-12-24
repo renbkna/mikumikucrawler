@@ -19,6 +19,7 @@ type RobotsDecision =
 	| { type: "allowed"; crawlDelayMs?: number }
 	| { type: "disallowed" }
 	| { type: "unavailable"; reason: string }
+	/** The network policy refuses the site itself. */
 	| { type: "blocked"; reason: string };
 
 interface RobotsOutage {
@@ -81,12 +82,16 @@ export class RobotsService {
 			this.lifecycleController.signal,
 			AbortSignal.timeout(REQUEST_CONSTANTS.ROBOTS_FETCH_TIMEOUT_MS),
 		]);
+		let contacted = false;
 
 		try {
 			const response = await this.httpClient.fetch({
 				url: `${originKey}/robots.txt`,
 				headers: { "User-Agent": config.userAgent },
 				signal: timeoutSignal,
+				authorize: () => {
+					contacted = true;
+				},
 				...(allowLocalhostOnInitialRequest ? { allowLocalhostOnInitialRequest: true } : {}),
 			});
 			if (response.ok) {
@@ -123,7 +128,9 @@ export class RobotsService {
 				throw robotsAbortError(this.lifecycleController.signal);
 			}
 			const reason = getErrorMessage(error);
-			if (isOutboundPolicyError(error)) {
+			// Once the site was asked, only a redirect of its robots.txt can be refused. That says
+			// nothing about its pages.
+			if (isOutboundPolicyError(error) && !contacted) {
 				return { type: "blocked", reason };
 			}
 			return { type: "unavailable", reason, outage: {} };

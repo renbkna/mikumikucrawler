@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { link, page, redirect, SITE } from "./crawlFixture.js";
+import { link, page, SITE, type SiteRoutes } from "./crawlFixture.js";
 import { startCrawl } from "./virtualCrawl.js";
 
 const html = (source: string, headers: Record<string, string> = {}) =>
@@ -133,24 +133,32 @@ test.serial.each<
 });
 
 // A page that the crawl never asked for uses up no page of its site.
-test.serial.each<[string, () => Response, "skip" | "failure", string]>([
-	["excludes it", () => new Response(EXCLUDED), "skip", `[Robots] Disallowed: ${SITE}/`],
+test.serial.each<[string, string, SiteRoutes, "skip" | "failure", string]>([
 	[
-		"excludes it and asks for an impossible delay",
-		() => new Response(`${EXCLUDED}\nCrawl-delay: -1`),
+		"that robots.txt excludes",
+		`${SITE}/`,
+		{ "/robots.txt": () => new Response(EXCLUDED) },
 		"skip",
 		`[Robots] Disallowed: ${SITE}/`,
 	],
 	[
-		"leads to a private address",
-		() => redirect("http://10.0.0.1/"),
-		"failure",
-		`[Policy] Outbound request denied for ${SITE}/: Private or reserved IP address: 10.0.0.1`,
+		"that robots.txt excludes while it asks for an impossible delay",
+		`${SITE}/`,
+		{ "/robots.txt": () => new Response(`${EXCLUDED}\nCrawl-delay: -1`) },
+		"skip",
+		`[Robots] Disallowed: ${SITE}/`,
 	],
-])("a page whose robots.txt %s is not requested", async (_, robots, outcome, reason) => {
-	await using crawl = startCrawl({ "/robots.txt": robots, "/": () => page("Home", "text") });
+	[
+		"at a private address",
+		"http://10.0.0.1/",
+		{},
+		"failure",
+		"[Policy] Outbound request denied for http://10.0.0.1/: Private or reserved IP address: 10.0.0.1",
+	],
+])("a page %s is not requested", async (_, target, robots, outcome, reason) => {
+	await using crawl = startCrawl({ ...robots, "/": () => page("Home", "text") }, { target });
 	expect(await crawl.finish()).toMatchObject({ status: "completed" });
-	expect(crawl.requests.map(([, path]) => path)).toEqual(["/robots.txt"]);
+	expect(crawl.requests.map(([, path]) => path)).toEqual(Object.keys(robots));
 	expect(crawl.results()).toMatchObject([
 		{ outcome, reason, statusCode: null, responseMs: null, effectiveUrl: null },
 	]);

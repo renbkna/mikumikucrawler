@@ -53,13 +53,6 @@ test.serial.each<
 		["failure", "Private or reserved IP address: 10.0.0.1", null, "site.test"],
 	],
 	[
-		"a site whose robots.txt is at a private address",
-		`${OTHER}/`,
-		external,
-		{ [`${OTHER}/robots.txt`]: () => redirect(PRIVATE) },
-		["failure", "Private or reserved IP address: 10.0.0.1", null, "site.test"],
-	],
-	[
 		// The result names the last redirect.
 		"a site that does not answer",
 		`${OTHER}/`,
