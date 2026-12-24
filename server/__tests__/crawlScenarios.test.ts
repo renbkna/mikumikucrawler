@@ -11,6 +11,7 @@ test.serial(
 		const html = `<head><template><title>Wrong</title><meta name="robots" content="none"><meta name="description" content="Wrong"><base href="https://unused.example/"></template><title>Fruit</title></head>
  <body><template><img src="/dummy"><a href="/unused">Ignored</a></template><img src="/real">
  <main><h1>Introduction</h1><p>Or<em>anges</em> are delicious</p><p>Pears are sweet<br>Today</p></main><a href="/next">Next</a></body>`;
+		const childHtml = "<title>Next</title><p>Child of the first page</p>";
 		await using crawl = startCrawl(
 			{
 				"/": () =>
@@ -20,13 +21,18 @@ test.serial(
 							"x-robots-tag": "max-image-preview:none, googlebot: noindex, nofollow",
 						},
 					}),
-				"/next": () => page("Next", "Child"),
+				"/next": () => new Response(childHtml, { headers: { "content-type": "text/html" } }),
 			},
 			{ respectRobots: false, countMedia: true, contentOnly: true },
 		);
 		expect(await crawl.finish()).toMatchObject({
 			status: "completed",
-			counters: { successCount: 2, mediaFiles: 1, linksFound: 1 },
+			counters: {
+				successCount: 2,
+				mediaFiles: 1,
+				linksFound: 1,
+				totalDataKb: (html.length + childHtml.length) / 1024,
+			},
 		});
 		expect(requestedPaths(crawl)).toEqual(["/", "/next"]);
 		const { pages, search } = crawl.storage.repos;

@@ -64,7 +64,7 @@ function processPage(
 		localSeedUrl: null,
 		...services,
 	});
-	return { result: pipeline.process(item, signal), rescheduled, log };
+	return { result: pipeline.process(item, signal), state, rescheduled, log };
 }
 
 test("a page that runs out of time is tried again once its transport has let go", async () => {
@@ -179,6 +179,23 @@ test.each([
 		expect(await result).toMatchObject(charged);
 	},
 );
+
+test("a page that tries to leave keeps the place of the document it shows", async () => {
+	const { result, state } = processPage(
+		async (url, navigation, signal) => {
+			await navigation.authorize(url, signal);
+			navigation.onRedirect("https://shown.example/");
+			await navigation.authorize("https://shown.example/", signal);
+			await navigation.leave().authorize("https://files.example/setup", signal);
+			// Another page that took the place now would leave none when this one is saved.
+			expect(state.canAdmit("https://shown.example/other", "shown.example")).toBe(false);
+			return article();
+		},
+		{ options: { followExternalLinks: true, maxPagesPerDomain: 1 } },
+	);
+	expect(await result).toMatchObject({ outcome: "success", chargedDomain: "shown.example" });
+	expect(state.canAdmit("https://files.example/other", "files.example")).toBe(true);
+});
 
 /** A PDF as the fetch service hands it on, with what gives its place in memory back. */
 const fetchedPdf = (bytes: Uint8Array, release: () => void) =>

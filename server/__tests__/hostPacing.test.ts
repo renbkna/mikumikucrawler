@@ -65,6 +65,40 @@ test.serial(
 	},
 );
 
+test.serial("a page starts early enough to be ready when its turn comes", async () => {
+	const after = (ms: number, answer: () => Response) => async () => {
+		await Bun.sleep(ms);
+		return answer();
+	};
+	const noRules = () => new Response("", { status: 404 });
+	// Every port has its own robots.txt but is the same hostname.
+	const [first, second, third] = [1, 2, 3].map((port) => `http://site.test:808${port}`);
+	await using crawl = startQueuedCrawl(
+		{
+			[`${first}/robots.txt`]: after(1000, noRules),
+			[`${second}/robots.txt`]: after(500, noRules),
+			[`${third}/robots.txt`]: after(500, noRules),
+			[`${first}/`]: json,
+			[`${second}/`]: after(60_000, json),
+			[`${third}/`]: json,
+			[`${OTHER}/robots.txt`]: noRules,
+			// The crawl looks for work as this ends, while the second page stands in line.
+			[`${OTHER}/`]: after(5700, json),
+		},
+		[`${first}/`, `${OTHER}/`, `${second}/`, `${third}/`],
+		{ crawlDelay: 5000 },
+	);
+	expect(await crawl.finish()).toMatchObject({ status: "completed" });
+	expect(crawl.requests.filter(([, url]) => url.startsWith("http://site.test"))).toEqual([
+		[0, `${first}/robots.txt`],
+		[1000, `${first}/`],
+		[5000, `${second}/robots.txt`],
+		[6000, `${second}/`],
+		[10_500, `${third}/robots.txt`],
+		[11_000, `${third}/`],
+	]);
+});
+
 test.serial("a crawl delay above a minute counts as a minute, not as none", async () => {
 	await using crawl = startQueuedCrawl(
 		{ ...pages("/a", "/b", "/c"), ...robots("Crawl-delay: 120") },
@@ -77,6 +111,25 @@ test.serial("a crawl delay above a minute counts as a minute, not as none", asyn
 		[60_000, "/b"],
 		[120_000, "/c"],
 	]);
+});
+
+test.serial("a slow host does not hold up the pages of another one", async () => {
+	await using crawl = startQueuedCrawl(
+		{
+			...pages("/a", "/b", `${OTHER}/a`, `${OTHER}/b`),
+			...robots("Crawl-delay: 60"),
+			[`${OTHER}/robots.txt`]: () => new Response("", { status: 404 }),
+		},
+		[`${SITE}/a`, `${OTHER}/a`, `${OTHER}/b`, `${SITE}/b`],
+		{ crawlDelay: 200 },
+	);
+	expect(await crawl.finish()).toMatchObject({ status: "completed" });
+	expect(Object.fromEntries(crawl.requests.map(([at, url]) => [url, at]))).toMatchObject({
+		"/a": 0,
+		[`${OTHER}/a`]: 0,
+		[`${OTHER}/b`]: 200,
+		"/b": 60_000,
+	});
 });
 
 test.serial("waiting for the site's crawl delay does not use up the time of a page", async () => {
@@ -133,11 +186,38 @@ test.serial(
 			expect.objectContaining({ url: `${SITE}/b`, retries: 0 }),
 		]);
 		expect(crawl.results()).toHaveLength(4);
+		expect(crawl.messages.filter((message) => message.includes("Postponed"))).toEqual([
+			`[Crawler] Postponed: ${SITE}/a — site.test asked to wait 120s`,
+			`[Crawler] Postponed: ${SITE}/b — site.test asked to wait 120s`,
+		]);
 
 		expect(await crawl.finish()).toMatchObject({ status: "completed" });
 		expect(crawl.requests.slice(-2)).toEqual([
 			[120_400, "/a"],
 			[180_400, "/b"],
+		]);
+	},
+);
+
+test.serial(
+	"only the site that answered 429 is left alone, not the one that led there",
+	async () => {
+		await using crawl = startQueuedCrawl(
+			{
+				"/moved": () => redirect(`${OTHER}/busy`),
+				[`${OTHER}/busy`]: () =>
+					new Response("", { status: 429, headers: { "retry-after": "60" } }),
+				...pages("/a", `${OTHER}/b`),
+			},
+			[`${SITE}/moved`, `${SITE}/a`, `${OTHER}/b`],
+			{ respectRobots: false, crawlDelay: 200, maxConcurrentRequests: 1 },
+		);
+		await crawl.finish();
+		expect(crawl.requests).toEqual([
+			[0, "/moved"],
+			[0, `${OTHER}/busy`],
+			[200, "/a"],
+			[60_000, `${OTHER}/b`],
 		]);
 	},
 );

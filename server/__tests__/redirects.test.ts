@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { CrawlOptions } from "../../shared/contracts/index.js";
-import { page, redirect, SITE, type SiteRoutes } from "./crawlFixture.js";
+import { link, page, redirect, SITE, type SiteRoutes } from "./crawlFixture.js";
 import { startCrawl, startQueuedCrawl } from "./virtualCrawl.js";
 
 const OTHER = "https://other.test";
@@ -83,6 +83,32 @@ test.serial.each<
 	]);
 	const asked = crawl.requests.some(([, url]) => url === target);
 	expect(asked).toBe(reason === "Document request failed");
+});
+
+test.serial("a page that redirects to another site is saved as a page of that site", async () => {
+	await using crawl = startCrawl(
+		{
+			"/": () => redirect(`${OTHER}/`),
+			// The page takes the site's only place itself, so there is none for its link.
+			[`${OTHER}/`]: () => page("Other", link("/more")),
+			[`${OTHER}/more`]: () => page("More", "One page too many"),
+		},
+		{ ...external, respectRobots: false, maxPagesPerDomain: 1 },
+	);
+	expect(await crawl.finish()).toMatchObject({
+		status: "completed",
+		counters: { pagesScanned: 1, successCount: 1 },
+	});
+	expect(crawl.results()).toMatchObject([
+		{ url: `${SITE}/`, outcome: "success", effectiveUrl: `${OTHER}/`, redirectUrl: `${OTHER}/` },
+	]);
+	expect(crawl.storage.repos.crawlItems.listTerminalUrls(crawl.id)).toMatchObject([
+		{ chargedDomain: "other.test" },
+	]);
+	// The live event names the page as the queue and the results do.
+	expect(
+		crawl.events.flatMap(({ type, payload }) => (type === "crawl.page" ? [payload.url] : [])),
+	).toEqual([`${SITE}/`]);
 });
 
 // README, "Respect robots.txt": if rules are unavailable, the crawler logs why and continues.
