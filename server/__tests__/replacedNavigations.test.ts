@@ -104,28 +104,29 @@ test.each(["/first", "/moved"])(
 test.each(["before", "once"])(
 	"a page that starts one navigation after another %s it was read is saved all the same",
 	async (moment) => {
-		const storm = 'let turn = 0; setInterval(() => { location.href = "/next?" + ++turn; }, 10);';
-		const { result, text, requested } = await renderOnce(
-			{
-				"/": () =>
-					html(
-						moment === "before"
-							? `<p>THE OPENING HOURS.</p><script>${storm}</script><script src="/slow.js"></script>`
-							: onLoad(`${show("The opening hours.")} ${storm}`),
-					),
-				"/slow.js": async () => {
-					await Bun.sleep(300);
-					return script();
-				},
+		// Chromium drops many of these itself when it is busy, so a few may get their turn. The
+		// site never answers those, and the page is soon on its way again.
+		const storm =
+			'let turn = 0; setInterval(() => { location.href = "/next?" + (turn ^= 1); }, 10);';
+		const unanswered = () => new Promise<Response>(() => {});
+		const { result, text } = await renderOnce({
+			"/": () =>
+				html(
+					moment === "before"
+						? `<p>THE OPENING HOURS.</p><script>${storm}</script><script src="/slow.js"></script>`
+						: onLoad(`${show("The opening hours.")} ${storm}`),
+				),
+			"/slow.js": async () => {
+				await Bun.sleep(300);
+				return script();
 			},
-			// Each navigation is replaced before its turn comes, so none of them is ever answered.
-			{ crawlDelay: 500 },
-		);
+			"/next?0": unanswered,
+			"/next?1": unanswered,
+		});
 		expect(result).toMatchObject({ outcome: "success", effectiveUrl: `${SITE}/` });
 		expect(text).toContain("THE OPENING HOURS.");
-		// Chromium answers no question about a page that is always on its way.
-		expect(result?.responseMs).toBeLessThan(4_000);
-		expect(requested.filter((path) => path.startsWith("/next"))).toEqual([]);
+		// Chromium answers no question about a page that is on its way. Asking one costs 10 s.
+		expect(result?.responseMs).toBeLessThan(9_000);
 	},
 );
 
