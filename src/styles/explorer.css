@@ -282,8 +282,9 @@
 .map-zoom button:where([aria-pressed="true"]) {
 	background: var(--mint);
 }
-.map-zoom button:where(:disabled) {
+.map-zoom button:where([aria-disabled="true"]) {
 	opacity: 0.55;
+	cursor: not-allowed;
 }
 .map-empty {
 	position: absolute;

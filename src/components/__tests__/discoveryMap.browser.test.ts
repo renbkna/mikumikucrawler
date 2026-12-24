@@ -144,3 +144,31 @@ test("a slow click selects the node under the pointer", async () => {
 		expect(await node.getAttribute("aria-pressed")).toBe("true");
 	});
 });
+
+test("a zoom button at its limit keeps the focus and looks and acts disabled", async () => {
+	await withLiveMap(1, async (page) => {
+		const zoomIn = page.getByRole("button", { name: "Zoom in" });
+		const zoomOut = page.getByRole("button", { name: "Zoom out" });
+		const world = page.locator(".map-world");
+		const look = (button: typeof zoomIn) =>
+			button.evaluate((element) => {
+				const { opacity, cursor } = getComputedStyle(element);
+				return { opacity, cursor };
+			});
+		await zoomIn.focus();
+		for (let presses = 0; presses < 12; presses++) await page.keyboard.press("Enter");
+		expect(await zoomIn.evaluate((button) => button === document.activeElement)).toBe(true);
+		expect(await zoomIn.isDisabled()).toBe(true);
+		expect(await look(zoomIn)).toEqual({ opacity: "0.55", cursor: "not-allowed" });
+		expect(await look(zoomOut)).toEqual({ opacity: "1", cursor: "pointer" });
+		expect(await world.evaluate((element) => element.style.fontSize)).toBe("32px");
+
+		await page.getByRole("button", { name: "Fit discovery map" }).click();
+		await zoomOut.focus();
+		for (let presses = 0; presses < 12; presses++) await page.keyboard.press("Enter");
+		expect(await zoomOut.evaluate((button) => button === document.activeElement)).toBe(true);
+		expect(await zoomOut.isDisabled()).toBe(true);
+		expect(await zoomIn.isDisabled()).toBe(false);
+		expect(await world.evaluate((element) => element.style.fontSize)).toBe("8px");
+	});
+});

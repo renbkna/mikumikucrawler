@@ -310,12 +310,15 @@ export const DiscoveryMap = memo(function DiscoveryMap({
 					<span>Skipped</span>
 					<span>Failed</span>
 				</div>
+				{/* A disabled button would lose the focus at its limit. */}
 				<div className="map-zoom">
 					<button
 						type="button"
 						aria-label="Zoom out"
-						disabled={scale <= 0.5}
-						onClick={() => setZoom(Math.max(0.5, scale - 0.2))}
+						aria-disabled={scale <= 0.5}
+						onClick={() => {
+							if (scale > 0.5) setZoom(Math.max(0.5, scale - 0.2));
+						}}
 					>
 						<Minus size={16} />
 					</button>
@@ -330,8 +333,10 @@ export const DiscoveryMap = memo(function DiscoveryMap({
 					<button
 						type="button"
 						aria-label="Zoom in"
-						disabled={scale >= 2}
-						onClick={() => setZoom(Math.min(2, scale + 0.2))}
+						aria-disabled={scale >= 2}
+						onClick={() => {
+							if (scale < 2) setZoom(Math.min(2, scale + 0.2));
+						}}
 					>
 						<Plus size={16} />
 					</button>
