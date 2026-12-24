@@ -103,9 +103,11 @@ export function useSavedCrawls(
 					}
 					// An explicit rejection cannot establish a new selection. Another client
 					// may have changed the currently displayed run, so refresh it in place.
-					if (status === 404 || status === 409) {
+					if (status === 404)
+						dispatch({ type: "crawlMissing", crawlId: sessionId, reason: result.error });
+					if (status === 409) {
 						dispatch({ type: "resumableSessionUnavailable", sessionId });
-						if (status === 409 && stateRef.current.activeCrawlId === sessionId) {
+						if (stateRef.current.activeCrawlId === sessionId) {
 							const current = await getCrawlRecoverySnapshot(sessionId, signal);
 							if (!signal.aborted && current.ok) onResumeSnapshot(current.data, "conflict");
 						}

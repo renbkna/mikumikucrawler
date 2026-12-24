@@ -50,7 +50,8 @@ export type CrawlControllerAction =
 	| { type: "crawlAccepted"; kind: "start"; data: CrawlSummary | CrawlRecoverySnapshot }
 	| { type: "crawlAccepted"; kind: "resume"; data: CrawlRecoverySnapshot }
 	| { type: "sseEventReceived"; envelope: CrawlEventEnvelope }
-	| { type: "activeCrawlMissing"; crawlId: string; reason: string }
+	/** The server has no such crawl anymore, because another tab deleted it for example. */
+	| { type: "crawlMissing"; crawlId: string; reason: string }
 	| { type: "resumableSessionDeleted" | "resumableSessionUnavailable"; sessionId: string }
 	| ResumableSessionsAction;
 
@@ -414,16 +415,20 @@ function reduceState(
 				? synchronizeSnapshot(next, data)
 				: synchronizeCrawlSummary(next, crawl);
 		}
-		case "activeCrawlMissing":
-			if (state.activeCrawlId !== action.crawlId || isTerminalRunPhase(state.runPhase))
-				return state;
-			return {
+		case "crawlMissing": {
+			const next = {
 				...state,
+				resumableSessions: removeResumableSession(state.resumableSessions, action.crawlId),
+			};
+			if (state.activeCrawlId !== action.crawlId || isTerminalRunPhase(state.runPhase)) return next;
+			return {
+				...next,
 				runPhase: "stopped",
 				stopReason: action.reason,
 				queueStats: retainedQueueStats(state, state.stats, "stopped"),
 				pendingCommand: afterSettlement(state.pendingCommand),
 			};
+		}
 		case "resumableSessionUnavailable":
 		case "resumableSessionDeleted": {
 			const nextState =

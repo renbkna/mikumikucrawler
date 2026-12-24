@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { crawlComplete, exportedUrls, FAST, notification, sharedApp } from "./appFixture.js";
+import {
+	crawlComplete,
+	exportedUrls,
+	FAST,
+	mapNode,
+	notification,
+	sharedApp,
+} from "./appFixture.js";
 import { openHeldSite, START } from "./heldSite.js";
 
 // What a user finds again after pausing, stopping or deleting. See userJourneys for what is real here.
@@ -62,4 +69,7 @@ test("a deleted crawl is gone, also for a tab that still shows it", async () => 
 	await first.bringToFront();
 	await first.getByRole("button", { name: "Resume crawl" }).click();
 	await notification(first, "Crawl not found").waitFor();
+	await first.getByText("Crawl was stopped").waitFor();
+	expect(await first.getByRole("button", { name: "Resume crawl" }).count()).toBe(0);
+	expect(await mapNode(first, START).count()).toBe(1);
 });

@@ -265,16 +265,13 @@ describe("crawl controller reducer", () => {
 			error: null,
 		});
 		for (const action of [
-			{ type: "resumableSessionUnavailable", sessionId: first.id },
+			{ type: "resumableSessionUnavailable", sessionId: second.id },
 			{ type: "resumableSessionDeleted", sessionId: second.id },
+			{ type: "crawlMissing", crawlId: second.id, reason: "Crawl not found" },
 		] as const) {
 			const next = reduce(loaded, action).state;
-			expect(next.activeCrawlId).toBe(first.id);
-			expect(next.resumableSessions).toEqual({
-				items: [action.sessionId === first.id ? second : first],
-				isLoading: false,
-				error: null,
-			});
+			expect(next).toMatchObject({ activeCrawlId: first.id, runPhase: "paused" });
+			expect(next.resumableSessions).toEqual({ items: [first], isLoading: false, error: null });
 		}
 	});
 
@@ -566,7 +563,7 @@ describe("crawl controller reducer", () => {
 			queueStats: { activeRequests: 1, queueLength: 2, elapsedTime: 3, pagesPerSecond: 1 },
 		});
 		const missing = {
-			type: "activeCrawlMissing",
+			type: "crawlMissing",
 			crawlId: "crawl-1",
 			reason: "Crawl not found",
 		} as const;
@@ -582,9 +579,9 @@ describe("crawl controller reducer", () => {
 		});
 		expect(getCrawlCommandAvailability(ended).canStart).toBe(true);
 
-		expect(reduce(state, { ...missing, crawlId: "crawl-2" }).state).toBe(state);
+		expect(reduce(state, { ...missing, crawlId: "crawl-2" }).state).toEqual(state);
 		const completed = active({ runPhase: "completed" });
-		expect(reduce(completed, missing).state).toBe(completed);
+		expect(reduce(completed, missing).state).toEqual(completed);
 	});
 
 	test("clears command identity on matching completion and reports matching failures", () => {
