@@ -44,6 +44,7 @@ export const ProgressBar = memo(function ProgressBar({
 				? Pause
 				: AlertCircle;
 	const slots = Math.min(limit, 20);
+	const saved = `${stored} ${stored === 1 ? "page" : "pages"} saved`;
 	return (
 		<>
 			<div className="capacity">
@@ -54,7 +55,7 @@ export const ProgressBar = memo(function ProgressBar({
 					</div>
 					<span>Pages saved</span>
 				</div>
-				<div className="hearts" role="img" aria-label={`${stored} pages saved, limit ${limit}`}>
+				<div className="hearts" role="img" aria-label={`${saved}, limit ${limit}`}>
 					{Array.from({ length: slots }, (_, index) => index + 1).map((heart) => {
 						const slot = heart - 1;
 						const fill = Math.min(1, Math.max(0, (stored / limit) * slots - slot));

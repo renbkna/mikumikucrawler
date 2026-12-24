@@ -46,7 +46,7 @@ test("a tab that loses its connection says so and catches up with what it missed
 	// Four pages are saved while the tab hears nothing, and the last three are asked for.
 	journey.release(4);
 	await journey.untilRequested(9);
-	expect(await page.getByRole("img", { name: "1 pages saved" }).count()).toBe(1);
+	expect(await page.getByRole("img", { name: "1 page saved" }).count()).toBe(1);
 
 	network.restore();
 	await untilNews(page, page.getByRole("img", { name: "5 pages saved" }));

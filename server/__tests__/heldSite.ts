@@ -39,7 +39,7 @@ export async function openHeldSite(app: ReturnType<typeof sharedApp>) {
 		/** Launches the crawl. The start page is saved then, and the site holds the next five. */
 		async launch(settings?: Settings) {
 			await launch(journey.page, START, settings);
-			await journey.page.getByRole("img", { name: "1 pages saved" }).waitFor();
+			await journey.page.getByRole("img", { name: "1 page saved" }).waitFor();
 			await untilRequested(6);
 		},
 		/** Pauses the crawl and returns once the server knows, while the site still holds the pages. */

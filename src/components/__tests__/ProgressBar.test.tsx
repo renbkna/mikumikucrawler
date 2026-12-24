@@ -41,6 +41,14 @@ test("a completed crawl fills hearts by saved pages against the limit", () => {
 	expect(markup).toContain("Crawl complete");
 });
 
+test("the hearts count one saved page as one page", () => {
+	const stats = { ...createEmptyCrawlCounters(), pagesScanned: 1, successCount: 1 };
+	const markup = renderToStaticMarkup(
+		<ProgressBar stats={stats} stored={1} limit={50} progress={2} runPhase="running" />,
+	);
+	expect(markup).toContain('aria-label="1 page saved, limit 50"');
+});
+
 test.each([
 	["interrupted", "Crawl was interrupted"],
 	["stopped", "Crawl was stopped"],
