@@ -12,8 +12,8 @@ const session = {id: 'saved-1', target: 'https://example.com/', status: 'paused'
   updatedAt: new Date().toISOString()};
 createRoot(document.getElementById('root')).render(React.createElement(ResumeSessionsPanel, {
   sessions: [session], isLoading: false, fetchError: null, isActionPending: false,
-  onRefresh() {}, onDelete: (id) => calls.push('delete:' + id), onClose: () => calls.push('close'),
-  onResume: () => false,
+  onRefresh() {}, onDelete: async (id) => void calls.push('delete:' + id) ?? null, onClose: () => calls.push('close'),
+  onResume: async () => null,
 }));
 `;
 

@@ -1,6 +1,7 @@
 import { RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ResumableSessionSummary } from "../../shared/contracts/index.js";
+import type { CommandOutcome } from "../hooks/useCrawlCommands";
 import { useFocusHandoff } from "../hooks/useFocusHandoff";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
@@ -9,16 +10,14 @@ import { Sticker } from "./Sticker";
 interface ResumeSessionsPanelProps {
 	sessions: ResumableSessionSummary[];
 	isLoading: boolean;
+	/** Why the list could not be read. The panel itself keeps why the server refused a resume or a delete. */
 	fetchError: string | null;
 	isActionPending: boolean;
 	onRefresh: () => void;
-	onDelete: (sessionId: string) => void;
+	onDelete: (sessionId: string) => Promise<CommandOutcome<unknown>>;
 	onClose: () => void;
-	/**
-	 * Called when the user confirms a session resume.
-	 * The panel closes only after this returns success.
-	 */
-	onResume: (sessionId: string) => boolean | Promise<boolean>;
+	/** The panel closes only after a success. */
+	onResume: (sessionId: string) => Promise<CommandOutcome<unknown>>;
 }
 
 /** Returns a human-readable relative time string, e.g. "3h ago". */
@@ -48,6 +47,8 @@ export function ResumeSessionsPanel({
 	const refreshButton = useRef<HTMLButtonElement>(null);
 	const handOver = useFocusHandoff(refreshButton);
 	const [pendingDelete, setPendingDelete] = useState<ResumableSessionSummary | null>(null);
+	const [refusal, setRefusal] = useState<string | null>(null);
+	const error = refusal ?? fetchError;
 
 	// The panel is mounted only while open, so opening it refreshes the list.
 	useEffect(() => {
@@ -56,15 +57,21 @@ export function ResumeSessionsPanel({
 
 	// ── Event handlers ─────────────────────────────────────────────────────────
 
-	const handleResume = async (session: ResumableSessionSummary) => {
-		if (isActionPending) {
-			return;
-		}
+	const settle = async (command: Promise<CommandOutcome<unknown>>) => {
+		setRefusal(null);
+		const outcome = await command;
+		if (outcome && !outcome.ok) setRefusal(outcome.error);
+		return outcome?.ok === true;
+	};
 
-		const resumed = await onResume(session.id);
-		if (resumed) {
-			onClose();
-		}
+	const handleResume = async (session: ResumableSessionSummary) => {
+		if (isActionPending) return;
+		if (await settle(onResume(session.id))) onClose();
+	};
+
+	const handleRefresh = () => {
+		setRefusal(null);
+		onRefresh();
 	};
 
 	return (
@@ -81,7 +88,7 @@ export function ResumeSessionsPanel({
 					<button
 						ref={refreshButton}
 						type="button"
-						onClick={canRefresh ? onRefresh : undefined}
+						onClick={canRefresh ? handleRefresh : undefined}
 						aria-disabled={!canRefresh}
 						className="p-2 rounded-full hover:bg-miku-teal/10 text-[var(--soft)] hover:text-miku-teal-dark transition-colors aria-disabled:opacity-40 aria-disabled:cursor-not-allowed"
 						aria-label="Refresh session list"
@@ -102,12 +109,12 @@ export function ResumeSessionsPanel({
 			{/* ── Body ───────────────────────────────────────────────────────── */}
 			<div className="space-y-3">
 				{/* Error state */}
-				{fetchError && (
+				{error && (
 					<div
 						role="alert"
 						className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium"
 					>
-						{fetchError}
+						{error}
 					</div>
 				)}
 
@@ -121,7 +128,7 @@ export function ResumeSessionsPanel({
 				)}
 
 				{/* Empty state */}
-				{!isLoading && sessions.length === 0 && !fetchError && (
+				{!isLoading && sessions.length === 0 && !error && (
 					<div className="saved-empty">
 						<div className="empty-sleeve" aria-hidden="true">
 							<div className="sleepy-miku">
@@ -208,7 +215,7 @@ export function ResumeSessionsPanel({
 					confirmLabel="Delete"
 					onConfirm={() => {
 						setPendingDelete(null);
-						onDelete(pendingDelete.id);
+						void settle(onDelete(pendingDelete.id));
 					}}
 					onCancel={() => setPendingDelete(null)}
 				/>

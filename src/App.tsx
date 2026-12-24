@@ -439,9 +439,9 @@ export default function App() {
 						onClose={() => setDialog((current) => (current === "saved" ? null : current))}
 						onResume={async (sessionId) => {
 							beam.skip();
-							const resumed = await crawl.resumeCrawl(sessionId);
-							if (resumed) setEditing(false);
-							return resumed;
+							const outcome = await crawl.resumeCrawl(sessionId);
+							if (outcome?.ok) setEditing(false);
+							return outcome;
 						}}
 					/>
 				)}

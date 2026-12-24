@@ -109,7 +109,9 @@ test("a launch and a resume that lost their answers are told about it, each once
 			await page.waitForFunction("!c.isCrawling");
 			expect(await page.evaluate(notices)).toEqual([notice]);
 			expect(storage.repos.crawlRuns.getById(id)?.status).toBe("paused");
-			expect(await page.evaluate(`c.resumeCrawl(${JSON.stringify(id)})`)).toBe(true);
+			expect(await page.evaluate(`c.resumeCrawl(${JSON.stringify(id)})`)).toMatchObject({
+				ok: true,
+			});
 			await page.waitForFunction("c.runPhase === 'completed'");
 			await page.waitForFunction(`${notices}.length === 2`);
 			expect(await page.evaluate(notices)).toEqual([notice, notice]);

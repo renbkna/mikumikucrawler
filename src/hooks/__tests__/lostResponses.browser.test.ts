@@ -60,11 +60,9 @@ test.each([
 			const resumed = await page.evaluate(`c.resumeCrawl(${JSON.stringify(id)})`);
 
 			expect(manager.hasLiveRuntime(id)).toBe(true);
-			expect(resumed).toBe(true);
+			expect(resumed).toMatchObject({ ok: true });
 			await page.waitForFunction("c.runPhase === 'running' && c.canPause");
-			expect(await page.evaluate(`[c.activeCrawlId, c.resumableSessionsError, ${errors}]`)).toEqual(
-				[id, null, []],
-			);
+			expect(await page.evaluate(`[c.activeCrawlId, ${errors}]`)).toEqual([id, []]);
 		} finally {
 			finish.resolve();
 		}
@@ -83,7 +81,7 @@ async function loseResume(page: Page, { manager, storage }: Scenario): Promise<s
 	await page.waitForFunction("c.resumableSessions.length === 1");
 	await loseNextResponse(page, "**/resume");
 	await page.route("**/snapshot", (route) => route.abort("connectionreset"), { times: 1 });
-	expect(await page.evaluate("c.resumeCrawl(id)")).toBe(false);
+	expect(await page.evaluate("c.resumeCrawl(id)")).toMatchObject({ ok: false });
 	expect(manager.hasLiveRuntime(id)).toBe(true);
 	return id;
 }
@@ -107,9 +105,9 @@ test.each([
 			await page.evaluate(before);
 			expect(await page.evaluate(`[c.activeCrawlId, ${savedIds}]`)).toEqual([null, [id]]);
 
-			expect(await page.evaluate("c.resumeCrawl(id)")).toBe(true);
+			expect(await page.evaluate("c.resumeCrawl(id)")).toMatchObject({ ok: true });
 			await page.waitForFunction("c.activeCrawlId === id && c.runPhase === 'running'");
-			expect(await page.evaluate("[c.canPause, c.resumableSessionsError]")).toEqual([true, null]);
+			expect(await page.evaluate("c.canPause")).toBe(true);
 			await page.waitForFunction("c.connectionState === 'connected'");
 		} finally {
 			finish.resolve();
@@ -126,7 +124,7 @@ test("a resume without an answer finds out that its crawl is deleted", async () 
 		await page.waitForFunction("c.resumableSessions.length === 1");
 		expect(manager.delete("deleted")).toEqual({ type: "deleted" });
 		await loseNextResponse(page, "**/resume");
-		expect(await page.evaluate("c.resumeCrawl('deleted')")).toBe(false);
+		expect(await page.evaluate("c.resumeCrawl('deleted')")).toMatchObject({ ok: false });
 		await page.waitForFunction("!c.isSavedMutationPending");
 		expect(await page.evaluate(savedIds)).toEqual([]);
 	});
@@ -162,7 +160,7 @@ test("a finished crawl stays on screen while an earlier resume has no answer", a
 				[lost],
 			]);
 
-			expect(await page.evaluate("c.resumeCrawl(id)")).toBe(true);
+			expect(await page.evaluate("c.resumeCrawl(id)")).toMatchObject({ ok: true });
 			await page.waitForFunction("c.activeCrawlId === id && c.runPhase === 'running'");
 			expect(await page.evaluate("c.resumableSessions")).toEqual([]);
 		} finally {
@@ -288,10 +286,10 @@ test.each(["completed", "running", "paused"] as const)(
 			await pauseExample(page);
 			expect(
 				await page.evaluate(`window.loseResume=true;run.status='${status}';c.resumeCrawl(run.id)`),
-			).toBe(status !== "paused");
+			).toMatchObject(
+				status === "paused" ? { ok: false, error: "resume response lost" } : { ok: true },
+			);
 			await page.waitForFunction(`!c.isSavedMutationPending && c.runPhase==='${status}'`);
-			if (status === "paused")
-				expect(await page.evaluate("c.resumableSessionsError")).toBe("resume response lost");
 		});
 	},
 );
@@ -384,7 +382,7 @@ test.each([true, false])(
 					"run.status='paused';emit('crawl.paused',{counters:run.counters,stopReason:null})",
 				);
 				await page.waitForFunction("c.runPhase==='paused'");
-				expect(await page.evaluate("c.resumeCrawl(run.id)")).toBe(true);
+				expect(await page.evaluate("c.resumeCrawl(run.id)")).toMatchObject({ ok: true });
 				await page.waitForFunction("c.runPhase==='running'");
 				expect(
 					await page.evaluate(

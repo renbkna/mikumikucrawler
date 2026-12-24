@@ -74,8 +74,8 @@ export function useSavedCrawls(
 	}, [settledId, refreshResumableSessions]);
 
 	const resumeCrawl = useCallback(
-		async (sessionId: string) => {
-			const outcome = await executeCommand("resume", {
+		(sessionId: string) =>
+			executeCommand("resume", {
 				request: async (signal) => {
 					cancelResumableRefresh();
 					const result = await resumeCrawlRequest(sessionId, signal);
@@ -109,9 +109,7 @@ export function useSavedCrawls(
 					unansweredResumes.current.delete(sessionId);
 					onResumeSnapshot(snapshot, "accepted");
 				},
-			});
-			return outcome?.ok === true;
-		},
+			}),
 		[onResumeSnapshot, cancelResumableRefresh, executeCommand, dispatch, stateRef],
 	);
 
@@ -126,7 +124,7 @@ export function useSavedCrawls(
 			});
 			// The server returns a bounded list. Deletion can reveal another saved run.
 			if (outcome?.ok) void refreshResumableSessions();
-			return outcome?.ok === true;
+			return outcome;
 		},
 		[cancelResumableRefresh, dispatch, executeCommand, refreshResumableSessions],
 	);

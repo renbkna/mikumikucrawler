@@ -191,7 +191,8 @@ test.each(["resume", "delete", "start"] as const)(
 		expect(canStartCommand(state, "start")).toBe(false);
 		const refused = reduce(state, failed(kind, "offline")).state;
 		expect(canStartCommand(refused, "start")).toBe(true);
-		expect(refused.resumableSessions.error).toBe(kind === "start" ? null : "offline");
+		// The list itself was read. What was refused is no error of it.
+		expect(refused.resumableSessions.error).toBeNull();
 	},
 );
 
@@ -210,8 +211,11 @@ test("resuming or deleting a saved crawl ends the refresh it would overtake", ()
 		{ type: "resumableSessionsLoaded", sessions: [paused] },
 		{ type: "resumableSessionsLoading" },
 	).state;
-	for (const kind of ["resume", "delete"] as const)
+	const unread = reduce(loading, { type: "resumableSessionsFailed", error: "offline" }).state;
+	for (const kind of ["resume", "delete"] as const) {
 		expect(reduce(loading, requested(kind)).state.resumableSessions.isLoading).toBe(false);
+		expect(reduce(unread, requested(kind)).state.resumableSessions.error).toBe("offline");
+	}
 	const { state } = reduce(
 		loading,
 		requested("delete"),

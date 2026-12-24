@@ -430,7 +430,7 @@ function reduceState(
 				...state,
 				pendingCommand: action.kind,
 				resumableSessions: isSavedMutation(action.kind)
-					? { ...state.resumableSessions, isLoading: false, error: null }
+					? { ...state.resumableSessions, isLoading: false }
 					: state.resumableSessions,
 			};
 		case "commandSucceeded":
@@ -497,13 +497,7 @@ function applyCommandFailed(
 		? synchronizeSnapshot(state, action.recoveredSnapshot)
 		: withoutEffects(state);
 	return {
-		state: {
-			...next,
-			resumableSessions: isSavedMutation(action.kind)
-				? { ...next.resumableSessions, error: action.error }
-				: next.resumableSessions,
-			pendingCommand: null,
-		},
+		state: { ...next, pendingCommand: null },
 		effects: isStopInEffect(action.kind, next.runPhase)
 			? effects
 			: [...effects, { type: "toast", level: "error", message: action.error }],

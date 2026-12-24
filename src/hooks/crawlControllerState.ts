@@ -29,6 +29,7 @@ export function isSavedMutation(kind: CommandKind | null): boolean {
 export interface ResumableSessionsState {
 	items: ResumableSessionSummary[];
 	isLoading: boolean;
+	/** Why the list could not be read. What the server refused to do with one of its crawls is told by the command. */
 	error: string | null;
 }
 

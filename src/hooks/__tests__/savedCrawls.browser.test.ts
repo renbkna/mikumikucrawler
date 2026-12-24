@@ -22,10 +22,8 @@ test.each([
 				window.run=${status}===404 ? null : {...savedList[0],status:${status}===409?'completed':'paused'};
 				c.refreshResumableSessions()`);
 			await page.waitForFunction("c.resumableSessions.length===1");
-			expect(await page.evaluate("c.resumeCrawl('other')")).toBe(false);
-			await page.waitForFunction(
-				`c.resumableSessionsError==='${error}' && !c.isSavedMutationPending`,
-			);
+			expect(await page.evaluate("c.resumeCrawl('other')")).toEqual({ ok: false, status, error });
+			await page.waitForFunction("!c.isSavedMutationPending");
 			expect(
 				await page.evaluate(
 					"[c.activeCrawlId===original,c.resumableSessions.length,snapshotCalls.length]",
@@ -45,13 +43,11 @@ test.each(["running", "completed"] as const)(
 				await page.evaluate(
 					`window.resumeFailure={ok:false,status:409,error:'Resume rejected'};run.status='${status}';run.eventSequence++;c.resumeCrawl(run.id)`,
 				),
-			).toBe(false);
+			).toMatchObject({ ok: false, error: "Resume rejected" });
 			await page.waitForFunction(`c.runPhase==='${status}' && !c.isSavedMutationPending`);
 			expect(
-				await page.evaluate(
-					"[c.searchQuery,c.resumableSessionsError,handlers!==oldStream,c.resumableSessions.length]",
-				),
-			).toEqual(["needle", "Resume rejected", status === "running", 0]);
+				await page.evaluate("[c.searchQuery,handlers!==oldStream,c.resumableSessions.length]"),
+			).toEqual(["needle", status === "running", 0]);
 		});
 	},
 );
@@ -62,7 +58,7 @@ test("deletion refills the bounded saved list from the next stored crawl", async
 			"window.savedList=Array.from({length:25},(_,id)=>({id:String(id)}));window.afterDelete=[...savedList.slice(1),{id:'25'}];c.refreshResumableSessions()",
 		);
 		await page.waitForFunction("c.resumableSessions.length===25");
-		expect(await page.evaluate("c.deleteResumableSession('0')")).toBe(true);
+		expect(await page.evaluate("c.deleteResumableSession('0')")).toEqual({ ok: true });
 		await page.waitForFunction(
 			"!c.isSavedMutationPending && !c.resumableSessionsLoading && c.resumableSessions[0].id==='1'",
 		);
@@ -95,7 +91,7 @@ test("resume cancels a stale list refresh", async () => {
 		await pauseExample(page);
 		await page.evaluate("window.holdList=true;window.done=c.refreshResumableSessions();void 0");
 		await page.waitForFunction("!!listCalls.at(-1).release");
-		expect(await page.evaluate("c.resumeCrawl(run.id)")).toBe(true);
+		expect(await page.evaluate("c.resumeCrawl(run.id)")).toMatchObject({ ok: true });
 		expect(await page.evaluate("listCalls.at(-1).signal.aborted")).toBe(true);
 		await page.evaluate("holdList=false;listCalls.at(-1).release();done");
 		await page.waitForFunction("c.runPhase==='running'");
@@ -117,12 +113,14 @@ test.each([
 			await pauseExample(page);
 			expect(
 				await page.evaluate("window.loseResume=window.failSnapshot=true;c.resumeCrawl(run.id)"),
-			).toBe(false);
+			).toMatchObject({ ok: false });
 			expect(await listed("[]")).toBe(1);
 
-			expect(await page.evaluate(`failSnapshot=false;${answer};c.resumeCrawl(run.id)`)).toBe(
-				resumed,
-			);
+			expect(
+				await page.evaluate(`failSnapshot=false;${answer};c.resumeCrawl(run.id)`),
+			).toMatchObject({
+				ok: resumed,
+			});
 			// The list is the server's again: a crawl that another tab takes away disappears.
 			expect(await listed("[{...run,status:'paused'}]")).toBe(1);
 			expect(await listed("[]")).toBe(0);

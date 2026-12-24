@@ -14,7 +14,7 @@ import {
 const COMMAND_BUSY_MESSAGE = "Another command is already running";
 
 /** A command's settled result, or null when the controller lifetime or a superseding command abandoned it. */
-type CommandOutcome<T> = ApiResult<T> | null;
+export type CommandOutcome<T> = ApiResult<T> | null;
 
 interface CommandSpec<T> {
 	request(signal: AbortSignal): Promise<ApiResult<T>>;

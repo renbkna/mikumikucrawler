@@ -88,7 +88,7 @@ test("a launch and a resume read the saved crawl once, when their stream has ope
 			await page.waitForFunction("c.runPhase === 'paused'");
 			requests.length = 0;
 			snapshot = recovered();
-			expect(await page.evaluate("c.resumeCrawl(c.activeCrawlId)")).toBe(true);
+			expect(await page.evaluate("c.resumeCrawl(c.activeCrawlId)")).toMatchObject({ ok: true });
 			await snapshot;
 			expect(requests).toEqual(["resume", "events", "snapshot"]);
 		} finally {
@@ -340,9 +340,9 @@ test("a delayed pause snapshot fills a gap without releasing a newer resume", as
 		expect(await page.evaluate("c.canStart")).toBe(false);
 		expect(await page.evaluate("c.startCrawl()")).toBe("failed");
 		expect(await page.evaluate("posts.length")).toBe(1);
-		expect(await page.evaluate("holdSnapshot=false; snapshotCalls[2].release(); resumed")).toBe(
-			true,
-		);
+		expect(
+			await page.evaluate("holdSnapshot=false; snapshotCalls[2].release(); resumed"),
+		).toMatchObject({ ok: true });
 		await page.waitForFunction("c.runPhase==='running'");
 	});
 }, 20_000);
