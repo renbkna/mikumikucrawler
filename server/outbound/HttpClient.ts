@@ -68,6 +68,14 @@ type HttpClientRequest = HttpClientRequestMethod & {
 	authorize?: ((url: string, signal?: AbortSignal) => Promise<void> | void) | undefined;
 };
 
+/** How a request fails that no server received. */
+const NOT_CONNECTED: ReadonlySet<string | undefined> = new Set([
+	"ECONNREFUSED",
+	"ENETUNREACH",
+	"EHOSTUNREACH",
+	"EAFNOSUPPORT",
+]);
+
 /** Headers that describe a request body; a redirect that drops the body drops them too. */
 const REQUEST_BODY_HEADERS = [
 	"content-encoding",
@@ -231,12 +239,13 @@ export class PinnedHttpClient implements HttpClient {
 		}
 	}
 
-	/** The answer of the first address that gives one. */
+	/** The answer of the first address that gives one. A write that may have arrived ends the search. */
 	private async send(
 		url: URL,
 		addresses: readonly string[],
 		init: PinnedRequestInit,
 	): Promise<Response> {
+		const isWrite = init.method !== "GET" && init.method !== "HEAD";
 		let lastError: unknown;
 		for (const address of addresses) {
 			const pinned = new URL(url);
@@ -246,6 +255,7 @@ export class PinnedHttpClient implements HttpClient {
 			} catch (error) {
 				init.signal?.throwIfAborted();
 				lastError = error;
+				if (isWrite && !NOT_CONNECTED.has((error as NodeJS.ErrnoException).code)) break;
 			}
 		}
 		throw toError(lastError);

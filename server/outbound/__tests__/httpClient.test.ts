@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import type { Resolver } from "../HttpClient.js";
+import { PinnedHttpClient, type Resolver } from "../HttpClient.js";
 import { clientFor } from "./clientFixture.js";
 
 test("pins fetches to the resolved IP while preserving host header and TLS server name", async () => {
@@ -92,4 +92,35 @@ test("address fallback stops at the first response and preserves redirects witho
 	]);
 	expect(response.status).toBe(302);
 	expect(response.url).toBe("http://example.com:8080/a");
+});
+
+test.each([
+	["a POST that may have arrived is not sent again", "POST", false, 1],
+	["a GET is sent to the next address", "GET", false, 2],
+	["a POST that no server accepted is sent to the next address", "POST", true, 2],
+] as const)("%s after a failed connection", async (_, method, refused, tries) => {
+	let received = 0;
+	const hangingUp = Bun.listen({
+		hostname: "127.0.0.1",
+		port: 0,
+		socket: {
+			data(socket) {
+				received++;
+				socket.end();
+			},
+		},
+	});
+	try {
+		const server = `http://127.0.0.1:${refused ? 1 : hangingUp.port}/`;
+		const send = mock((_url: string, init: RequestInit) => fetch(server, init));
+		const resolver = { resolveHost: async () => ["93.184.216.34", "93.184.216.35"] };
+		const body = method === "POST" ? { method, body: new Uint8Array([1]) } : {};
+		await expect(
+			new PinnedHttpClient(resolver, send).fetch({ url: "http://example.com/order", ...body }),
+		).rejects.toMatchObject({ code: refused ? "ECONNREFUSED" : "ECONNRESET" });
+		expect(send).toHaveBeenCalledTimes(tries);
+		expect(received).toBe(refused ? 0 : tries);
+	} finally {
+		hangingUp.stop(true);
+	}
 });
