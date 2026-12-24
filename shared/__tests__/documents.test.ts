@@ -36,18 +36,13 @@ test.each([
 });
 
 const page = "https://example.com/docs/index.html";
-function read(
-	anchors: { href: string; rel?: string }[],
-	base = page,
-	onMalformed?: (error: unknown) => void,
-) {
-	return documentLinks(anchors, base, (anchor, name) => anchor[name], onMalformed);
+function read(anchors: { href: string; rel?: string }[], base = page) {
+	return documentLinks(anchors, base, (anchor, name) => anchor[name]);
 }
 
 test("document base, malformed links and duplicate rel tokens preserve discovery order", () => {
 	const base = resolveDocumentBase(page, "../articles/");
 	expect(resolveDocumentBase(page, "http://[")).toBe(page);
-	const errors: unknown[] = [];
 	const anchors = [
 		{ href: "" },
 		{ href: "http://[" },
@@ -64,8 +59,6 @@ test("document base, malformed links and duplicate rel tokens preserve discovery
 		{ url: "https://example.com/articles/last", nofollow: true },
 		{ url: "https://example.com/articles/open", nofollow: false },
 	];
-	expect(read(anchors, base, (error) => errors.push(error)).links).toEqual(expected);
-	expect(errors).toHaveLength(1);
 	expect(read(anchors, base).links).toEqual(expected);
 });
 

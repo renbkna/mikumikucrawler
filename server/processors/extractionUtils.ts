@@ -1,20 +1,13 @@
 import type { CheerioAPI } from "cheerio";
 import { PAGE_TEXT_LIMITS } from "../../shared/contracts/pageData.js";
-import {
-	type DocumentLink,
-	documentLinks,
-	MAX_EXTRACTED_LINKS_PER_PAGE,
-	resolveDocumentBase,
-} from "../../shared/links.js";
+import { type DocumentLink, documentLinks, resolveDocumentBase } from "../../shared/links.js";
 import { hiddenInlineStyle, INACTIVE_CONTENT, INACTIVE_ELEMENTS } from "../../shared/reading.js";
 import { truncateUtf8Text, withoutLineBreakMarks } from "../../shared/text.js";
 import { normalizeCanonicalHttpUrl } from "../../shared/url.js";
 import { config } from "../config/env.js";
-import type { Logger } from "../config/logging.js";
 import { REQUEST_CONSTANTS } from "../constants.js";
 import { parseRobotsDirectives } from "../domain/crawl/PageDecisionPolicy.js";
 import type { ProcessedContent, RobotsDirectives } from "../types.js";
-import { getErrorMessage } from "../utils/helpers.js";
 import { documentElements, type PageElement, readText, titleText } from "./documentTree.js";
 
 export const NAVIGATION_SELECTOR =
@@ -121,23 +114,16 @@ function documentBase($: CheerioAPI, url: string) {
 	return resolveDocumentBase(url, documentElements($, "base[href]").first().attr("href"));
 }
 
-export function extractMediaCount(
-	cheerioInstance: CheerioAPI,
-	baseUrl: string,
-	logger?: Pick<Logger, "debug">,
-): number {
+export function extractMediaCount(cheerioInstance: CheerioAPI, baseUrl: string): number {
 	const media = new Set<string>();
 	const resolveBase = documentBase(cheerioInstance, baseUrl);
 	let examined = 0;
 	const add = (type: "image" | "video" | "audio", source: string | undefined): void => {
 		if (examined >= MAX_MEDIA_CANDIDATES || !source?.trim()) return;
 		examined += 1;
-		try {
-			const normalized = normalizeResolvedResourceUrl(new URL(source, resolveBase));
-			if (normalized) media.add(`${type}:${normalized}`);
-		} catch (error) {
-			logger?.debug(`Malformed ${type} URL: ${getErrorMessage(error)}`);
-		}
+		const url = URL.parse(source, resolveBase);
+		const normalized = url && normalizeResolvedResourceUrl(url);
+		if (normalized) media.add(`${type}:${normalized}`);
 	};
 	const addSrcset = (srcset: string | undefined): void => {
 		let position = 0;
@@ -178,21 +164,12 @@ export function extractMediaCount(
 	return media.size;
 }
 
-export function processLinks(
-	cheerioInstance: CheerioAPI,
-	baseUrl: string,
-	logger?: Pick<Logger, "debug">,
-): DocumentLink[] {
-	const base = documentBase(cheerioInstance, baseUrl);
-	const { links, truncated } = documentLinks(
+export function processLinks(cheerioInstance: CheerioAPI, baseUrl: string): DocumentLink[] {
+	return documentLinks(
 		documentElements(cheerioInstance, "a[href]"),
-		base,
+		documentBase(cheerioInstance, baseUrl),
 		(el, name) => el.attribs[name],
-		(error) => logger?.debug(`Malformed link URL: ${getErrorMessage(error)}`),
-	);
-	if (truncated)
-		logger?.debug(`Link extraction stopped at ${MAX_EXTRACTED_LINKS_PER_PAGE} candidates`);
-	return links;
+	).links;
 }
 
 /** The only source of an HTML page's title, description and robots rules, however it was fetched. */

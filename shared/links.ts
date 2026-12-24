@@ -24,7 +24,6 @@ export function documentLinks<T>(
 	anchors: ArrayLike<T>,
 	base: string,
 	attribute: (anchor: T, name: "href" | "rel") => string | null | undefined,
-	onMalformed?: (error: unknown) => void,
 ): { links: DocumentLink[]; truncated: boolean } {
 	const links = new Map<string, boolean>();
 	const limit = Math.min(anchors.length, MAX_EXTRACTED_LINKS_PER_PAGE);
@@ -40,8 +39,8 @@ export function documentLinks<T>(
 				attribute(anchor, "rel") ?? "",
 			);
 			links.set(result.url, nofollow && links.get(result.url) !== false);
-		} catch (error) {
-			onMalformed?.(error);
+		} catch {
+			// An address that can't be read leads nowhere.
 		}
 	}
 	return {
