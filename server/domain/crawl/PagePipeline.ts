@@ -153,7 +153,7 @@ export class PagePipeline {
 		signal.throwIfAborted();
 
 		const identity = requireCrawlUrlIdentity(item.url);
-		const robots = await this.admission.readRobots(attempt, identity, signal, false, {
+		const robots = await this.admission.readRobots(attempt, identity, signal, {
 			allowLocalhostOnInitialRequest: item.url === this.deps.localSeedUrl,
 		});
 		if (robots.type === "blocked") {

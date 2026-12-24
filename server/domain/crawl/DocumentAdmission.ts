@@ -23,19 +23,36 @@ export interface PageAttempt extends Acquisition {
 	readonly deadline: AcquisitionDeadline;
 }
 
-/** Ends an attempt whose turn will not come soon. Its page goes back to the queue untried. */
+/** The turn of a request will not come soon. A page that ends with it goes back to the queue. */
 export class AttemptPostponed extends Error {
-	constructor(readonly availableAt?: number) {
-		super("The page gave up its turn");
+	constructor(
+		message = "The page gave up its turn",
+		readonly availableAt?: number,
+	) {
+		super(message);
 		this.name = "AttemptPostponed";
 	}
 }
 
-/** Ends an attempt that leads to where the user's own settings do not go. Nothing went wrong. */
+/** A request leads to where the user's own settings do not go. Nothing went wrong. */
 export class DestinationExcluded extends Error {
 	constructor(message: string) {
 		super(message);
 		this.name = "DestinationExcluded";
+	}
+}
+
+/** Why the crawl holds back a request that it could send. */
+type Refusal = AttemptPostponed | DestinationExcluded;
+
+/** Runs the checks of a request and lets `refuse` say what a refusal means for the page. */
+async function checked<T>(checks: Promise<T>, refuse: (refusal: Refusal) => Error): Promise<T> {
+	try {
+		return await checks;
+	} catch (error) {
+		if (error instanceof AttemptPostponed || error instanceof DestinationExcluded)
+			throw refuse(error);
+		throw error;
 	}
 }
 
@@ -72,12 +89,17 @@ export class DocumentAdmission {
 	): DocumentNavigation {
 		const { state } = this.deps;
 		const authorize =
-			(leaving: boolean): DestinationAuthorizer =>
-			(url, transport = attempt.deadline.signal) =>
-				this.admit(attempt, source, url, AbortSignal.any([transport, acquired]), leaving);
+			(refuse: (refusal: Refusal) => Error): DestinationAuthorizer =>
+			(url, transport = attempt.deadline.signal) => {
+				const signal = AbortSignal.any([transport, acquired]);
+				return checked(this.admit(attempt, source, url, signal), refuse);
+			};
 		return {
-			authorize: authorize(false),
-			authorizeLeaving: authorize(true),
+			authorize: authorize((refusal) => this.end(attempt, refusal)),
+			// The page keeps the document it shows.
+			authorizeLeaving: authorize(
+				({ message }) => new OutboundPolicyError("crawl-policy", message),
+			),
 			onRedirect(url) {
 				attempt.redirectUrl = url;
 			},
@@ -99,13 +121,24 @@ export class DocumentAdmission {
 		};
 	}
 
-	/** Resolves in the moment a request for a document may leave. */
+	/** What robots.txt says about the page itself, asked before its attempt fetches anything. */
+	readRobots(
+		attempt: PageAttempt,
+		source: CrawlUrlIdentity,
+		signal: AbortSignal,
+		evaluation: { allowLocalhostOnInitialRequest: boolean },
+	) {
+		return checked(this.evaluateRobots(attempt, source, signal, evaluation), (refusal) =>
+			this.end(attempt, refusal),
+		);
+	}
+
+	/** Resolves in the moment a request for a document may leave. Rejects with a refusal otherwise. */
 	private async admit(
 		attempt: PageAttempt,
 		source: CrawlUrlIdentity,
 		url: string,
 		signal: AbortSignal,
-		leaving: boolean,
 	): Promise<void> {
 		const { options } = this.deps;
 		const destination = getCrawlUrlIdentity(url);
@@ -116,17 +149,13 @@ export class DocumentAdmission {
 		// The queued page itself was checked before the attempt began to fetch it.
 		if (attempt.contacted) {
 			if (!options.followExternalLinks && destination.originKey !== source.originKey) {
-				throw this.refuse(
-					attempt,
-					new DestinationExcluded(
-						`Cross-origin document navigation requires external links enabled: ${url}`,
-					),
-					leaving,
+				throw new DestinationExcluded(
+					`Cross-origin document navigation requires external links enabled: ${url}`,
 				);
 			}
-			await this.checkRobots(attempt, destination, url, signal, leaving);
+			await this.checkRobots(attempt, destination, url, signal);
 		}
-		await this.takeTurn(attempt, host, signal, leaving);
+		await this.takeTurn(attempt, host, signal);
 		attempt.contacted = true;
 		attempt.chargedDomain = host;
 		attempt.destination = destination.canonicalUrl;
@@ -136,11 +165,10 @@ export class DocumentAdmission {
 	 * Asks for the rules while the host takes requests, because the lookup is one too. When the
 	 * answer itself closes the host, a go-ahead is out of date by the time the host opens again.
 	 */
-	async readRobots(
+	private async evaluateRobots(
 		attempt: PageAttempt,
 		destination: CrawlUrlIdentity,
 		signal: AbortSignal,
-		leaving: boolean,
 		evaluation?: { allowLocalhostOnInitialRequest?: boolean },
 	) {
 		const { hosts } = this.deps;
@@ -148,7 +176,7 @@ export class DocumentAdmission {
 		for (;;) {
 			const until = hosts.closedUntil(host);
 			if (until > Date.now()) {
-				await this.hold(attempt, host, { type: "closed", until }, signal, leaving);
+				await this.hold(attempt, host, { type: "closed", until }, signal);
 				continue;
 			}
 			const robots = await this.deps.robots.evaluate(destination, signal, evaluation);
@@ -163,18 +191,13 @@ export class DocumentAdmission {
 		destination: CrawlUrlIdentity,
 		url: string,
 		signal: AbortSignal,
-		leaving: boolean,
 	): Promise<void> {
-		const robots = await this.readRobots(attempt, destination, signal, leaving);
+		const robots = await this.evaluateRobots(attempt, destination, signal);
 		if (robots.type === "blocked") {
 			throw new OutboundPolicyError("crawl-policy", robots.reason);
 		}
 		if (robots.type === "disallowed") {
-			throw this.refuse(
-				attempt,
-				new DestinationExcluded(`Document destination is disallowed by robots.txt: ${url}`),
-				leaving,
-			);
+			throw new DestinationExcluded(`Document destination is disallowed by robots.txt: ${url}`);
 		}
 		if (robots.type === "unavailable") {
 			this.deps.eventSink.log(
@@ -184,12 +207,7 @@ export class DocumentAdmission {
 	}
 
 	/** Resolves in the moment the request may leave, however long others are in front of it. */
-	private async takeTurn(
-		attempt: PageAttempt,
-		host: string,
-		signal: AbortSignal,
-		leaving: boolean,
-	): Promise<void> {
+	private async takeTurn(attempt: PageAttempt, host: string, signal: AbortSignal): Promise<void> {
 		const { state, hosts } = this.deps;
 		// Only the first request of a page was paced by the queue when the page started.
 		using request = hosts.enter(host, attempt.contacted ? 0 : Date.now() - attempt.startedAt);
@@ -198,37 +216,29 @@ export class DocumentAdmission {
 			const dispatch = state.tryDispatch(attempt.item.url, request);
 			if (dispatch.type === "left") return;
 			if (dispatch.type === "full") {
-				throw this.refuse(
-					attempt,
-					new DestinationExcluded(`Document destination domain budget exhausted: ${host}`),
-					leaving,
-				);
+				throw new DestinationExcluded(`Document destination domain budget exhausted: ${host}`);
 			}
-			await this.hold(attempt, host, dispatch, signal, leaving);
+			await this.hold(attempt, host, dispatch, signal);
 		}
 	}
 
-	/** Lets time pass outside every limit of the page, or gives the page back when that is better. */
+	/** Lets time pass outside every limit of the page, or gives up the turn when that is better. */
 	private async hold(
 		attempt: PageAttempt,
 		host: string,
 		departure: Exclude<Departure, { type: "left" }>,
 		signal: AbortSignal,
-		leaving: boolean,
 	): Promise<void> {
-		const { state, hosts, eventSink } = this.deps;
-		const postpone = (availableAt?: number) =>
-			this.refuse(attempt, new AttemptPostponed(availableAt), leaving);
-		if (state.stopSignal.aborted) throw postpone();
+		const { state, hosts } = this.deps;
+		if (state.stopSignal.aborted) throw new AttemptPostponed();
 		const closed = departure.type === "closed";
 		const waitMs = closed ? Math.max(departure.until - Date.now(), 0) : departure.waitMs;
 		if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host))) {
-			if (!closed) throw postpone();
-			if (!leaving)
-				eventSink.log(
-					`[Crawler] Postponed: ${attempt.item.url} — ${host} asked to wait ${Math.ceil(waitMs / 1000)}s`,
-				);
-			throw postpone(departure.until);
+			if (!closed) throw new AttemptPostponed();
+			throw new AttemptPostponed(
+				`${host} asked to wait ${Math.ceil(waitMs / 1000)}s`,
+				departure.until,
+			);
 		}
 		const wake = AbortSignal.any([signal, state.stopSignal]);
 		await attempt.deadline.suspend(() =>
@@ -237,20 +247,12 @@ export class DocumentAdmission {
 		signal.throwIfAborted();
 	}
 
-	/** A page that is refused to leave its document keeps it. Any other refusal ends the attempt. */
-	private refuse(
-		attempt: PageAttempt,
-		reason: AttemptPostponed | DestinationExcluded,
-		leaving: boolean,
-	): Error {
-		return leaving
-			? new OutboundPolicyError("crawl-policy", reason.message)
-			: this.end(attempt, reason);
-	}
-
 	/** Cancels the whole attempt, because its transport may be waiting on more than this request. */
-	private end(attempt: PageAttempt, reason: AttemptPostponed | DestinationExcluded): Error {
-		attempt.deadline.cancel(reason);
-		return reason;
+	private end(attempt: PageAttempt, refusal: Refusal): Error {
+		if (refusal instanceof AttemptPostponed && refusal.availableAt !== undefined) {
+			this.deps.eventSink.log(`[Crawler] Postponed: ${attempt.item.url} — ${refusal.message}`);
+		}
+		attempt.deadline.cancel(refusal);
+		return refusal;
 	}
 }
