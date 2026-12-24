@@ -2,7 +2,7 @@
 
 ## Report
 
-Version 2.0.0 crawls well on ordinary sites, but many things could end or falsify a crawl. About 300 commits on `claude/miku-crawler-v2-solidity-74qm8h` fix what I found. Look, wording and features are unchanged, and databases of 2.0.0 open as before.
+Version 2.0.0 crawls well on ordinary sites, but many things could end or falsify a crawl. More than 300 commits on `claude/miku-crawler-v2-solidity-74qm8h` fix what I found. Look, wording and features are unchanged, and databases of 2.0.0 open as before.
 
 **What works now that didn't before, and how to try it**
 
@@ -34,7 +34,9 @@ The full list is under "Done".
 | Live map, main-thread time for 200 pages     | 2.9 s            | 2.3 s                                               |
 | Live map, longest stall                      | 350–500 ms       | 83–117 ms                                           |
 | Rendered crawl, work per page in the server  | 40 ms            | 19 ms                                               |
-| Tests                                        | 1,023            | 1,740                                               |
+| Tests                                        | 1,023            | about 1,760                                         |
+
+The map was measured again at 12:50 UTC, after its last fix and on a container half as fast by then: longest stall 500–633 ms with 2.0.0, 217–317 ms now. The last fix itself cost nothing: 212 ms before it, 213 ms after it, on average of four runs.
 
 The look is the same: screenshots of 2.0.0 and now, on a phone and a wide window, differ only in a measured "2 ms" against "3 ms". One movement changed: see decision 15.
 
@@ -48,7 +50,7 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 
 **Unfinished:** nothing. The branch `claude/miku-crawler-v2-solidity-74qm8h-unfinished-vismap` held one map change for a while. It is finished and in here, so you can delete that branch.
 
-The week's usage ran out at about 03:45 UTC and stopped the last reviewers. No second agent has checked the last changes to the link map, the time limits of rendered pages, the split of the renderer's tests, and the last six small fixes (page size, "1 word", the note under 200 pages, Export of a deleted crawl, keyboard focus after Stop music, templates). They pass all tests, and I read the six small fixes myself.
+The week's usage ran out at about 03:45 UTC, before the last changes had their second check. That check ran from 11:20 to 12:45 UTC. It found five faults that the night itself had brought in, one of them serious: an error page of a proxy, for example during a server restart, ended the crawl in the app for good. All five are fixed. The check of the rendered pages was cut short: until then it had found one gap, which 2.0.0 has as well (see "Known limits").
 
 **What is next:** see "Next". **What I need from you:** see "For you to decide". Each item has a recommendation, and none is urgent.
 
@@ -76,6 +78,9 @@ Every fix has a test that failed before it. A second agent tried to refute nearl
 - The server stops within about three seconds, also when a browser no longer reads its live stream.
 - The app opens also after a fast crawl used up the 100 reads a minute. Before, a reload could show raw JSON.
 - If another tab deleted the crawl, Resume says so and ends it. The map, the counters and the pages already opened stay.
+- Only the API's own errors count as its answer. While a server restarts behind a proxy, the proxy's error page no longer ends the shown crawl, gives up a resume that worked, or lets the same crawl start twice.
+- Searching a crawl that was deleted says "Crawl not found" and keeps what is on screen. Before, it said "0 of 0 matches".
+- "Saved crawls need attention" appears only if the list could not be read. Before, a refused Resume in the monitor left the mark on an empty panel.
 - A client that read a lot could no longer press Pause or export. Commands, page contents (400 a minute) and other reads (100) have separate limits now.
 
 **Rendered pages**
@@ -135,7 +140,8 @@ Every fix has a test that failed before it. A second agent tried to refute nearl
 
 **The map, the inspector and the keyboard**
 
-- The link map no longer redraws for every log line, scrolls once per frame, and draws its links without holding up the page. Its longest stall fell to about a quarter.
+- The link map no longer redraws for every log line, scrolls once per frame, and draws its links without holding up the page. Its longest stall fell to between a quarter and a half.
+- On a small map and on the highlighted path, a link that is being drawn moves with its page. Pages and links that are already drawn stay when a new result changes the order.
 - The node with the keyboard focus stays in sight while results arrive. Zoom buttons keep the focus at their limits.
 - The Reader can be reached and scrolled with the keyboard. It keeps right-to-left direction and language, and shows XHTML pages and web components.
 - Buttons keep the focus while the server works, and a second press does nothing. The focus no longer falls to nowhere when a view, a page or a dialog goes.
@@ -146,8 +152,8 @@ Every fix has a test that failed before it. A second agent tried to refute nearl
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Let a second agent check the changes named under "Unfinished" in the report.
-3. After a browser is lost in the middle of a crawl, an open tab learns it from Activity only, not from a notice.
+2. After a browser is lost in the middle of a crawl, an open tab learns it from Activity only, not from a notice.
+3. TypeScript 7.1.2 and Playwright 1.66.1 turn 7 days old on the evening of 24 December (21:07 and 23:43 UTC). Playwright needs a look whether it still finds the installed Chromium.
 
 ## For you to decide
 
@@ -160,7 +166,7 @@ Every fix has a test that failed before it. A second agent tried to refute nearl
 7. **A server error on robots.txt** lets the crawl continue without rules, as the README says. The standard asks crawlers to stay away then. I kept your documented choice. Being stricter is one condition in `RobotsService.ts`.
 8. **Shorter paths.** When one shows up, "Found on" switches to the page of the shorter path, because the map draws a page below its source. I recommend keeping it.
 9. **A tab that is reloaded during a crawl** can't find that crawl again, because Saved crawls lists only paused and interrupted ones. The data stays in the database. I recommend remembering the shown crawl in the browser and reopening it. That is a new feature, so I left it.
-10. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
+10. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found". `GET /api/search` answers 404 for such a crawl, like every other route. Before, it answered 200 without matches.
 11. **Limits I chose.** Reading a document may take 512 MiB, or 350 MiB on a machine of that size. A rendered page may have 20 requests open at once, 4 per site. A page may leave its document 10 times. Page contents can be read 400 times a minute, so that arrow keys work in the inspector. A stalled download is cut after two minutes, before after ten seconds. I recommend all of them.
 12. **Closed web components** are read like open ones, because a visitor sees them as well.
 13. **Redirect loops** now fail at once with "Too many redirects". That wording is new. Before, they were retried and ended as "Document request failed".
@@ -169,6 +175,8 @@ Every fix has a test that failed before it. A second agent tried to refute nearl
 
 ## Known limits
 
+- A page that leaves for an address that never answers as soon as it has loaded is lost as "No usable page content", although its text was there. 2.0.0 loses it too. A fix has to give up the pending navigation shortly before the time for reading ends.
+- If a proxy answers an export with a page of its own and status 200, the app saves that page as the export, as in 2.0.0.
 - Pages sent as XHTML lose text that scripts put into web components, as in 2.0.0. Such pages are rare.
 - After a server restart, the app can't tell whether an older crawl was rendered.
 - A page whose header is a web component and whose article arrives by timer alone can be saved without the article.
