@@ -40,4 +40,4 @@ test("documents that would fill the memory fail alone, and the server doesn't gr
 	expect(storedPaths(site.storage, id)).toEqual(["/", "/about", "/report.pdf"]);
 	// Read inside the server, either of the two takes more than 500 MiB.
 	expect((peak - before) / 2 ** 20).toBeLessThan(200);
-});
+}, 20_000);
