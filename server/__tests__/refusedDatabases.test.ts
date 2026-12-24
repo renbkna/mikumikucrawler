@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { copyReleaseDatabase } from "./releaseFixture.js";
 import { createCrawlOptionsFixture } from "./runtimeFixture.js";
@@ -9,7 +9,7 @@ import { createDatabaseFile, createStorageFixture } from "./storageFixture.js";
 setDefaultTimeout(20_000);
 
 /** Starts the real server on a database it must refuse and returns how it ended. */
-async function startServer(databasePath: string) {
+async function startServer(databasePath: string, mode = "production") {
 	const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
 	const port = String(probe.port);
 	await probe.stop(true);
@@ -17,8 +17,8 @@ async function startServer(databasePath: string) {
 		cwd: path.dirname(databasePath),
 		env: {
 			PATH: process.env.PATH,
-			NODE_ENV: "production",
-			FRONTEND_ORIGIN: "https://miku.test",
+			NODE_ENV: mode,
+			FRONTEND_URL: "https://miku.test",
 			PORT: port,
 			DB_PATH: databasePath,
 		},
@@ -57,4 +57,16 @@ test("a server refuses the database of a later version, says what to do and leav
 	expect(exitCode).toBe(1);
 	expect(log).toContain(`Incompatible database at ${file.path}. Set DB_PATH to a new file`);
 	expect(readFileSync(file.path)).toEqual(bytes);
+});
+
+test("a server in development says why it did not start, every time", async () => {
+	using file = createDatabaseFile();
+	writeFileSync(file.path, "This is no database.");
+	const starts = await Promise.all(
+		Array.from({ length: 6 }, () => startServer(file.path, "development")),
+	);
+	for (const { exitCode, log } of starts) {
+		expect(exitCode).toBe(1);
+		expect(log).toContain(file.path);
+	}
 });

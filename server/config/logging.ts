@@ -11,7 +11,8 @@ export type AppLogger = Logger;
 export const setupLogging = async (): Promise<AppLogger> => {
 	const destination = config.isProduction
 		? process.stdout
-		: (await import("pino-pretty")).default({ colorize: true });
+		: // A failed start exits right after its last line, which buffered output would lose.
+			(await import("pino-pretty")).default({ colorize: true, sync: true });
 
 	return pino(
 		{
