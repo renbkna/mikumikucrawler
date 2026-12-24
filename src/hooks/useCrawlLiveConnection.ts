@@ -154,7 +154,6 @@ export function useCrawlLiveConnection({
 			},
 		});
 		subscriptionRef.current = { crawlId, controller: subscriptionController, stream };
-		void synchronizeDurableSnapshot(crawlId);
 	});
 	useEffect(() => {
 		const crawlId = activeCrawlId;

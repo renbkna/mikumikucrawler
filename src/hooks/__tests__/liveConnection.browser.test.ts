@@ -54,6 +54,50 @@ test("a stream refused while the server is full goes live once there is room", a
 	});
 });
 
+test("a launch and a resume read the saved crawl once, when their stream has opened", async () => {
+	const home = Promise.withResolvers<void>();
+	const next = Promise.withResolvers<void>();
+	const routes = {
+		"/": async () => {
+			await home.promise;
+			return sitePage("Home", link("/next"));
+		},
+		"/next": async () => {
+			await next.promise;
+			return sitePage("Next", "Second page");
+		},
+	};
+	await withServedController(routes, async (page, { manager }) => {
+		try {
+			const requests: string[] = [];
+			page.on("request", (request) => {
+				const [, name] = /\/api\/crawls\/[^/]+\/(\w+)$/.exec(request.url()) ?? [];
+				if (name) requests.push(name);
+			});
+			const recovered = () =>
+				page.waitForResponse((response) => response.url().endsWith("/snapshot"));
+			let snapshot = recovered();
+			const id = await startCrawl(page);
+			await snapshot;
+			expect(requests.splice(0)).toEqual(["events", "snapshot"]);
+
+			await page.waitForFunction("c.connectionState === 'connected' && c.runPhase === 'running'");
+			const paused = manager.stop(id);
+			home.resolve();
+			await paused;
+			await page.waitForFunction("c.runPhase === 'paused'");
+			requests.length = 0;
+			snapshot = recovered();
+			expect(await page.evaluate("c.resumeCrawl(c.activeCrawlId)")).toBe(true);
+			await snapshot;
+			expect(requests).toEqual(["resume", "events", "snapshot"]);
+		} finally {
+			home.resolve();
+			next.resolve();
+		}
+	});
+});
+
 test("a crawl that ends is never shown running without its connection", async () => {
 	const finish = Promise.withResolvers<void>();
 	const routes = {
@@ -288,8 +332,6 @@ test("failed terminal gap recovery retries after the stream closes", async () =>
 test("an outage is reported once, however often the tab asks, and so is the next one", async () => {
 	await withController(async (page) => {
 		await startExample(page);
-		await page.evaluate("handlers.onOpen()");
-		await page.waitForFunction("c.connectionState === 'connected'");
 		await page.clock.install();
 		const reports =
 			"toasts.filter(({ message }) => message.startsWith('Could not refresh')).length";

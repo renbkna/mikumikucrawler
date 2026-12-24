@@ -129,8 +129,9 @@ export async function startExample(page: Page) {
 	await page.evaluate("c.handleTargetChange('https://example.com/')");
 	await page.waitForFunction("c.target === 'https://example.com/'");
 	expect(await page.evaluate("c.startCrawl()")).toBe("started");
+	await page.evaluate("handlers.onOpen()");
 	await page.waitForFunction(
-		"!!c.activeCrawlId && c.runPhase==='running' && !!window.handlers && snapshotCalls.length === 1",
+		"c.runPhase==='running' && c.connectionState==='connected' && snapshotCalls.length===1",
 	);
 }
 
