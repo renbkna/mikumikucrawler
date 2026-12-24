@@ -277,6 +277,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 					</button>
 				</div>
 				<PageInspector
+					panel={inspector}
 					page={selected}
 					result={current}
 					crawlId={crawlId}

@@ -9,6 +9,7 @@ setDefaultTimeout(30_000);
 
 const button = (page: Page, name: string | RegExp) =>
 	page.getByRole("button", { name, exact: true });
+const TARGET = "https://example.com/";
 
 test("Tab reaches the Reader, which scrolls with the keyboard and lets go again", async () => {
 	await withMonitor(async (page) => {
@@ -32,5 +33,33 @@ test("Tab reaches the Reader, which scrolls with the keyboard and lets go again"
 		await page.keyboard.press("Tab");
 		await reached(".summary button");
 		expect(await focused(page)).toBe("Show stats");
+	});
+});
+
+test("the inspector keeps the focus while the pages in it change", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		const title = page.locator(".inspector-title");
+		await button(page, /^Links/).press("Enter");
+		await page.evaluate("addPage('next')");
+		await title.getByText("Page /next").waitFor();
+		expect(await focused(page), "a followed page").toBe("Page inspector");
+
+		await button(page, TARGET).press("Enter");
+		await title.getByText("Page /", { exact: true }).waitFor();
+		expect(await focused(page), "Found on of a page").toBe("Page inspector");
+
+		await page.evaluate("addPage('gone','Page not found')");
+		await button(page, /^Issues/).click();
+		await button(page, /Page not found/).click();
+		await button(page, TARGET).press("Enter");
+		await title.getByText("Page /", { exact: true }).waitFor();
+		expect(await focused(page), "Found on of an issue").toBe("Page inspector");
+
+		await button(page, "Follow latest").press("Enter");
+		await button(page, "Activity").focus();
+		await page.evaluate("addPage('last')");
+		await title.getByText("Page /last").waitFor();
+		expect(await focused(page), "the focus was elsewhere").toBe("Activity");
 	});
 });

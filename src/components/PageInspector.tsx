@@ -1,7 +1,8 @@
 import { ArrowUpRight, CornerDownRight, Info } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, type RefObject, useMemo, useState } from "react";
 import type { CrawledPage, CrawlResult } from "../../shared/contracts";
 import { MAX_EXTRACTED_LINKS_PER_PAGE } from "../../shared/links";
+import { useFocusHandoff } from "../hooks/useFocusHandoff";
 import SourceView from "./SourceView";
 import { Sticker } from "./Sticker";
 import { createPageCache, type HtmlDocument, pageIdentity, usePageContent } from "./usePageContent";
@@ -117,6 +118,8 @@ export function issueLabel(result: CrawlResult) {
 }
 
 interface InspectorProps {
+	/** Takes the focus when what holds it is replaced, such as by the next page that is followed. */
+	panel: RefObject<HTMLElement | null>;
 	crawlId: string;
 	result: CrawlResult | undefined;
 	onSelect: (url: string) => void;
@@ -130,7 +133,8 @@ export function PageInspector({
 }: InspectorProps & { page: PageCardView | undefined; empty: string }) {
 	const [cache] = useState(createPageCache);
 	const [view, setView] = useState<View>("reader");
-	const { result, onSelect, crawlId } = props;
+	const { result, onSelect, crawlId, panel } = props;
+	const handOver = useFocusHandoff(panel);
 	if (page)
 		return (
 			<StoredPageInspector
@@ -144,7 +148,7 @@ export function PageInspector({
 		);
 	if (!result) return <p className="empty">{empty}</p>;
 	return (
-		<div key={result.url} className="inspector issue-detail">
+		<div key={result.url} ref={handOver} className="inspector issue-detail">
 			<strong className="inspector-title">{issueLabel(result)}</strong>
 			<div className="issue-url">{result.url}</div>
 			<ResultDetails result={result} onSelect={onSelect} />
@@ -158,6 +162,7 @@ export function PageInspector({
 }
 
 const StoredPageInspector = memo(function StoredPageInspector({
+	panel,
 	cache,
 	result,
 	onSelect,
@@ -176,8 +181,9 @@ const StoredPageInspector = memo(function StoredPageInspector({
 	const { wordCount, readingTime, language } = page.details ?? {};
 	const html = content.type === "loaded" ? content.document : null;
 	const active = html ? view : "source";
+	const handOver = useFocusHandoff(panel);
 	return (
-		<div className="inspector">
+		<div ref={handOver} className="inspector">
 			<strong className="inspector-title">{page.title || page.url}</strong>
 			<div className="inspector-tools">
 				<div className="page-url" title={page.url}>
@@ -204,7 +210,7 @@ const StoredPageInspector = memo(function StoredPageInspector({
 					Reading stored page…
 				</p>
 			) : content.type === "error" ? (
-				<p role="alert">
+				<p ref={handOver} role="alert">
 					{content.message}{" "}
 					<button type="button" className="secondary" onClick={retry}>
 						Retry
