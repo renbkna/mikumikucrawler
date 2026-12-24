@@ -43,14 +43,10 @@ interface StartOperation {
 	options: CrawlOptions;
 }
 
-export function isStartOperationSettled(
-	createFailure: ApiFailure,
-	recovery: ApiResult<unknown>,
-): boolean {
+/** Whether a failed launch proves that its crawl does not exist and never will. */
+export function isStartOperationSettled(createFailure: ApiFailure, recovery: ApiFailure): boolean {
 	return (
-		createFailure.status === 422 ||
-		recovery.ok ||
-		(typeof createFailure.status === "number" && recovery.status === 404)
+		createFailure.status === 422 || (createFailure.status !== undefined && recovery.status === 404)
 	);
 }
 
@@ -135,14 +131,10 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 
 			const recovery = await getCrawlRecoverySnapshot(operation.crawlId, signal);
 			if (signal.aborted) return result;
-			if (recovery.ok && crawlOptionsEqual(recovery.data.crawl.options, operation.options)) {
-				releaseStartOperation(operation);
-				return recovery;
-			}
-			if (isStartOperationSettled(result, recovery)) {
+			if (recovery.ok || isStartOperationSettled(result, recovery)) {
 				releaseStartOperation(operation);
 			}
-			return result;
+			return recovery.ok ? recovery : result;
 		},
 		[releaseStartOperation],
 	);

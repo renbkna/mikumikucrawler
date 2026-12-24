@@ -178,6 +178,40 @@ test("retrying a launch that never got an answer cannot start a second crawl", a
 	});
 });
 
+test("a crawl whose launch answer got lost is followed even if its saved address reads differently", async () => {
+	const finish = Promise.withResolvers<void>();
+	const routes = {
+		"/": async () => {
+			await finish.promise;
+			return sitePage("Home", "Saved page");
+		},
+	};
+	await withServedController(routes, async (page, { manager }) => {
+		try {
+			await page.evaluate(`c.setCrawlOptions(${JSON.stringify(crawlOptions())})`);
+			await page.waitForFunction("c.target !== ''");
+			await loseNextResponse(page, "**/api/crawls");
+			// A server of another version may normalize the address in its own way.
+			await page.route("**/snapshot", async (route) => {
+				const response = await route.fetch();
+				const snapshot = await response.json();
+				const target = `${snapshot.crawl.target}#`;
+				const options = { ...snapshot.crawl.options, target };
+				await route.fulfill({
+					response,
+					json: { ...snapshot, crawl: { ...snapshot.crawl, target, options } },
+				});
+			});
+			expect(await page.evaluate("c.startCrawl()")).toBe("recovered");
+			const shown = await page.evaluate<string>("c.activeCrawlId");
+			expect(manager.hasLiveRuntime(shown)).toBe(true);
+			await page.waitForFunction("c.runPhase === 'running' && c.canPause");
+		} finally {
+			finish.resolve();
+		}
+	});
+});
+
 test("a launch whose crawl ended meanwhile stays the same launch until its result is read", async () => {
 	const routes = { "/": () => sitePage("Home", "Saved page") };
 	await withServedController(routes, async (page, { storage }) => {
