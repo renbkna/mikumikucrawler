@@ -1,5 +1,3 @@
-import { isPrivateOrReservedIpAddressLiteral } from "./ipPolicy.js";
-
 /**
  * URL normalization contract:
  * - input: user-entered or discovered URL text
@@ -14,42 +12,13 @@ import { isPrivateOrReservedIpAddressLiteral } from "./ipPolicy.js";
  */
 export type NormalizedUrlResult = { url: string } | { error: string };
 
-export type ValidateUrlOptions = { allowLocalhost?: boolean };
-
 /** Maximum length of a URL, both as untrusted text and with its other scripts encoded. */
 export const MAX_URL_LENGTH = 2000;
 const TOO_LONG = { error: `URL exceeds maximum length of ${MAX_URL_LENGTH} characters` };
 
-export function validatePublicHttpUrl(
-	url: string,
-	options: ValidateUrlOptions = {},
-): NormalizedUrlResult {
-	const normalized = normalizeCanonicalHttpUrl(url);
-	if ("error" in normalized) {
-		return normalized;
-	}
-
-	const hostError = publicHostnameError(new URL(normalized.url).hostname, options);
-	return hostError === null ? normalized : { error: hostError };
-}
-
 /** Lowercases a DNS hostname and removes its one terminal root dot. */
 export function normalizeHostname(hostname: string): string {
 	return hostname.toLowerCase().replace(/\.$/, "");
-}
-
-/** Rejects hosts that are not publicly routable by name or literal address. */
-export function publicHostnameError(
-	hostname: string,
-	options: ValidateUrlOptions = {},
-): string | null {
-	if (!options.allowLocalhost && normalizeHostname(hostname) === "localhost") {
-		return "Localhost targets are not allowed";
-	}
-	if (isPrivateOrReservedIpAddressLiteral(hostname)) {
-		return "Private or reserved IP addresses are not allowed";
-	}
-	return null;
 }
 
 export function normalizeCanonicalHttpUrl(url: string): NormalizedUrlResult {

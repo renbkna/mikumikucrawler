@@ -22,10 +22,10 @@ import {
 	STORED_PAGE_ID_CONSTRAINTS,
 	StopCrawlBodySchema,
 } from "../../shared/contracts/schemas.js";
-import { validatePublicHttpUrl } from "../../shared/url.js";
 import { config } from "../config/env.js";
 import { type ApiError, ApiErrorSchema, optionalListLimitSchema } from "../contracts/http.js";
 import { createCrawlExportResponse } from "../domain/export/CrawlExportService.js";
+import { validatePublicHttpUrl } from "../outbound/publicAddress.js";
 import {
 	CrawlIdentityConflictError,
 	type CrawlManager,

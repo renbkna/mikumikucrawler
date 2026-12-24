@@ -2,12 +2,12 @@ import { lookup } from "node:dns/promises";
 import net from "node:net";
 import { LRUCache } from "lru-cache";
 import { CookieJar } from "tough-cookie";
-import { isPublicIpAddressLiteral, unbracketIpLiteral } from "../../shared/ipPolicy.js";
 import { normalizeCanonicalHttpUrl, normalizeHostname } from "../../shared/url.js";
 import { abortError, raceAbort } from "../utils/abort.js";
 import { toError } from "../utils/helpers.js";
 import { disposeResponseBody } from "../utils/responseBody.js";
 import { SingleFlight } from "../utils/singleFlight.js";
+import { isPublicIpAddressLiteral, unbracketIpLiteral } from "./publicAddress.js";
 
 const RESOLUTION_TTL_MS = 5 * 60 * 1000;
 const RESOLUTION_CACHE_MAX_ENTRIES = 512;

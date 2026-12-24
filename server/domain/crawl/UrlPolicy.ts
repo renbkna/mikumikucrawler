@@ -1,6 +1,7 @@
 import type { CrawlOptions } from "../../../shared/contracts/index.js";
 import type { DocumentLink } from "../../../shared/links.js";
-import { normalizeCanonicalHttpUrl, publicHostnameError } from "../../../shared/url.js";
+import { normalizeCanonicalHttpUrl } from "../../../shared/url.js";
+import { publicHostnameError } from "../../outbound/publicAddress.js";
 
 const SKIPPED_EXTENSIONS =
 	/\.(7z|apk|appimage|bz2|csv|css|deb|dmg|exe|git|gitignore|gz|ico|iso|js|md|msi|msix|pkg|rar|rpm|svg|tar|tgz|txt|xml|xz|zip|zst)$/i;
