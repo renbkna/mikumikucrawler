@@ -292,17 +292,25 @@ export const DiscoveryMap = memo(function DiscoveryMap({
 	const newest = new Set(results.slice(-MAX_BEAMS).map(({ url }) => url));
 	const x = active ? active.x * sx : width / 2;
 	const y = active ? active.y * sy : height / 2;
-	// The map follows the selection, except while the keyboard is on another node.
-	useLayoutEffect(() => {
-		const map = viewport.current;
-		if (map && !focusedAside(map))
-			map.scrollTo({ left: x - size.width / 2, top: y - size.height / 2 });
+	// Scrolling makes the browser lay out the page at once. Several results can arrive between two
+	// frames, so the map scrolls once, right before the next frame.
+	useEffect(() => {
+		const frame = requestAnimationFrame(() => {
+			const map = viewport.current;
+			// The map follows the selection, except while the keyboard is on another node.
+			if (map && !focusedAside(map))
+				map.scrollTo({ left: x - size.width / 2, top: y - size.height / 2 });
+		});
+		return () => cancelAnimationFrame(frame);
 	}, [x, y, size.width, size.height]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: Every new layout can move the focused node.
-	useLayoutEffect(() => {
-		const map = viewport.current;
-		const node = map && focusedAside(map);
-		if (node) map.scrollTo(offsetShowing(node, map));
+	useEffect(() => {
+		const frame = requestAnimationFrame(() => {
+			const map = viewport.current;
+			const node = map && focusedAside(map);
+			if (node) map.scrollTo(offsetShowing(node, map));
+		});
+		return () => cancelAnimationFrame(frame);
 	}, [scene, sx, sy, size]);
 	return (
 		<div className="discovery">

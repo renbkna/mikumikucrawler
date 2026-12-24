@@ -236,3 +236,35 @@ test("a node that new results move starts from where it is seen, also in the mid
 		expect(await seenAt(0)).toBeCloseTo(between, 0);
 	});
 });
+
+test("results that arrive between two frames scroll the map once", async () => {
+	await withLiveMap(30, async (page) => {
+		await page.evaluate(() => {
+			const frames = new Map<number, FrameRequestCallback>();
+			let last = 0;
+			window.requestAnimationFrame = (callback) => {
+				frames.set(++last, callback);
+				return last;
+			};
+			window.cancelAnimationFrame = (id) => frames.delete(id);
+			let scrolls = 0;
+			const map = document.querySelector(".map-viewport");
+			if (!map) throw new Error("Missing map");
+			map.scrollTo = () => scrolls++;
+			Object.assign(window, {
+				scrolls: () => scrolls,
+				nextFrame: () => {
+					const due = [...frames.values()];
+					frames.clear();
+					for (const callback of due) callback(performance.now());
+				},
+			});
+		});
+		for (const path of ["a", "b", "c"]) {
+			await page.evaluate(`save('${path}', '', 1)`);
+			await nodeFor(page, path).waitFor();
+		}
+		await page.evaluate("nextFrame()");
+		expect(await page.evaluate("scrolls()")).toBe(1);
+	});
+});
