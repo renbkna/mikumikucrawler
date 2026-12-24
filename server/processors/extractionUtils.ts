@@ -31,8 +31,6 @@ const BODY_FALLBACK_ADVANTAGE_LENGTH = 100;
 const MAX_MAIN_CONTENT_DOM_NODES = 50_000;
 const MAX_MEDIA_CANDIDATES = 1_000;
 
-export { MAX_EXTRACTED_LINKS_PER_PAGE };
-
 type MainContentCandidateKind = "broad" | "focused";
 
 interface MainContentCandidate {

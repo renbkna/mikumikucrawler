@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import * as cheerio from "cheerio";
 import { PAGE_TEXT_LIMITS } from "../../../shared/contracts/index.js";
+import { MAX_EXTRACTED_LINKS_PER_PAGE } from "../../../shared/links.js";
 import {
 	extractMainContent,
 	extractMediaCount,
 	extractMetadata,
-	MAX_EXTRACTED_LINKS_PER_PAGE,
 	processLinks,
 } from "../extractionUtils.js";
 
