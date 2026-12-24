@@ -44,23 +44,28 @@ function parseHtml(source: string): Document {
 	return page;
 }
 
-/** Reads a saved page without running or loading anything of it. */
-function parsePage(source: string, xhtml: boolean): Document {
-	if (xhtml) {
-		const page = new DOMParser().parseFromString(source, "application/xhtml+xml");
-		// Browsers refuse a page that breaks the syntax of XML. The HTML parser still finds its text.
-		if (page.body && !page.querySelector("parsererror")) {
-			// A CDATA section would be a comment in the reading copy, which is HTML.
-			const sections = page.createTreeWalker(page, NodeFilter.SHOW_CDATA_SECTION);
-			const texts: Node[] = [];
-			while (sections.nextNode()) texts.push(sections.currentNode);
-			for (const text of texts) text.parentNode?.replaceChild(new Text(text.nodeValue ?? ""), text);
-			// In XHTML no template declares a shadow root.
-			for (const template of page.querySelectorAll("template")) template.remove();
-			return page;
-		}
-	}
-	return parseHtml(source);
+/** Gives every element that a slash closes an end tag, without which the HTML parser leaves it open. */
+function withEndTags(source: string): string {
+	// The parser ignores an end tag that it has no use for, except that of br. After an equals sign
+	// without quotes the slash belongs to the value.
+	return source.replace(
+		/<(?!br[\s/])([a-z][^\s/<>]*)(?=[\s/])([^<>]*)\/>(?<!=[^\s"'<>]*>)/gi,
+		"<$1$2></$1>",
+	);
+}
+
+function parseXhtml(source: string): Document {
+	const xml = new DOMParser().parseFromString(source, "application/xhtml+xml");
+	// Browsers refuse a page that breaks the syntax of XML. The HTML parser still finds its text.
+	const page = xml.body && !xml.querySelector("parsererror") ? xml : parseHtml(withEndTags(source));
+	// A CDATA section would be a comment in the reading copy, which is HTML.
+	const sections = page.createTreeWalker(page, NodeFilter.SHOW_CDATA_SECTION);
+	const texts: Node[] = [];
+	while (sections.nextNode()) texts.push(sections.currentNode);
+	for (const text of texts) text.parentNode?.replaceChild(new Text(text.nodeValue ?? ""), text);
+	// In XHTML no template declares a shadow root.
+	for (const template of page.querySelectorAll("template")) template.remove();
+	return page;
 }
 
 /** The elements inside `root` that have a shadow root in a browser, with the template it comes from. */
@@ -167,7 +172,7 @@ export function inspectHtml(source: string, effectiveUrl: string, xhtml: boolean
 	const documentUrl = normalizeCanonicalHttpUrl(effectiveUrl);
 	if ("error" in documentUrl) throw new Error(documentUrl.error);
 	const origin = new URL(documentUrl.url).origin;
-	const page = parsePage(source, xhtml);
+	const page = xhtml ? parseXhtml(source) : parseHtml(source);
 	const base = resolveDocumentBase(
 		effectiveUrl,
 		page.querySelector("base[href]")?.getAttribute("href"),

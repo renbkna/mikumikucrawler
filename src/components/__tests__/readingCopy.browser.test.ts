@@ -88,9 +88,27 @@ test("an XHTML page is read by the rules of XML", async () => {
 		expect(await linksOf(page, manual, true)).toEqual([
 			{ url: `${ADDRESS}chapter`, nofollow: false },
 		]);
-		const broken = xhtml("", '<p>First<br><a href="chapter">chapter one</a></p><p>Last</p>');
-		expect(await readerText(page, broken, true)).toBe("First chapter one Last");
-		expect(await linksOf(page, broken, true)).toHaveLength(1);
+	});
+});
+
+test("an XHTML page that breaks the syntax of XML shows what the crawler reads in it", async () => {
+	const xhtml = (body: string) =>
+		`<html xmlns="http://www.w3.org/1999/xhtml"><head><title/><script type="text/javascript" src="/menu.js"/></head><body><p>First <a href="chapter/">chapter</a></p>${body}<p>Last</p></body></html>`;
+	await withBrowserProbe(probe, async (page) => {
+		for (const [source, text] of [
+			[xhtml("<br>"), "First chapter Last"],
+			[xhtml("One&nbsp;two"), "First chapter One two Last"],
+			[xhtml('One & two <a href="b?c=1&d=2">b</a>'), "First chapter One & two b Last"],
+			[xhtml('<video src="a.mp4" controls/>'), "First chapter Last"],
+			[xhtml("<a href=next/>next</a>"), "First chapter next Last"],
+			[xhtml(`<br><x-a>${shadow("<p>Row</p>")}</x-a>`), "First chapter Last"],
+			[`\n<?xml version="1.0"?>${xhtml("One<br/>two")}`, "First chapter One two Last"],
+		] as const) {
+			const crawler = crawled(source, true);
+			expect(crawler.text, source).toBe(text);
+			expect(await readerText(page, source, true), source).toBe(text);
+			expect(await linksOf(page, source, true), source).toEqual(crawler.links);
+		}
 	});
 });
 
