@@ -31,3 +31,22 @@ test("Settings shows each field that gets the focus at 400 percent zoom on a lap
 		}
 	});
 });
+
+test("walking back through Links never hides the focused link behind the filters", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await page.getByRole("button", { name: /^Links/ }).click();
+		const links = page.locator(".link-view a");
+		await links.last().focus();
+		for (let index = (await links.count()) - 1; index >= 0; index--) {
+			const covered = await links.nth(index).evaluate((link) => {
+				if (link !== document.activeElement) throw new Error("The link has no focus");
+				const bar = document.querySelector(".link-filters");
+				if (!bar) throw new Error("Missing filters");
+				return bar.getBoundingClientRect().bottom - link.getBoundingClientRect().top;
+			});
+			expect(covered, `link ${index}`).toBeLessThanOrEqual(0);
+			await page.keyboard.press("Shift+Tab");
+		}
+	});
+});
