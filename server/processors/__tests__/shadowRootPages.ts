@@ -43,4 +43,5 @@ export const unseenTemplates: [where: string, markup: string][] = [
 	["in a list item", `<ul><li>${shadow("<p>Row</p>")}Text</li></ul>`],
 	["in a link", `<a href="/">${shadow("<p>Row</p>")}Text</a>`],
 	["in a table cell", `<table><tr><td>${shadow("<p>Row</p>")}Text</td></tr></table>`],
+	["in a drawing", `<svg><x-a>${shadow("<text>Row</text>")}</x-a></svg>Text`],
 ];

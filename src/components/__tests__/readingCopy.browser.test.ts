@@ -127,7 +127,7 @@ test("the reading copy shows shadow roots as the browser and the crawler read th
 
 test("Links has the anchors that the crawler follows out of shadow roots", async () => {
 	const a = (name: string) => `<a href="${name}">${name}</a>`;
-	const source = `${a("before")}<x-a>${shadow(`${a("root")}<x-b>${shadow(a("inner"))}</x-b><template>${a("inert")}</template>`)}${a("unslotted")}</x-a><template>${a("kept")}</template>${a("after")}`;
+	const source = `${a("before")}<x-a>${shadow(`${a("root")}<x-b>${shadow(a("inner"))}</x-b><template>${a("inert")}</template>`)}${a("unslotted")}</x-a><template>${a("kept")}</template><svg><x-a>${shadow(a("drawn"))}</x-a></svg>${a("after")}`;
 	await withBrowserProbe(probe, async (page) => {
 		const links = await linksOf(page, source);
 		expect(links.map(({ url }) => url.replace(ADDRESS, ""))).toEqual([

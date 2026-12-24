@@ -70,6 +70,8 @@ function shadowRootsInside(root: ParentNode): Map<Element, HTMLTemplateElement> 
 		const host = template.parentElement;
 		if (
 			host &&
+			// A drawing can hold elements of any name.
+			template instanceof HTMLTemplateElement &&
 			!shadowRoots.has(host) &&
 			declaresShadowRoot(host.localName, template.getAttribute("shadowrootmode"))
 		)
@@ -80,11 +82,15 @@ function shadowRootsInside(root: ParentNode): Map<Element, HTMLTemplateElement> 
 
 /** The anchors of a page and of its shadow roots in document order, as the crawler reads them. */
 function anchorsInside(root: ParentNode): Element[] {
-	const shadowRoots = new Set<Element>(shadowRootsInside(root).values());
-	return Array.from(root.querySelectorAll("a[href],template")).flatMap((element) => {
-		if (!(element instanceof HTMLTemplateElement)) return element;
-		return shadowRoots.has(element) ? anchorsInside(element.content) : [];
-	});
+	const shadowRoots = new Set(shadowRootsInside(root).values());
+	return Array.from(root.querySelectorAll("a[href]:not(template *),template")).flatMap(
+		(element) => {
+			if (element.localName !== "template") return element;
+			return element instanceof HTMLTemplateElement && shadowRoots.has(element)
+				? anchorsInside(element.content)
+				: [];
+		},
+	);
 }
 
 /** Makes the page hold what a browser shows: shadow roots, with the children that fill their slots. */
