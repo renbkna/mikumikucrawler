@@ -30,6 +30,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 
 - A page that opened a pop-up could end the whole server process. Now pop-ups load nothing, and no late answer can end the process.
 - One response that never ends, such as a live chat, withheld all other scripts of a page. Apps that load parts with their own CSS (Vite) stayed empty. Both render now.
+- One damaged address in a page, such as an image from `http://xn--a/`, could end the whole server. It is refused now.
+- Only a page's newest navigation decides what is saved. Before, a late 404 of an address the page had already left could replace it, and a page that keeps redirecting itself ran forever.
 - The crawler pressed buttons like "Accept invitation" when a page mentioned cookie settings. Now it presses only the accept button of a visible cookie prompt.
 - Leftover downloads stop once a page is saved. Collapsed `<details>` are searchable.
 - Ctrl+C saves a running crawl while Chromium is open. Closing the terminal ends the server.
@@ -74,7 +76,7 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Running, second agents: review of the first rendering lane and of the memory limits, which are already in.
+2. Running, second agent: review of the memory limits, which are already in.
 3. Running, writers: web components in rendered pages; one contract for fetched documents; more user journeys through the real app; large API test files split.
 4. Then: measurements on a quiet machine, remaining large test files split, a last review of the whole difference to 2.0.0, docs.
 
