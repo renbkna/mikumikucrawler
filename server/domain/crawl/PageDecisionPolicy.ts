@@ -70,11 +70,16 @@ export function isSoft404(title: string, mainContent: string, contentLength: num
 	return false;
 }
 
-/** Client-side frameworks' crash screens render as HTTP 200 pages with no real content. */
 const CLIENT_ERROR_SHELL = /application\s+error:\s+a\s+client-side\s+exception\s+has\s+occurred/i;
+/** A crash screen says little else. Next.js adds the site's name and a hint, 370 characters at most. */
+const CLIENT_ERROR_SHELL_CHARACTERS = 500;
 
+/** Whether a client-side framework replaced the page, still an HTTP 200, with its crash screen. */
 export function isClientErrorShell(title: string, mainContent: string): boolean {
-	return CLIENT_ERROR_SHELL.test(`${title} ${mainContent}`);
+	return (
+		mainContent.trim().length <= CLIENT_ERROR_SHELL_CHARACTERS &&
+		CLIENT_ERROR_SHELL.test(`${title} ${mainContent}`)
+	);
 }
 
 /** Readiness and indexing must agree, including when a spinner splits dots across DOM nodes. */

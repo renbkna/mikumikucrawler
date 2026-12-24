@@ -66,6 +66,27 @@ test.serial.each<
 		"failure",
 		"Client error shell detected",
 	],
+	[
+		// The scripts that crashed are still in the source.
+		"a crash screen of a large app",
+		() =>
+			html(
+				`<title>Shop</title><main>${CRASH} while loading ${"long-name.".repeat(24)}test (see the browser console for more information).</main><script>${"x();".repeat(5000)}</script>`,
+			),
+		200,
+		"failure",
+		"Client error shell detected",
+	],
+	[
+		"an article about crash screens",
+		() =>
+			html(
+				`<title>${CRASH}</title><main>“${CRASH}” is all it says. ${"Useful advice. ".repeat(40)}</main>`,
+			),
+		200,
+		"success",
+		null,
+	],
 	["an error page", () => html("<main>404</main>"), 200, "skip", "Soft 404 skipped"],
 	[
 		"a hidden error page",
