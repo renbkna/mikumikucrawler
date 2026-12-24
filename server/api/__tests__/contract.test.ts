@@ -8,6 +8,7 @@ import {
 	htmlResponse,
 	silentLogger,
 	successfulHtmlHttpClient,
+	unanswered,
 	waitFor,
 } from "../../__tests__/runtimeFixture.js";
 import { createInMemoryStorage, getTestDatabase } from "../../__tests__/storageFixture.js";
@@ -308,11 +309,9 @@ describe("api contract", () => {
 	test("a client that used up its reads can still stop its crawl", async () => {
 		const requested = Promise.withResolvers<void>();
 		const { app } = buildApp({
-			fetch: ({ signal }) => {
+			fetch: (request) => {
 				requested.resolve();
-				return new Promise((_, reject) =>
-					signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
-				);
+				return unanswered(request);
 			},
 		});
 		const { id } = await (await app.handle(postCrawl(createCrawlRequestBody()))).json();
@@ -440,12 +439,7 @@ describe("api contract", () => {
 
 	test("projects active runtime exhaustion as an explicit service-capacity response", async () => {
 		const { app, crawlManager, storage } = buildApp({
-			fetch: ({ signal }) =>
-				new Promise<Response>((_resolve, reject) => {
-					signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), {
-						once: true,
-					});
-				}),
+			fetch: unanswered,
 		});
 		for (let index = 0; index < CRAWL_QUEUE_CONSTANTS.MAX_ACTIVE_RUNTIMES; index += 1) {
 			const response = await app.handle(
@@ -990,10 +984,7 @@ describe("api contract", () => {
 
 	test("resume rejects an active runtime", async () => {
 		const { app, crawlManager } = buildApp({
-			fetch: ({ signal }) =>
-				new Promise<Response>((_resolve, reject) => {
-					signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-				}),
+			fetch: unanswered,
 		});
 		const crawlId = crypto.randomUUID();
 		const createResponse = await app.handle(postCrawl(createCrawlRequestBody(crawlBody, crawlId)));

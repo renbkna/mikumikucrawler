@@ -2,6 +2,7 @@ import pino from "pino";
 import type { CrawlOptions } from "../../shared/contracts/index.js";
 import type { QueueItem } from "../domain/crawl/CrawlQueue.js";
 import type { HttpClient } from "../outbound/HttpClient.js";
+import { raceAbort } from "../utils/abort.js";
 
 export const silentLogger = pino({ level: "silent" });
 
@@ -19,6 +20,11 @@ export function htmlResponse(content = "Hello world"): Response {
 export const successfulHtmlHttpClient: HttpClient = {
 	fetch: async () => htmlResponse(),
 };
+
+/** An answer that never comes. As for a real request, an abort ends the wait, an earlier one at once. */
+export function unanswered({ signal }: { signal?: AbortSignal | undefined }): Promise<Response> {
+	return raceAbort(new Promise<Response>(() => {}), signal);
+}
 
 export async function waitFor<T>(
 	read: () => T,

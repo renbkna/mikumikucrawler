@@ -6,6 +6,7 @@ import {
 	htmlResponse,
 	silentLogger,
 	successfulHtmlHttpClient,
+	unanswered,
 	waitFor,
 } from "../../__tests__/runtimeFixture.js";
 import { createInMemoryStorage, getTestDatabase } from "../../__tests__/storageFixture.js";
@@ -321,10 +322,7 @@ describe("crawl manager contract", () => {
 
 	test("an interrupted runtime closes its live subscribers without a terminal event", async () => {
 		const { manager, eventStream } = createManager({
-			fetch: ({ signal }) =>
-				new Promise<Response>((_, reject) => {
-					signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-				}),
+			fetch: unanswered,
 		});
 		const created = createCrawl(manager, createOptions("https://interrupt-subscribers.example"));
 		const events: string[] = [];
@@ -348,12 +346,7 @@ describe("crawl manager contract", () => {
 
 	test("reserves and releases the process-wide active runtime capacity", async () => {
 		const httpClient: HttpClient = {
-			fetch: ({ signal }) =>
-				new Promise<Response>((_resolve, reject) => {
-					signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), {
-						once: true,
-					});
-				}),
+			fetch: unanswered,
 		};
 		const { manager, storage } = createManager(httpClient);
 		const activeIds = Array.from(
@@ -381,14 +374,8 @@ describe("crawl manager contract", () => {
 
 	test("shrinks durable capacity reservations as terminal pages commit", async () => {
 		const httpClient: HttpClient = {
-			fetch: ({ url, signal }) => {
-				if (url.endsWith("/next")) {
-					return new Promise<Response>((_resolve, reject) => {
-						signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), {
-							once: true,
-						});
-					});
-				}
+			fetch: (request) => {
+				if (request.url.endsWith("/next")) return unanswered(request);
 				return Promise.resolve(
 					htmlDocumentResponse('<html><main>first</main><a href="/next">next</a></html>'),
 				);
@@ -1299,11 +1286,8 @@ describe("crawl manager contract", () => {
 
 				holdAttempts += 1;
 				if (holdAttempts === 1) {
-					return new Promise<Response>((_resolve, reject) => {
-						signal?.addEventListener("abort", () => {
-							activeAbortObserved = true;
-							reject(signal.reason);
-						});
+					return unanswered({ signal }).finally(() => {
+						activeAbortObserved = true;
 					});
 				}
 
@@ -2004,11 +1988,8 @@ describe("crawl manager contract", () => {
 
 				if (url.endsWith("/a")) {
 					releaseAStarted = true;
-					return new Promise<Response>((_resolve, reject) => {
-						signal?.addEventListener("abort", () => {
-							activeAbortObserved = true;
-							reject(signal.reason);
-						});
+					return unanswered({ signal }).finally(() => {
+						activeAbortObserved = true;
 					});
 				}
 
@@ -2049,11 +2030,8 @@ describe("crawl manager contract", () => {
 				}
 
 				activeStarted = true;
-				return new Promise<Response>((_resolve, reject) => {
-					signal?.addEventListener("abort", () => {
-						activeAbortObserved = true;
-						reject(signal.reason);
-					});
+				return unanswered({ signal }).finally(() => {
+					activeAbortObserved = true;
 				});
 			},
 		};
