@@ -19,7 +19,8 @@ the heart meter shows saved pages against the configured limit. the live percent
 
 ## inspect a page
 
-the inspector follows the newest saved page. select a page in **Pages** to pin it,
+the inspector follows the newest saved page. while a crawl is fast, it loads the text of one page every
+two seconds. a page you select loads at once. select a page in **Pages** to pin it,
 even if it later drops out of the search results. **Follow latest** clears the search and returns to the newest page.
 
 - **Reader** displays saved HTML offline with embedded images, without site scripts or external styles.

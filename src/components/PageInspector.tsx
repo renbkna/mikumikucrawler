@@ -1,5 +1,5 @@
 import { ArrowUpRight, CornerDownRight, Info } from "lucide-react";
-import { memo, type RefObject, useMemo, useState } from "react";
+import { memo, type RefObject, useMemo, useRef, useState } from "react";
 import type { CrawledPage, CrawlResult } from "../../shared/contracts";
 import { parseContentType } from "../../shared/documentKind";
 import { MAX_EXTRACTED_LINKS_PER_PAGE } from "../../shared/links";
@@ -122,6 +122,8 @@ interface InspectorProps {
 	/** Takes the focus when what holds it is replaced, such as by the next page that is followed. */
 	panel: RefObject<HTMLElement | null>;
 	crawlId: string;
+	/** The page is only the newest one, not one that the user chose. */
+	following: boolean;
 	result: CrawlResult | undefined;
 	onSelect: (url: string) => void;
 	captured: ReadonlyMap<string, CrawledPage>;
@@ -133,6 +135,7 @@ export function PageInspector({
 	...props
 }: InspectorProps & { page: PageCardView | undefined; empty: string }) {
 	const [cache] = useState(createPageCache);
+	const lastFollowed = useRef(-Infinity);
 	const [view, setView] = useState<View>("reader");
 	const { result, onSelect, crawlId, panel } = props;
 	const handOver = useFocusHandoff(panel);
@@ -143,6 +146,7 @@ export function PageInspector({
 				{...props}
 				page={page}
 				cache={cache}
+				lastFollowed={lastFollowed}
 				view={view}
 				setView={setView}
 			/>
@@ -164,7 +168,9 @@ export function PageInspector({
 
 const StoredPageInspector = memo(function StoredPageInspector({
 	panel,
+	following,
 	cache,
+	lastFollowed,
 	result,
 	onSelect,
 	crawlId,
@@ -174,11 +180,19 @@ const StoredPageInspector = memo(function StoredPageInspector({
 	captured,
 }: InspectorProps & {
 	cache: ReturnType<typeof createPageCache>;
+	lastFollowed: RefObject<number>;
 	page: PageCardView;
 	view: View;
 	setView: (view: View) => void;
 }) {
-	const { content, retry } = usePageContent(cache, crawlId, page.id, page.contentType);
+	const { content, retry } = usePageContent(
+		cache,
+		crawlId,
+		page.id,
+		page.contentType,
+		following,
+		lastFollowed,
+	);
 	const { wordCount, readingTime, language } = page.details ?? {};
 	const mediaType = page.contentType && parseContentType(page.contentType).mediaType;
 	const html = content.type === "loaded" ? content.document : null;
