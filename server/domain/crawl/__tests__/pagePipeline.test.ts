@@ -334,18 +334,28 @@ describe("page pipeline contract", () => {
 		const pipeline = createPipeline({ fetchService: htmlFetcher(effectiveUrl, content) });
 		expect(await pipeline.process(item)).toMatchObject({ outcome, reason, effectiveUrl });
 	});
-	test("JSON with a 404-like payload is data rather than an HTML error page", async () => {
+	test.each([
+		["JSON that says 404", "application/json", { kind: "json", source: "404" }, "404"],
+		[
+			"JSON that says Loading",
+			"application/json",
+			{ kind: "json", source: '"Loading"' },
+			"Loading",
+		],
+		[
+			"a scanned PDF without text",
+			"application/pdf",
+			{ kind: "pdf", bytes: pdfDocument([pdfPage("")]), release: () => {} },
+			"",
+		],
+	] as const)("%s is a page, not an HTML shell", async (_, contentType, document, mainContent) => {
 		const item = queueItem("https://example.com/");
 		const pipeline = createPipeline({
-			fetchService: htmlFetcher(item.url, "", {
-				document: { kind: "json", source: "404" },
-				contentType: "application/json",
-				contentLength: 3,
-			}),
+			fetchService: htmlFetcher(item.url, "", { document, contentType }),
 		});
 		expect(await pipeline.process(item)).toMatchObject({
 			outcome: "success",
-			page: { mainContent: "404" },
+			page: { mainContent },
 		});
 	});
 
