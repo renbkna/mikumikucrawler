@@ -101,6 +101,8 @@ export async function withBrowserProbe(
 			throw new AggregateError(errors, "Uncaught errors in the page");
 		}
 		if (failure !== null) throw failure;
+		// A test may end while the page still polls through one of its routes.
+		await page.unrouteAll({ behavior: "ignoreErrors" });
 	} finally {
 		await browser.close();
 	}
