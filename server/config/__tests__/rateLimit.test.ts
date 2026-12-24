@@ -63,6 +63,6 @@ test("the listener adapter uses the current server and lifts the idle timeout on
 	}
 	expect(timeout.mock.calls).toEqual([
 		[request, 0],
-		[request, 10],
+		[request, 120],
 	]);
 });

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { createServerListenOptions } from "../listen.js";
 
-test("server listen policy owns the API request-body ceiling and the idle timeout", () => {
+test("the listener limits request bodies and lets a stalled download wait for two minutes", () => {
 	expect(createServerListenOptions(3000)).toEqual({
 		hostname: "0.0.0.0",
-		idleTimeout: 10,
+		idleTimeout: 120,
 		port: 3000,
 		maxRequestBodySize: 16384,
 		reusePort: false,

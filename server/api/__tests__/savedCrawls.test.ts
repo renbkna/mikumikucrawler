@@ -131,7 +131,7 @@ test("a stop request holds its connection open only while the active page finish
 	const { id } = await (await api.create()).json();
 	await site.requested;
 
-	// The body is optional. Bun drops an idle request without one after ten seconds.
+	// The body is optional. Bun drops a request without one that waits longer than the idle timeout.
 	const stopped = api.post(`/api/crawls/${id}/stop`);
 	await waitFor(
 		() => held,
