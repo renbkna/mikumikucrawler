@@ -7,7 +7,7 @@ test("unpaired surrogates in rendered text don't lose the page", () => {
 	const { mainContent, links } = extractHtml({
 		source: '<title>Miku</title><p>before \uDC00\uDC00 after</p><a href="/next">next</a>',
 		url: "https://site.test/",
-		contentType: "text/html",
+		xhtml: false,
 		countMedia: false,
 	});
 	expect(mainContent).toStartWith("before ");
@@ -21,15 +21,15 @@ test("a template in XHTML declares no shadow root", () => {
 		source: `<html xmlns="http://www.w3.org/1999/xhtml"><body><x-card><template shadowrootmode="open">
 <a href="/row">Row</a></template><p>Leek</p></x-card></body></html>`,
 		url: "https://site.test/",
-		contentType: "application/xhtml+xml",
+		xhtml: true,
 		countMedia: false,
 	});
 	expect({ mainContent, links }).toEqual({ mainContent: "Leek", links: [] });
 });
 
 describe("the size of a parsed page", () => {
-	const read = (source: string, contentType = "text/html") =>
-		extractHtml({ source, url: "https://site.test/", contentType, countMedia: false });
+	const read = (source: string, xhtml = false) =>
+		extractHtml({ source, url: "https://site.test/", xhtml, countMedia: false });
 	const formatting = Array.from({ length: 100 }, (_, index) => `<b id="${index}">`).join("");
 	const attributes = Array.from({ length: 1000 }, (_, index) => `a${index}`).join(" ");
 
@@ -67,6 +67,6 @@ describe("the size of a parsed page", () => {
 
 	test("does not multiply in XHTML, where nothing repeats an open tag", () => {
 		const source = `<html><body><p>${formatting}${"<p>x".repeat(15_000)}</body></html>`;
-		expect(read(source, "application/xhtml+xml").mainContent).toBe("x ".repeat(15_000).trim());
+		expect(read(source, true).mainContent).toBe("x ".repeat(15_000).trim());
 	});
 });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { SOFT_404_CONSTANTS } from "../../../constants.js";
 import {
-	hasUsablePageContent,
+	hasReadableHtmlText,
 	isClientErrorShell,
 	isSoft404,
 	mergeRobotsDirectives,
@@ -9,16 +9,11 @@ import {
 } from "../PageDecisionPolicy.js";
 
 describe("page decision policy", () => {
-	test("requires readable content for HTML but preserves explicit non-HTML representations", () => {
-		expect(hasUsablePageContent("text/html", "   ")).toBe(false);
-		expect(hasUsablePageContent("text/html", "\u200B")).toBe(false);
-		expect(hasUsablePageContent("text/html", "article")).toBe(true);
-		for (const label of ["Loading", "Loading…", "loading . . .", "Loading..."]) {
-			expect(hasUsablePageContent("text/html", label)).toBe(false);
-			expect(hasUsablePageContent("application/json", label)).toBe(true);
-		}
-		expect(hasUsablePageContent("text/html", "Loading… a guide to progress indicators")).toBe(true);
-		expect(hasUsablePageContent("application/pdf", "")).toBe(true);
+	test("a page is readable once it shows more than blanks and a loading label", () => {
+		for (const empty of ["   ", "\u200B", "Loading", "Loading…", "loading . . .", "Loading..."])
+			expect(hasReadableHtmlText(empty)).toBe(false);
+		for (const text of ["article", "Loading… a guide to progress indicators"])
+			expect(hasReadableHtmlText(text)).toBe(true);
 	});
 
 	test("treats robots none as noindex and nofollow", () => {

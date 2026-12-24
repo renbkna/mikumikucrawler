@@ -8,7 +8,7 @@ const task = {
 	kind: "html",
 	source: "<main>Title</main>",
 	url: "https://example.com/",
-	contentType: "text/html",
+	xhtml: false,
 	countMedia: false,
 } as const;
 

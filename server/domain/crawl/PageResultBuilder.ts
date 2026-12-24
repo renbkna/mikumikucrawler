@@ -2,9 +2,7 @@ import type { CrawlOptions, CrawlPageData } from "../../../shared/contracts/inde
 import type { ProcessedContent } from "../../types.js";
 import type { QueueItem } from "./CrawlQueue.js";
 import type { CompletedPageData } from "./completion.js";
-import type { FetchResult } from "./FetchService.js";
-
-type SuccessfulFetchResult = Extract<FetchResult, { type: "success" }>;
+import type { FetchSuccess } from "./FetchService.js";
 
 /** The event of a page without its parent. Only the saved page knows the path that counted. */
 export type PageEventContent = Omit<CrawlPageData, "parentUrl">;
@@ -13,10 +11,11 @@ export type PageEventContent = Omit<CrawlPageData, "parentUrl">;
 export function buildPageResult(
 	options: Pick<CrawlOptions, "contentOnly">,
 	item: QueueItem,
-	fetchResult: SuccessfulFetchResult,
+	fetched: FetchSuccess,
 	processedContent: ProcessedContent,
 ): { page: CompletedPageData; eventPayload: PageEventContent } {
-	const metadata = { ...processedContent.metadata, contentType: fetchResult.contentType };
+	const { document } = fetched;
+	const metadata = { ...processedContent.metadata, contentType: fetched.contentType };
 	const eventPayload: PageEventContent = {
 		url: item.url,
 		...metadata,
@@ -26,11 +25,10 @@ export function buildPageResult(
 
 	return {
 		page: {
-			effectiveUrl: fetchResult.effectiveUrl,
+			effectiveUrl: fetched.effectiveUrl,
 			...metadata,
-			contentLength: fetchResult.contentLength,
-			content:
-				options.contentOnly || typeof fetchResult.content !== "string" ? null : fetchResult.content,
+			contentLength: fetched.contentLength,
+			content: options.contentOnly || document.kind === "pdf" ? null : document.source,
 			mainContent: processedContent.mainContent,
 			...processedContent.analysis,
 			mediaCount: processedContent.mediaCount,

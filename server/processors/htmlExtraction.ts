@@ -1,6 +1,5 @@
 import { type CheerioAPI, load } from "cheerio";
 import { adapter } from "parse5-htmlparser2-tree-adapter";
-import { isXhtml } from "../../shared/documentKind.js";
 import type { ProcessedContent } from "../types.js";
 import { analyzeContent } from "./analysisUtils.js";
 import {
@@ -12,8 +11,9 @@ import {
 
 export interface HtmlTask {
 	source: string;
+	/** Written in XML syntax, where a slash closes any element. */
+	xhtml: boolean;
 	url: string;
-	contentType: string;
 	countMedia: boolean;
 }
 
@@ -40,8 +40,8 @@ function limitedTree(): typeof adapter {
 	};
 }
 
-function parse(source: string, contentType: string): CheerioAPI {
-	if (isXhtml(contentType)) {
+function parse(source: string, xhtml: boolean): CheerioAPI {
+	if (xhtml) {
 		// This parser creates one element per tag, so the size of the source limits its tree.
 		// Strict XML mode would leave named entities such as &nbsp; undecoded.
 		const $ = load(source, {
@@ -53,8 +53,8 @@ function parse(source: string, contentType: string): CheerioAPI {
 	return load(source, { treeAdapter: limitedTree() });
 }
 
-export function extractHtml({ source, url, contentType, countMedia }: HtmlTask): ProcessedContent {
-	const $ = parse(source, contentType);
+export function extractHtml({ source, xhtml, url, countMedia }: HtmlTask): ProcessedContent {
+	const $ = parse(source, xhtml);
 	const mainContent = extractMainContent($);
 	const { robots, ...metadata } = extractMetadata($);
 	return {

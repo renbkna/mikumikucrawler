@@ -1,4 +1,3 @@
-import { documentKind } from "../../../shared/documentKind.js";
 import { withoutLineBreakMarks } from "../../../shared/text.js";
 import { config } from "../../config/env.js";
 import { SOFT_404_CONSTANTS } from "../../constants.js";
@@ -95,9 +94,4 @@ export function isClientErrorShell(title: string, mainContent: string): boolean 
 export function hasReadableHtmlText(text: string): boolean {
 	const value = withoutLineBreakMarks(text).trim();
 	return value.length > 0 && !/^loading(?:\s*…|(?:\s*\.)+)?$/iu.test(value);
-}
-
-/** HTML success requires readable extracted content; non-HTML types retain their explicit representation. */
-export function hasUsablePageContent(contentType: string, mainContent: string): boolean {
-	return documentKind(contentType) !== "html" || hasReadableHtmlText(mainContent);
 }

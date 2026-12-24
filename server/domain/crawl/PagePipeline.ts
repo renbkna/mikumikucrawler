@@ -1,5 +1,4 @@
 import type { CrawlLogLevel, CrawlOptions } from "../../../shared/contracts/index.js";
-import { documentKind } from "../../../shared/documentKind.js";
 import type { Logger } from "../../config/logging.js";
 import { CRAWL_QUEUE_CONSTANTS, RETRY_CONSTANTS } from "../../constants.js";
 import { processContent } from "../../processors/ContentProcessor.js";
@@ -20,11 +19,11 @@ import {
 	DocumentAdmission,
 	type PageAttempt,
 } from "./DocumentAdmission.js";
-import type { FetchService } from "./FetchService.js";
+import type { FetchFailure, FetchService, FetchSuccess } from "./FetchService.js";
 import type { HostSchedule } from "./HostSchedule.js";
 import { recordableStatus } from "./httpStatusPolicy.js";
 import {
-	hasUsablePageContent,
+	hasReadableHtmlText,
 	isClientErrorShell,
 	isSoft404,
 	mergeRobotsDirectives,
@@ -83,15 +82,24 @@ export class PagePipeline {
 		this.itemTimeoutMs = deps.itemTimeoutMs ?? CRAWL_QUEUE_CONSTANTS.ITEM_PROCESSING_TIMEOUT_MS;
 	}
 
-	private finishWithoutPage(
+	/** Ends an attempt that saves no page. The activity log says it in `message`. */
+	private finish(
 		outcome: NonPageCompletion["outcome"],
-		chargedDomain: string | null,
-		message: string,
-		level?: CrawlLogLevel,
+		{
+			chargedDomain,
+			reason,
+			message = reason,
+			effectiveUrl = null,
+		}: {
+			chargedDomain: string | null;
+			reason: string;
+			message?: string | undefined;
+			effectiveUrl?: string | null;
+		},
 	): NonPageCompletion {
-		if (level) this.deps.eventSink.log(message, level);
+		if (outcome === "failure") this.deps.eventSink.log(message, "error");
 		else this.deps.eventSink.log(message);
-		return { outcome, chargedDomain, reason: message, effectiveUrl: null };
+		return { outcome, chargedDomain, reason, effectiveUrl };
 	}
 
 	async process(item: QueueItem, signal?: AbortSignal): Promise<PageProcessResult> {
@@ -130,10 +138,12 @@ export class PagePipeline {
 			}
 			if (reason instanceof DestinationExcluded) {
 				const { message } = reason;
-				return {
-					...this.finishWithoutPage("skip", attempt.chargedDomain, `[Crawler] ${message}`),
+				const { chargedDomain } = attempt;
+				return this.finish("skip", {
+					chargedDomain,
 					reason: message,
-				};
+					message: `[Crawler] ${message}`,
+				});
 			}
 			if (!deadline.expired) throw error;
 			const delayMs = retryDelayMs({}, item.retries);
@@ -143,18 +153,15 @@ export class PagePipeline {
 				);
 				return { outcome: "rescheduled" };
 			}
-			return this.finishWithoutPage(
-				"failure",
-				attempt.chargedDomain,
-				`[Crawler] Processing timeout terminal failure: ${item.url}`,
-				"error",
-			);
+			return this.finish("failure", {
+				chargedDomain: attempt.chargedDomain,
+				reason: `[Crawler] Processing timeout terminal failure: ${item.url}`,
+			});
 		}
 	}
 
 	private async processAttempt(attempt: PageAttempt): Promise<AttemptResult | Retry> {
 		const { item } = attempt;
-		const { options, state, hosts, queue, eventSink } = this.deps;
 		const { signal } = attempt.deadline;
 		signal.throwIfAborted();
 
@@ -163,161 +170,153 @@ export class PagePipeline {
 			allowLocalhostOnInitialRequest: item.url === this.deps.localSeedUrl,
 		});
 		if (robots.type === "blocked") {
-			return this.finishWithoutPage(
-				"failure",
-				null,
-				`[Policy] Outbound request denied for ${item.url}: ${robots.reason}`,
-				"error",
-			);
+			return this.finish("failure", {
+				chargedDomain: null,
+				reason: `[Policy] Outbound request denied for ${item.url}: ${robots.reason}`,
+			});
 		}
 		if (robots.type === "disallowed") {
-			return this.finishWithoutPage("skip", null, `[Robots] Disallowed: ${item.url}`);
+			return this.finish("skip", {
+				chargedDomain: null,
+				reason: `[Robots] Disallowed: ${item.url}`,
+			});
 		}
 		if (robots.type === "unavailable") {
-			eventSink.log(
+			this.deps.eventSink.log(
 				`[Robots] Continuing because robots.txt is unavailable for ${item.url}: ${robots.reason}`,
 			);
 		}
 
 		const started = performance.now();
 		const acquired = new AbortController();
-		const fetchResult = await this.deps.fetchService
+		const fetched = await this.deps.fetchService
 			.fetch(item.url, signal, this.admission.createNavigation(identity, attempt, acquired.signal))
 			.finally(() => {
 				acquired.abort(new Error(`Finished fetching ${item.url}`));
 				attempt.responseMs = Math.round(performance.now() - started);
 			});
-		attempt.statusCode = recordableStatus(fetchResult.statusCode);
+		attempt.statusCode = recordableStatus(fetched.statusCode);
 		// The page's own links may need the slot of a host that it only tried to leave for.
-		state.releaseAttempt(item.url, attempt.chargedDomain);
-		const releasePdfWork = fetchResult.type === "success" ? fetchResult.releasePdfWork : undefined;
-		try {
-			const terminal = (
-				outcome: NonPageCompletion["outcome"],
-				reason: string,
-				message = `[Crawler] ${reason}: ${item.url}`,
-			) => ({
-				...this.finishWithoutPage(
-					outcome,
-					attempt.chargedDomain,
-					message,
-					outcome === "failure" ? "error" : undefined,
-				),
-				reason,
-				effectiveUrl:
-					fetchResult.type === "success"
-						? fetchResult.effectiveUrl
-						: fetchResult.statusCode
-							? attempt.destination
-							: null,
-			});
+		this.deps.state.releaseAttempt(item.url, attempt.chargedDomain);
+		if (fetched.type !== "success") {
 			signal.throwIfAborted();
-			if (fetchResult.type === "rateLimited" || fetchResult.type === "transientFailure") {
+			return this.settleWithoutDocument(attempt, fetched);
+		}
+		const { document } = fetched;
+		try {
+			signal.throwIfAborted();
+			return await this.processDocument(attempt, fetched);
+		} finally {
+			if (document.kind === "pdf") document.release();
+		}
+	}
+
+	private settleWithoutDocument(
+		attempt: PageAttempt,
+		fetched: FetchFailure,
+	): AttemptResult | Retry {
+		const { item, chargedDomain } = attempt;
+		const { hosts, queue, eventSink } = this.deps;
+		const { statusCode } = fetched;
+		const finish = (
+			outcome: NonPageCompletion["outcome"],
+			reason: string,
+			message = `[Crawler] ${reason}: ${item.url}`,
+		) =>
+			this.finish(outcome, {
+				chargedDomain,
+				reason,
+				message,
+				effectiveUrl: statusCode ? attempt.destination : null,
+			});
+		switch (fetched.type) {
+			case "rateLimited":
+			case "transientFailure": {
 				const label =
-					fetchResult.type === "rateLimited"
+					fetched.type === "rateLimited"
 						? "Rate limited"
-						: fetchResult.statusCode >= 200 && fetchResult.statusCode < 300
+						: statusCode >= 200 && statusCode < 300
 							? "Response interrupted"
 							: "Transient failure";
-				const delayMs = retryDelayMs(fetchResult, item.retries);
-				hosts.backOff(attempt.chargedDomain, { ...fetchResult, retryDelayMs: delayMs });
-				if (!signal.aborted && queue.tryScheduleRetry(item, delayMs, attempt.redirectUrl)) {
+				const delayMs = retryDelayMs(fetched, item.retries);
+				hosts.backOff(chargedDomain, { ...fetched, retryDelayMs: delayMs });
+				if (queue.tryScheduleRetry(item, delayMs, attempt.redirectUrl)) {
 					eventSink.log(
 						`[Crawler] ${label}: ${item.url} — retrying in ${Math.round(delayMs / 1000)}s`,
 					);
 					return { outcome: "rescheduled" };
 				}
-				return terminal(
+				return finish(
 					"failure",
-					fetchResult.statusCode === 0
-						? "Document request failed"
-						: `${label} (HTTP ${fetchResult.statusCode})`,
+					statusCode === 0 ? "Document request failed" : `${label} (HTTP ${statusCode})`,
 				);
 			}
-
-			if (fetchResult.type === "permanentFailure" || fetchResult.type === "blocked") {
-				hosts.backOff(attempt.chargedDomain, fetchResult);
-				if (fetchResult.type === "blocked" && fetchResult.reason) {
-					return terminal("failure", fetchResult.reason, `[Crawler] ${fetchResult.reason}`);
-				}
-				return terminal(
+			case "blocked":
+				hosts.backOff(chargedDomain, fetched);
+				return finish("failure", fetched.reason, `[Crawler] ${fetched.reason}`);
+			case "permanentFailure":
+				return finish(
 					"failure",
-					fetchResult.statusCode === 404
-						? "Page not found (HTTP 404)"
-						: `Server returned HTTP ${fetchResult.statusCode}`,
+					statusCode === 404 ? "Page not found (HTTP 404)" : `Server returned HTTP ${statusCode}`,
 				);
-			}
+			case "unsupported":
+				return finish("skip", `Unsupported content type ${fetched.contentType || "(missing)"}`);
+		}
+	}
 
-			if (fetchResult.type === "unsupported") {
-				return terminal(
-					"skip",
-					`Unsupported content type ${fetchResult.contentType || "(missing)"}`,
-				);
-			}
+	private async processDocument(
+		attempt: PageAttempt,
+		fetched: FetchSuccess,
+	): Promise<AttemptResult> {
+		const { item, chargedDomain } = attempt;
+		const { options, state, queue, eventSink, logger } = this.deps;
+		const { signal } = attempt.deadline;
+		// Queue/page identity remains the requested item URL. The validated effective URL
+		// owns document-base resolution and link-origin classification.
+		const { document, effectiveUrl, contentLength } = fetched;
+		const finish = (outcome: NonPageCompletion["outcome"], reason: string) =>
+			this.finish(outcome, {
+				chargedDomain,
+				reason,
+				message: `[Crawler] ${reason}: ${item.url}`,
+				effectiveUrl,
+			});
 
-			// Queue/page identity remains the requested item URL. The validated effective URL
-			// owns document-base resolution and link-origin classification.
-			const processed = await processContent(
-				fetchResult.analysisHtml ?? fetchResult.content,
-				fetchResult.effectiveUrl,
-				fetchResult.contentType,
-				options,
-				this.deps.logger,
+		const processed = await processContent(document, effectiveUrl, options, logger, signal);
+		signal.throwIfAborted();
+		if (processed.type === "failed") return finish("failure", "Content processing failed");
+		const { content } = processed;
+		const { mainContent, links } = content;
+		const { title } = content.metadata;
+		const html = document.kind === "html";
+		const readable = !html || hasReadableHtmlText(mainContent);
+		if (!readable && !links.length) return finish("failure", "No usable page content");
+		if (html && isClientErrorShell(title, mainContent))
+			return finish("failure", "Client error shell detected");
+		const { noindex, nofollow } = mergeRobotsDirectives(content.robots, fetched.xRobotsTag);
+		if (html && !noindex && isSoft404(title, mainContent, contentLength, links.length))
+			return finish("skip", "Soft 404 skipped");
+
+		if (!nofollow) {
+			await admitDiscoveredLinks(
+				{ options, state, queue, robots: this.robots },
+				item,
+				effectiveUrl,
+				links,
 				signal,
 			);
 			signal.throwIfAborted();
-			if (processed.type === "failed") {
-				return terminal("failure", "Content processing failed");
-			}
-			const processedContent = processed.content;
-			const { mainContent, links } = processedContent;
-			const { title } = processedContent.metadata;
-			const readable = hasUsablePageContent(fetchResult.contentType, mainContent);
-			const discoveredLinkCount = links.length;
-			if (!readable && !discoveredLinkCount) {
-				return terminal("failure", "No usable page content");
-			}
-
-			const html = documentKind(fetchResult.contentType) === "html";
-			if (html && isClientErrorShell(title, mainContent)) {
-				return terminal("failure", "Client error shell detected");
-			}
-
-			const { noindex, nofollow } = mergeRobotsDirectives(
-				processedContent.robots,
-				fetchResult.xRobotsTag,
-			);
-			if (
-				html &&
-				!noindex &&
-				isSoft404(title, mainContent, fetchResult.contentLength, discoveredLinkCount)
-			) {
-				return terminal("skip", "Soft 404 skipped");
-			}
-
-			if (!nofollow && html) {
-				await admitDiscoveredLinks(
-					{ options, state, queue, robots: this.robots },
-					item,
-					fetchResult.effectiveUrl,
-					links,
-					signal,
-				);
-				signal.throwIfAborted();
-			}
-			if (noindex || !readable) {
-				const reason = noindex ? "Page requested noindex" : "Links only, no readable text";
-				return { ...terminal("skip", reason), discoveredLinkCount };
-			}
-
-			eventSink.log(`[Crawler] Crawled ${item.url}`, "success");
-			return {
-				outcome: "success",
-				chargedDomain: attempt.chargedDomain,
-				...buildPageResult(options, item, fetchResult, processedContent),
-			};
-		} finally {
-			releasePdfWork?.();
 		}
+		if (noindex || !readable) {
+			const reason = noindex ? "Page requested noindex" : "Links only, no readable text";
+			return { ...finish("skip", reason), discoveredLinkCount: links.length };
+		}
+
+		eventSink.log(`[Crawler] Crawled ${item.url}`, "success");
+		return {
+			outcome: "success",
+			chargedDomain,
+			...buildPageResult(options, item, fetched, content),
+		};
 	}
 }

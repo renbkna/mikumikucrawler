@@ -7,21 +7,13 @@ import { analyzeContent } from "../../../processors/analysisUtils.js";
 import { metadataText } from "../../../processors/extractionUtils.js";
 import type { ProcessedContent } from "../../../types.js";
 import type { CompletedPageData } from "../completion.js";
-import type { FetchResult } from "../FetchService.js";
 import { buildPageResult, type PageEventContent } from "../PageResultBuilder.js";
+import { fetchedHtml } from "./fetchFixture.js";
 
 const options = { contentOnly: false };
 const item = queueItem("https://example.com/post");
 
-const fetchResult: Extract<FetchResult, { type: "success" }> = {
-	type: "success",
-	content: "<main>Body</main>",
-	effectiveUrl: item.url,
-	statusCode: 200,
-	contentType: "text/html",
-	contentLength: 4096,
-	xRobotsTag: null,
-};
+const fetched = fetchedHtml("<main>Body</main>", { effectiveUrl: item.url });
 
 function processed(overrides: Partial<ProcessedContent> = {}): ProcessedContent {
 	return {
@@ -36,16 +28,6 @@ function processed(overrides: Partial<ProcessedContent> = {}): ProcessedContent 
 }
 
 describe("page result projection", () => {
-	test("binary input retains extracted text without its source", () => {
-		const result = buildPageResult(
-			options,
-			item,
-			{ ...fetchResult, contentType: "application/pdf", content: Buffer.from("%PDF") },
-			processed(),
-		);
-		expect(result.page).toMatchObject({ content: null, mainContent: "Processed body" });
-	});
-
 	const longest = (text: string) => `${SITE}/${text.repeat(2000)}`.slice(0, MAX_URL_LENGTH);
 	test.each([
 		["nothing", "", "", ""],
@@ -57,7 +39,7 @@ describe("page result projection", () => {
 		const { eventPayload } = buildPageResult(
 			options,
 			{ ...item, url: longest("u") },
-			{ ...fetchResult, contentType: `text/html; charset=${"c".repeat(5000)}` },
+			{ ...fetched, contentType: `text/html; charset=${"c".repeat(5000)}` },
 			processed({
 				metadata: { title: metadataText(title), description: metadataText(description) },
 				analysis: analyzeContent(text),
@@ -74,18 +56,23 @@ describe("page result projection", () => {
 		expect(isCrawlPageDetails(eventPayload.details)).toBe(true);
 	});
 
+	const html = fetched.document;
+	const json = { kind: "json", source: "[1]" } as const;
+	const pdf = { kind: "pdf", bytes: Buffer.from("%PDF"), release() {} } as const;
 	test.each([
-		[{ contentOnly: true }, null, 1],
-		[{ contentOnly: false }, "<main>Body</main>", 1],
-	] as const)("applies storage options %o", (override, expectedContent, expectedMedia) => {
-		const result = buildPageResult({ ...options, ...override }, item, fetchResult, processed());
-		expect(result.page.content).toBe(expectedContent);
-		expect(result.page.mediaCount).toBe(expectedMedia);
+		["the source of a page", html, false, "<main>Body</main>"],
+		["the source of a JSON document", json, false, "[1]"],
+		["no bytes of a PDF", pdf, false, null],
+		["no source of a page that only its text is wanted of", html, true, null],
+		["no source of such a JSON document", json, true, null],
+	] as const)("%s is saved next to the text", (_, document, contentOnly, content) => {
+		const { page } = buildPageResult({ contentOnly }, item, { ...fetched, document }, processed());
+		expect(page).toMatchObject({ content, mainContent: "Processed body", mediaCount: 1 });
 	});
 
 	test("publishes the consumer-backed page projection", () => {
 		const links = [{ url: "https://example.com/next", nofollow: false }];
-		const result = buildPageResult(options, item, fetchResult, processed({ links }));
+		const result = buildPageResult(options, item, fetched, processed({ links }));
 
 		expect(result.eventPayload).toMatchObject({
 			url: item.url,

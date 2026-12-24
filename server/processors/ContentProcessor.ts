@@ -1,42 +1,39 @@
 import type { CrawlOptions } from "../../shared/contracts/index.js";
-import { documentKind } from "../../shared/documentKind.js";
 import type { Logger } from "../config/logging.js";
-import type { ContentProcessingResult } from "../types.js";
+import type { AcquiredDocument, ContentProcessingResult } from "../types.js";
 import { getErrorMessage } from "../utils/helpers.js";
 import { extractDocument } from "./extractionPool.js";
 import type { ExtractionTask } from "./extractionWorker.js";
 
+/** The part of a document that a worker reads. */
 function extractionTask(
-	content: string | Buffer,
+	document: AcquiredDocument,
 	url: string,
-	contentType: string,
 	countMedia: boolean,
 ): ExtractionTask {
-	const kind = documentKind(contentType);
-	switch (kind) {
-		case "html":
-			return { kind, source: content.toString(), url, contentType, countMedia };
+	switch (document.kind) {
+		case "html": {
+			const { kind, source, analysisHtml, xhtml } = document;
+			return { kind, source: analysisHtml ?? source, xhtml, url, countMedia };
+		}
 		case "json":
-			return { kind, source: content.toString() };
+			return document;
 		case "pdf":
-			return { kind, bytes: typeof content === "string" ? Buffer.from(content) : content };
-		case null:
-			throw new Error(`Unsupported content type for processing: ${contentType}`);
+			return { kind: document.kind, bytes: document.bytes };
 	}
 }
 
 export async function processContent(
-	content: string | Buffer,
+	document: AcquiredDocument,
 	url: string,
-	contentType: string,
 	{ countMedia }: Pick<CrawlOptions, "countMedia">,
 	logger: Logger,
 	signal?: AbortSignal,
 ): Promise<ContentProcessingResult> {
 	try {
 		signal?.throwIfAborted();
-		const task = extractionTask(content, url, contentType, countMedia);
-		return { type: "processed", content: await extractDocument(task, signal) };
+		const content = await extractDocument(extractionTask(document, url, countMedia), signal);
+		return { type: "processed", content };
 	} catch (error) {
 		signal?.throwIfAborted();
 		const message = getErrorMessage(error);

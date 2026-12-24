@@ -1,4 +1,23 @@
 import type { DocumentLink } from "../shared/links.js";
+import type { WorkLease } from "./utils/WorkPermitPool.js";
+
+/** The body of a page in the form in which its kind is read. */
+export type AcquiredDocument =
+	| {
+			kind: "html";
+			source: string;
+			/** The source without the text that the page's styles hide, if they hide any. */
+			analysisHtml?: string;
+			/** Written in XML syntax, where a slash closes any element. */
+			xhtml: boolean;
+	  }
+	| { kind: "json"; source: string }
+	| {
+			kind: "pdf";
+			bytes: Uint8Array;
+			/** Gives up the place among the PDFs that are held in memory. The receiver owes this call. */
+			release: WorkLease;
+	  };
 
 export interface ContentAnalysis {
 	wordCount: number;
