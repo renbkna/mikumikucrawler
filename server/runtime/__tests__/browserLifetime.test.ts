@@ -20,6 +20,12 @@ function replaceChromium(launch: () => Promise<Browser>) {
 	};
 }
 
+/** Opens empty pages that can do nothing, so that a crawl reads its pages without them. */
+function idleBrowser(close: () => Promise<void>) {
+	const context = { newPage: async () => ({}), close: async () => {} };
+	return { isConnected: () => true, newContext: async () => context, close } as unknown as Browser;
+}
+
 const site = { "/": () => page("Home", "text") };
 const options = { dynamic: true, respectRobots: false };
 
@@ -85,15 +91,43 @@ test.serial.each(["completed", "failed"] as const)(
 	"Chromium ends with the crawl when it has %s",
 	async (status) => {
 		const close = mock(async () => {});
-		// It opens empty pages that can do nothing, so that the crawl reads its page without them.
-		const context = { newPage: async () => ({}), close: async () => {} };
-		const browser = { isConnected: () => true, newContext: async () => context, close };
-		using _chromium = replaceChromium(async () => browser as unknown as Browser);
+		using _chromium = replaceChromium(async () => idleBrowser(close));
 		using processing = spyOn(contentProcessor, "processContent");
 		if (status === "failed") processing.mockRejectedValue(new Error("defect"));
 		await using crawl = startCrawl(site, options);
 		expect(await crawl.finish()).toMatchObject({ status });
 		expect(close).toHaveBeenCalledTimes(1);
+	},
+);
+
+// The crawl has not ended until Chromium is gone, so it still takes a request to end otherwise.
+test.serial.each([
+	["a pause", "running", "paused", "Pause requested"],
+	["a force stop", "running", "stopped", "Force stop requested"],
+	["a shutdown", "running", "interrupted", "Process shutdown"],
+	["a force stop", "pausing", "stopped", "Force stop requested"],
+	["a shutdown", "pausing", "interrupted", "Process shutdown"],
+] as const)(
+	"%s that arrives while the browser of a %s crawl closes decides how the crawl ends",
+	async (_, before, status, stopReason) => {
+		const closed = Promise.withResolvers<void>();
+		const close = mock(() => closed.promise);
+		using _chromium = replaceChromium(async () => idleBrowser(close));
+		await using crawl = startCrawl(site, options);
+		const { manager, id } = crawl;
+		if (before === "pausing") void manager.stop(id, "pause");
+		await crawl.advanceTo(1000);
+		const closing = { calls: close.mock.calls.length, status: manager.get(id)?.status };
+		const request = {
+			paused: () => manager.stop(id, "pause"),
+			stopped: () => manager.stop(id, "force"),
+			interrupted: () => manager.shutdownAll(),
+		};
+		const answered = request[status]();
+		closed.resolve();
+		await answered;
+		expect(closing).toEqual({ calls: 1, status: before });
+		expect(manager.get(id)).toMatchObject({ status, stopReason });
 	},
 );
 
