@@ -201,7 +201,9 @@ test.serial("a small PDF that would fill the memory ends its worker and nothing 
 });
 
 test.serial("a worker that a PDF left with little free memory reads no other", async () => {
-	expect((await readPdf(await inflatingPdf(128))).mainContent).toBe("Text");
+	// The worker peaks at about 450 MiB, below the 512 MiB that would end it, and then keeps at least
+	// 280 MiB. Up to 256 MiB it would be used again.
+	expect((await readPdf(await inflatingPdf(160))).mainContent).toBe("Text");
 	expect(lastWorker().signalCode).toBe("SIGKILL");
 });
 
