@@ -8,7 +8,7 @@ import {
 	StopCrawlModeValues,
 	TERMINAL_OUTCOME_VALUES,
 } from "./crawl.js";
-import { CRAWL_PAGE_SNAPSHOT_LIMIT, PAGE_TEXT_LIMITS } from "./pageData.js";
+import { PAGE_TEXT_LIMITS } from "./pageData.js";
 
 const nullableText = t.Union([t.String(), t.Null()]);
 const nullableTimestamp = t.Union([t.String({ format: "date-time" }), t.Null()]);
@@ -167,7 +167,9 @@ export const CrawlPageSummarySchema = t.Object({
 	details: CrawlPageDetailsSchema,
 });
 
-const snapshotPages = t.Array(CrawlPageSummarySchema, { maxItems: CRAWL_PAGE_SNAPSHOT_LIMIT });
+/** A snapshot is complete: it has room for every page of the largest crawl. */
+const everyPage = { maxItems: CRAWL_OPTION_BOUNDS.maxPages.max };
+const snapshotPages = t.Array(CrawlPageSummarySchema, everyPage);
 export const CrawlPagesResponseSchema = t.Object({
 	pages: snapshotPages,
 	count: nonNegativeInteger(),
@@ -192,7 +194,7 @@ export const CrawlResultSchema = t.Object({
 const dynamicRendering = t.Boolean();
 
 export const CrawlRecoverySnapshotSchema = t.Object({
-	results: t.Array(CrawlResultSchema, { maxItems: CRAWL_OPTION_BOUNDS.maxPages.max }),
+	results: t.Array(CrawlResultSchema, everyPage),
 	crawl: CrawlSummarySchema,
 	pages: snapshotPages,
 	pageCount: nonNegativeInteger(),

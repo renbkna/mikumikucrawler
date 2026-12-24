@@ -336,7 +336,7 @@ function mergeCrawledPages(incoming: CrawledPage[], existing: CrawledPage[]): Cr
 		identities.add(page.id);
 		pages.push(page);
 	}
-	return pages.sort((left, right) => right.id - left.id).slice(0, UI_LIMITS.MAX_PAGE_BUFFER);
+	return pages.sort((left, right) => right.id - left.id);
 }
 
 function resetLiveState(state: CrawlControllerState): CrawlControllerState {

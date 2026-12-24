@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
 import {
-	CRAWL_PAGE_SNAPSHOT_LIMIT,
 	type CrawlPageDetails,
 	type CrawlPageSummary,
 	type CrawlPagesResponse,
@@ -46,7 +45,7 @@ export function createPageRepo(db: Database) {
 			crawled_at AS crawledAt
 		FROM pages WHERE id = ? AND crawl_id = ?
 	`);
-	const listSummaries = db.prepare<PageSummaryRow, [string, number]>(`
+	const listSummaries = db.prepare<PageSummaryRow, [string]>(`
 		SELECT
 			id,
 			url,
@@ -60,20 +59,12 @@ export function createPageRepo(db: Database) {
 		FROM pages
 		WHERE crawl_id = ?
 		ORDER BY crawled_at DESC, id DESC
-		LIMIT ?
 	`);
-	const countPages = db.prepare<{ count: number }, [string]>(
-		"SELECT COUNT(*) AS count FROM pages WHERE crawl_id = ?",
-	);
 	const getContent = db.prepare<Omit<PageContentResponse, "status">, [string, number]>(
 		`SELECT t.effective_url AS effectiveUrl, p.content
 FROM pages p JOIN crawl_terminal_urls t USING(crawl_id,url)
 WHERE p.crawl_id = ? AND p.id = ?`,
 	);
-
-	function countByCrawlId(crawlId: string): number {
-		return countPages.get(crawlId)?.count ?? 0;
-	}
 
 	return {
 		/** A missing row is distinct from a page saved without source. */
@@ -81,19 +72,16 @@ WHERE p.crawl_id = ? AND p.id = ?`,
 			return getContent.get(crawlId, id);
 		},
 		listSnapshot(crawlId: string): CrawlPagesResponse {
-			const pages: CrawlPageSummary[] = Array.from(
-				listSummaries.iterate(crawlId, CRAWL_PAGE_SNAPSHOT_LIMIT),
-				(row) => ({
-					id: row.id,
-					url: row.url,
-					...(row.title ? { title: row.title } : {}),
-					...(row.description ? { description: row.description } : {}),
-					...(row.contentType ? { contentType: row.contentType } : {}),
-					domain: row.domain,
-					details: readPageDetails(row),
-				}),
-			);
-			return { pages, count: countByCrawlId(crawlId) };
+			const pages: CrawlPageSummary[] = Array.from(listSummaries.iterate(crawlId), (row) => ({
+				id: row.id,
+				url: row.url,
+				...(row.title ? { title: row.title } : {}),
+				...(row.description ? { description: row.description } : {}),
+				...(row.contentType ? { contentType: row.contentType } : {}),
+				domain: row.domain,
+				details: readPageDetails(row),
+			}));
+			return { pages, count: pages.length };
 		},
 		iterateForExport(
 			crawlId: string,

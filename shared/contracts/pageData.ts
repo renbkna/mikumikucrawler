@@ -9,7 +9,6 @@ import type {
 	QueueStatsSchema,
 } from "./schemas.js";
 
-export const CRAWL_PAGE_SNAPSHOT_LIMIT = 200;
 export const PAGE_TEXT_LIMITS = {
 	metadataValueBytes: 2048,
 	languageBytes: 64,

@@ -135,7 +135,9 @@ export function crawlsApi(services: RouteServicesPlugin) {
 					CRAWL_ROUTE_SEGMENTS.pages,
 					{
 						response: { 200: CrawlPagesResponseSchema, 404: ApiErrorSchema, 422: ApiErrorSchema },
-						detail: crawlsTag("List latest durable page summaries and the total stored count"),
+						detail: crawlsTag(
+							"List the summaries of all durable pages, newest first, and their count",
+						),
 					},
 					({ crawl, repos }) => repos.pages.listSnapshot(crawl.id),
 				)
