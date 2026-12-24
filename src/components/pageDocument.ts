@@ -65,6 +65,11 @@ function parseXhtml(source: string): Document {
 	for (const text of texts) text.parentNode?.replaceChild(new Text(text.nodeValue ?? ""), text);
 	// In XHTML no template declares a shadow root.
 	for (const template of page.querySelectorAll("template")) template.remove();
+	// The reading copy knows the language of an element only by its HTML name.
+	for (const element of page.querySelectorAll("*")) {
+		const language = element.getAttribute("xml:lang");
+		if (language !== null) element.setAttribute("lang", language);
+	}
 	return page;
 }
 

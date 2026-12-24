@@ -48,13 +48,21 @@ function crawled(source: string, xhtml = false) {
 test("the reading copy keeps the direction and the language that the page gives its text", async () => {
 	await withBrowserProbe(probe, async (page) => {
 		const text = page.frameLocator("iframe").locator("p");
-		for (const source of [
-			'<html dir="rtl" lang="ar"><body><p>مرحبا</p></body></html>',
-			'<html><body dir="rtl" lang="ar"><main><p>مرحبا</p></main></body></html>',
-			'<html dir="ltr" lang="en"><body><div dir="rtl" lang="ar"><main><p>مرحبا</p></main></div></body></html>',
-			'<main dir="rtl" lang="ar"><p>مرحبا</p></main>',
-		]) {
-			await page.evaluate(`show(${JSON.stringify(source)})`);
+		const xhtml = (attributes: string, content: string) =>
+			`<html xmlns="http://www.w3.org/1999/xhtml" ${attributes}><body>${content}</body></html>`;
+		for (const [source, isXhtml] of [
+			['<html dir="rtl" lang="ar"><body><p>مرحبا</p></body></html>', false],
+			['<html><body dir="rtl" lang="ar"><main><p>مرحبا</p></main></body></html>', false],
+			[
+				'<html dir="ltr" lang="en"><body><div dir="rtl" lang="ar"><main><p>مرحبا</p></main></div></body></html>',
+				false,
+			],
+			['<main dir="rtl" lang="ar"><p>مرحبا</p></main>', false],
+			[xhtml('dir="rtl" xml:lang="ar"', "<p>مرحبا</p>"), true],
+			[xhtml('dir="rtl" xml:lang="en"', '<p xml:lang="ar">مرحبا</p>'), true],
+			[xhtml('dir="rtl" xml:lang="ar"', "<p>مرحبا</p><br>"), true],
+		] as const) {
+			await page.evaluate(`show(${JSON.stringify(source)},${isXhtml})`);
 			expect(
 				await text.evaluate((p) => [getComputedStyle(p).direction, p.matches(":lang(ar)")]),
 				source,
