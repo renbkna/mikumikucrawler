@@ -12,6 +12,12 @@ from your PATH. run `bun run hooks:install` to enable local Git hooks.
 browser tests need an unprivileged user with Chromium sandbox support.
 if Linux is missing browser libraries, run `bunx playwright install --with-deps chromium`.
 
+## benchmark
+
+run `bun run build`, then `bun run bench` to crawl, render and watch a generated local site.
+name `crawl`, `render` or `map` to run one of them. `--root ../other` measures another
+checkout on the same site. [the tool](../tools/benchmark.ts) explains the numbers.
+
 ## coverage
 
 [Verify](workflows/verify.yml) runs the full suite, including Chromium, on pull requests and

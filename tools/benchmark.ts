@@ -4,6 +4,8 @@
  *   bun run bench                      # this checkout: crawl, render and map
  *   bun run bench crawl --root ../old  # another checkout on the same workload
  *
+ * It measures the server as deployed, so run `bun run build` in the measured checkout first.
+ *
  * The site, the server under test and Chromium run in separate processes. Only DNS and
  * the socket destination are replaced: every generated hostname reaches the local site.
  *
@@ -11,7 +13,7 @@
  * in total with the processes it starts: extraction workers and Chromium. Compare the totals of
  * two checkouts, because work can move between processes.
  */
-import { mkdtempDisposableSync } from "node:fs";
+import { existsSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -22,6 +24,12 @@ import { type Cost, processCosts } from "./processCosts.js";
 
 const SCENARIOS = ["crawl", "render", "map"] as const;
 type Scenario = (typeof SCENARIOS)[number];
+
+function scenarioNamed(name: string | undefined): Scenario {
+	const scenario = SCENARIOS.find((known) => known === name);
+	if (!scenario) throw new Error(`Expected one of ${SCENARIOS.join(", ")}, not ${name}`);
+	return scenario;
+}
 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
@@ -188,7 +196,7 @@ async function measureCrawls(
 		Number(((end.cpuMs - start.cpuMs) / pages).toFixed(2));
 	const median = seconds.toSorted((a, b) => a - b)[Math.floor(rounds / 2)] ?? Number.NaN;
 	return {
-		pagesPerSecond: Math.round(options.maxPages / median),
+		pagesPerSecond: Number((options.maxPages / median).toFixed(2)),
 		cpuMsPerPage: {
 			server: cpuMsPerPage(before.own, after.own),
 			total: cpuMsPerPage(before.total, after.total),
@@ -279,7 +287,7 @@ async function measureFrames(page: Page, act: () => Promise<void>) {
 	};
 }
 
-async function run(scenario: Scenario) {
+async function measure(scenario: Scenario) {
 	using site = await startSite();
 	using directory = mkdtempDisposableSync(path.join(tmpdir(), "miku-bench-"));
 	const server = await startServer(site.port, path.join(directory.path, "crawler.db"));
@@ -301,21 +309,24 @@ async function run(scenario: Scenario) {
 	}
 }
 
-const isScenario = (name: string): name is Scenario => SCENARIOS.some((known) => known === name);
-const [command = "all", ...rest] = positionals;
-if (rest.length || !(command === "all" || command === "site" || isScenario(command)))
-	throw new Error(`Expected one of: ${SCENARIOS.join(", ")}`);
-if (command === "site") serveSite();
-else if (command !== "all") await run(command);
-else {
-	// A fresh process per scenario keeps one measurement's memory out of the next.
-	for (const scenario of SCENARIOS) {
-		const child = Bun.spawnSync([process.execPath, import.meta.path, scenario, "--root", root], {
+/** A fresh process per scenario keeps one measurement's memory out of the next. */
+function runAll(scenarios: readonly Scenario[]) {
+	if (!existsSync(path.join(root, "dist", "index.html")))
+		throw new Error(`The frontend is not built. Run "bun run build" in ${root} first`);
+	for (const scenario of scenarios) {
+		const command = [process.execPath, import.meta.path, "measure", scenario, "--root", root];
+		const child = Bun.spawnSync(command, {
 			stdout: "inherit",
 			stderr: "inherit",
-			// The built frontend is only served in production.
+			// Development serves no frontend and allows more browser pages.
 			env: { ...process.env, NODE_ENV: "production" },
 		});
 		if (!child.success) process.exit(child.exitCode || 1);
 	}
 }
+
+// This tool starts `site` and `measure` itself, as processes of their own.
+const [command, ...rest] = positionals;
+if (command === "site") serveSite();
+else if (command === "measure") await measure(scenarioNamed(rest[0]));
+else runAll(positionals.length ? positionals.map(scenarioNamed) : SCENARIOS);
