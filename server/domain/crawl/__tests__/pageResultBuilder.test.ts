@@ -1,5 +1,9 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
-import { isCrawlPageDetails, parseCrawlEventEnvelope } from "../../../../shared/contracts/index.js";
+import {
+	type CrawlPageData,
+	isCrawlPageDetails,
+	parseCrawlEventEnvelope,
+} from "../../../../shared/contracts/index.js";
 import { MAX_URL_LENGTH } from "../../../../shared/url.js";
 import { SITE } from "../../../__tests__/crawlFixture.js";
 import { queueItem } from "../../../__tests__/runtimeFixture.js";
@@ -7,7 +11,7 @@ import { analyzeContent } from "../../../processors/analysisUtils.js";
 import { metadataText } from "../../../processors/extractionUtils.js";
 import type { ProcessedContent } from "../../../types.js";
 import type { CompletedPageData } from "../completion.js";
-import { buildPageResult, type PageEventContent } from "../PageResultBuilder.js";
+import { buildPageResult } from "../PageResultBuilder.js";
 import { fetchedHtml } from "./fetchFixture.js";
 
 const options = { contentOnly: false };
@@ -50,7 +54,7 @@ describe("page result projection", () => {
 			crawlId: "crawl",
 			sequence: 1,
 			timestamp: new Date(0).toISOString(),
-			payload: { ...eventPayload, parentUrl: longest("p"), id: 1, pageCount: 1 },
+			payload: { ...eventPayload, id: 1, pageCount: 1 },
 		};
 		expect<unknown>(parseCrawlEventEnvelope(JSON.stringify(event))).toEqual(event);
 		expect(isCrawlPageDetails(eventPayload.details)).toBe(true);
@@ -81,7 +85,7 @@ describe("page result projection", () => {
 			details: { wordCount: 2, readingTime: 1, language: "en" },
 		});
 		expect(result.page.discoveredLinkCount).toBe(1);
-		expectTypeOf(result.eventPayload).toEqualTypeOf<PageEventContent>();
+		expectTypeOf(result.eventPayload).toEqualTypeOf<CrawlPageData>();
 		expectTypeOf(result.page).toEqualTypeOf<CompletedPageData>();
 		expect(result.eventPayload).not.toHaveProperty("id");
 		expect(result.page).not.toHaveProperty("crawlId");

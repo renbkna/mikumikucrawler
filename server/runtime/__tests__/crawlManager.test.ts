@@ -665,7 +665,7 @@ describe("crawl manager contract", () => {
 		}
 	});
 
-	test("live page events retain the actual discovery parent across depths", async () => {
+	test("live results retain the actual discovery parent across depths", async () => {
 		const { manager, eventStream } = createManager({
 			fetch: async ({ url }) =>
 				htmlResponse(
@@ -675,9 +675,10 @@ describe("crawl manager contract", () => {
 				),
 		});
 		const id = crypto.randomUUID();
-		const edges: Array<[string, string | undefined]> = [];
+		const edges: Array<[string, string | null]> = [];
 		const unsubscribe = eventStream.subscribe(id, (event) => {
-			if (event.type === "crawl.page") edges.push([event.payload.url, event.payload.parentUrl]);
+			if (event.type !== "crawl.progress" || !event.payload.result) return;
+			edges.push([event.payload.result.url, event.payload.result.parentUrl]);
 		});
 		try {
 			manager.create(id, { ...createOptions(), maxPages: 3 });
@@ -686,7 +687,7 @@ describe("crawl manager contract", () => {
 				(run) => run?.status === "completed",
 			);
 			expect(edges).toEqual([
-				["https://example.com/", undefined],
+				["https://example.com/", null],
 				["https://example.com/music", "https://example.com/"],
 				["https://example.com/single", "https://example.com/music"],
 			]);

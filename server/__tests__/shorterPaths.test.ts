@@ -80,7 +80,8 @@ test.serial.each([
 	const savedMeanwhile = crawl.pending();
 	const parents: unknown[] = [];
 	crawl.eventStream.subscribe(crawl.id, ({ type, payload }) => {
-		if (type === "crawl.page" && payload.url === `${SITE}/hub`) parents.push(payload.parentUrl);
+		if (type === "crawl.progress" && payload.result?.url === `${SITE}/hub`)
+			parents.push(payload.result.parentUrl);
 	});
 	expect(await crawl.finish()).toMatchObject({ status: "completed" });
 	// A restart during the request would go on from here.

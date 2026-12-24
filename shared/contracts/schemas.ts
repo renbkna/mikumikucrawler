@@ -129,7 +129,6 @@ export const QueueStatsSchema = t.Object({
 export const CrawlPageDataSchema = t.Object(
 	{
 		url: t.String(),
-		parentUrl: t.Optional(t.String({ maxLength: MAX_URL_LENGTH })),
 		title: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
 		description: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
 		contentType: t.Optional(t.String()),

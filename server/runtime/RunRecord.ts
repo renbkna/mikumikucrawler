@@ -105,10 +105,8 @@ export class RunRecord {
 			if (result.outcome === "success") {
 				if (commit.type !== "page-persisted")
 					throw new Error("Page completion did not return its persisted identity");
-				const { parentUrl } = commit.result;
 				this.deliver("crawl.page", {
 					...result.eventPayload,
-					...(parentUrl === null ? {} : { parentUrl }),
 					id: commit.pageId,
 					// Each success inserts one page and increments this counter in the same transaction.
 					pageCount: commit.counters.successCount,

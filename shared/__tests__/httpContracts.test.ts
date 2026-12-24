@@ -259,7 +259,6 @@ test("live page data cannot carry original source or exceed the compact metadata
 		{ content: "source" },
 		{ title: "x".repeat(2049) },
 		{ description: "x".repeat(2049) },
-		{ parentUrl: "x".repeat(2001) },
 	]) {
 		expect(isPageEvent({ ...live, ...patch })).toBe(false);
 	}

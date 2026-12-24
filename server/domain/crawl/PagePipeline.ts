@@ -1,4 +1,8 @@
-import type { CrawlLogLevel, CrawlOptions } from "../../../shared/contracts/index.js";
+import type {
+	CrawlLogLevel,
+	CrawlOptions,
+	CrawlPageData,
+} from "../../../shared/contracts/index.js";
 import type { Logger } from "../../config/logging.js";
 import { CRAWL_QUEUE_CONSTANTS, RETRY_CONSTANTS } from "../../constants.js";
 import { processContent } from "../../processors/ContentProcessor.js";
@@ -28,7 +32,7 @@ import {
 	isSoft404,
 	mergeRobotsDirectives,
 } from "./PageDecisionPolicy.js";
-import { buildPageResult, type PageEventContent } from "./PageResultBuilder.js";
+import { buildPageResult } from "./PageResultBuilder.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
 type PagePipelineState = CrawlAdmissionState &
@@ -54,7 +58,7 @@ export interface PagePipelineDependencies {
 	itemTimeoutMs?: number;
 }
 
-type AttemptResult = NonPageCompletion | (PageSuccess & { eventPayload: PageEventContent });
+type AttemptResult = NonPageCompletion | (PageSuccess & { eventPayload: CrawlPageData });
 type Retry = { outcome: "rescheduled" };
 export type PageProcessResult = Retry | (AttemptResult & Acquisition);
 

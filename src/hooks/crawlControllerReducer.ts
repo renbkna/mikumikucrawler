@@ -368,9 +368,7 @@ function synchronizeSnapshot(
 
 	const synchronizedState = synchronizeCrawlSummary(state, crawl);
 
-	// Durable snapshots contain summary projections. Existing live page
-	// payloads carry richer fields for the same persisted page identity and
-	// must not be downgraded when the snapshot fills gaps in live delivery.
+	// Snapshots shorten long titles and descriptions. A page that arrived live keeps its own.
 	return reportRendering(
 		{
 			...synchronizedState,
