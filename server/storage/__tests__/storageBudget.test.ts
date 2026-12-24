@@ -1,11 +1,13 @@
 import type { Database } from "bun:sqlite";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { statSync } from "node:fs";
 import { persistPageFixture } from "../../__tests__/pageFixture.js";
 import { createCrawlOptionsFixture } from "../../__tests__/runtimeFixture.js";
 import {
 	createDatabaseFile,
 	createInMemoryStorage,
 	createStorageFixture,
+	fillDisk,
 	getTestDatabase,
 } from "../../__tests__/storageFixture.js";
 import { DurableStorageBudget, DurableStorageCapacityError } from "../DurableStorageBudget.js";
@@ -151,6 +153,77 @@ test("the run that finished first makes room, and no more runs than needed", () 
 	reserve(0.4);
 	expect(savedRuns()).toEqual(["a-newer", "paused"]);
 	expect(budget.usage().reservedBytes).toBeGreaterThan(0);
+});
+
+test("a run stays when the search index still holds enough space of the one deleted before it", () => {
+	const ids = ["first", "second", "third", "fourth"];
+	for (const [index, id] of ids.entries())
+		saveRun(id, "completed", { completedAt: `2026-01-0${index + 1} 00:00:00` });
+	const { reserve } = filledBudget(1);
+
+	// Each run takes a quarter of the database.
+	reserve(0.24);
+	expect(savedRuns()).toEqual(["fourth", "second", "third"]);
+	expect(ids.filter(finds)).toEqual(["second", "third", "fourth"]);
+});
+
+test("a full disk without room for a new search index still gives up the oldest run for a crawl", () => {
+	saveRun("older", "completed", { completedAt: "2026-01-01 00:00:00" });
+	saveRun("newer", "completed", { completedAt: "2026-02-01 00:00:00" });
+	const { reserve } = filledBudget(1);
+	using _disk = fillDisk(storage);
+
+	reserve(0.1);
+	expect(savedRuns()).toEqual(["newer"]);
+	expect(finds("newer")).toBe(true);
+});
+
+test("a full disk refuses a crawl as storage without room and keeps every run", () => {
+	for (const id of ["first", "second"]) saveRun(id, "completed");
+	const { budget, reserve } = filledBudget(1);
+	using _disk = fillDisk(storage);
+
+	const establish = () => void db.run("CREATE TABLE larger AS SELECT zeroblob(1000000) AS bytes");
+	expect(() => budget.reserve("next", { maxPages: 1, pagesScanned: 1 }, establish)).toThrow(
+		new DurableStorageCapacityError("the disk is full"),
+	);
+	expect(savedRuns()).toEqual(["first", "second"]);
+	expect(budget.usage().reservedBytes).toBe(0);
+	reserve(0.1);
+});
+
+test("making room needs little disk space for a large search index and gives all of it back", () => {
+	using file = createDatabaseFile();
+	storage.close();
+	storage = createStorageFixture(file.path);
+	db = getTestDatabase(storage);
+	saveRun("removed", "completed", { words: 100_000 });
+	saveRun("large", "paused", { words: 200_000 });
+	storage.repos.crawlRuns.deleteRun("removed");
+	const { budget, reserve } = filledBudget();
+	const indexBytes = db
+		.query<{ bytes: number }, []>("SELECT SUM(LENGTH(block)) AS bytes FROM pages_fts_data")
+		.get()?.bytes;
+	// SQLite applies its log every 4 MiB. A lower number does the same for this smaller index.
+	db.run("PRAGMA wal_autocheckpoint = 50");
+	db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+	const { usedBytes } = budget.usage();
+	const database = statSync(file.path).size;
+	const logBytes = () => statSync(`${file.path}-wal`).size;
+	let mostLogBytes = 0;
+	const run = db.run.bind(db);
+	using _watch = spyOn(db, "run").mockImplementation((...statement) => {
+		mostLogBytes = Math.max(mostLogBytes, logBytes());
+		return run(...statement);
+	});
+
+	expect(() => reserve(0.9)).toThrow(DurableStorageCapacityError);
+	expect(budget.usage().usedBytes).toBeLessThan(usedBytes);
+	expect(finds("large")).toBe(true);
+	expect(mostLogBytes).toBeGreaterThan(0);
+	expect(mostLogBytes).toBeLessThan((indexBytes ?? 0) / 2);
+	expect(logBytes()).toBe(0);
+	expect(statSync(file.path).size).toBe(database);
 });
 
 test("making room skips a run whose runtime still settles and undoes a failed admission", () => {

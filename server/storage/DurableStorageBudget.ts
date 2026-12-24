@@ -5,17 +5,22 @@ import { sqlTextList } from "./sql.js";
 const DEFAULT_DURABLE_PAGE_RESERVATION_BYTES = 8 * 1024 * 1024;
 /** The most pages SQLite can address. */
 const NO_PAGE_LIMIT = 0xffff_fffe;
+/** SQLite takes the present size of the database for a limit below it. */
+const NO_GROWTH = 1;
+/** How much of the search index a rewrite writes before it gives back what that replaces. */
+const REWRITE_STEP_PAGES = 64;
 
+/** Either the budget or the disk itself has no room for a crawl. */
 export class DurableStorageCapacityError extends Error {
-	constructor(
-		readonly requestedBytes: number,
-		readonly availableBytes: number,
-	) {
-		super(
-			`Insufficient durable storage capacity: requested ${requestedBytes} bytes with ${Math.max(availableBytes, 0)} bytes available`,
-		);
+	constructor(reason: string, options?: ErrorOptions) {
+		super(`Insufficient durable storage capacity: ${reason}`, options);
 		this.name = "DurableStorageCapacityError";
 	}
+}
+
+/** The database reached its page limit or the disk has no space left. */
+function isStorageFull(error: unknown): boolean {
+	return error instanceof SQLiteError && error.code === "SQLITE_FULL";
 }
 
 interface DurableStorageBudgetOptions {
@@ -69,9 +74,18 @@ export class DurableStorageBudget {
 		this.limitPages(this.pageLimit);
 	}
 
-	/** SQLite takes the present size of the database instead if that is larger. */
 	private limitPages(pages: number): void {
 		this.db.run(`PRAGMA max_page_count = ${pages}`);
+	}
+
+	/** The work includes its transaction: what a rollback takes back must not count when the limit returns. */
+	private withPageLimit(pages: number, work: () => void): void {
+		this.limitPages(pages);
+		try {
+			work();
+		} finally {
+			this.limitPages(this.pageLimit);
+		}
 	}
 
 	private reservedBytes(excludingCrawlId?: string): number {
@@ -96,6 +110,12 @@ export class DurableStorageBudget {
 		};
 	}
 
+	/**
+	 * Promises a crawl room for the pages it can still save, and runs `establish` in the same
+	 * transaction. The oldest finished crawls are deleted for it if there is no other way. A
+	 * refused crawl deletes nothing. `establish` can run again after its first transaction was
+	 * rolled back.
+	 */
 	reserve(
 		crawlId: string,
 		request: { maxPages: number; pagesScanned: number },
@@ -116,26 +136,76 @@ export class DurableStorageBudget {
 		}
 		const otherReservations = this.reservedBytes(crawlId);
 		const shortfall = () => this.usedBytes() + otherReservations + requestedBytes - this.maxBytes;
-		const capacityError = () =>
-			new DurableStorageCapacityError(requestedBytes, requestedBytes - shortfall());
-		if (requestedBytes + otherReservations > this.maxBytes) throw capacityError();
+		const refuse = () => {
+			const availableBytes = Math.max(requestedBytes - shortfall(), 0);
+			throw new DurableStorageCapacityError(
+				`requested ${requestedBytes} bytes with ${availableBytes} bytes available`,
+			);
+		};
+		if (requestedBytes + otherReservations > this.maxBytes) refuse();
 
-		// Earlier removals can have left enough space in the search index. Look there before a saved
-		// crawl is removed for good. The rewrite changes no content, so it outlives a refusal.
-		if (shortfall() > 0) this.compactSearchIndexWithinLimit();
-		this.withoutPageLimit(() =>
-			this.db.transaction(() => {
-				// A full database has room for the rewrite only here. A refusal takes its new size back.
-				if (shortfall() > 0) this.compactSearchIndex();
-				while (shortfall() > 0 && this.deleteOldestFinishedRun(crawlId));
-				if (shortfall() > 0) this.compactSearchIndex();
-				if (shortfall() > 0) throw capacityError();
-				establish();
-			})(),
-		);
+		// The search index writes its new state before it drops the old one. A full database therefore
+		// needs a little more space first, or a deletion could never make room again.
+		const admit = (makeRoom: () => void) =>
+			this.withPageLimit(NO_PAGE_LIMIT, () =>
+				this.db.transaction(() => {
+					makeRoom();
+					if (shortfall() > 0) refuse();
+					establish();
+				})(),
+			);
+		try {
+			if (shortfall() <= 0) admit(() => {});
+			else this.admitWithMoreRoom(crawlId, shortfall, admit);
+		} catch (error) {
+			if (!isStorageFull(error)) throw error;
+			throw new DurableStorageCapacityError("the disk is full", { cause: error });
+		}
 
 		// Zero bytes still protects a settling runtime until its owner releases it.
 		this.reservations.set(crawlId, requestedBytes);
+	}
+
+	private admitWithMoreRoom(
+		crawlId: string,
+		shortfall: () => number,
+		admit: (makeRoom: () => void) => void,
+	): void {
+		// Earlier removals can have left enough space in the search index. Look there before a saved
+		// crawl is removed for good.
+		this.rewriteSearchIndexInPlace(shortfall);
+		try {
+			admit(() => this.deleteFinishedRuns(crawlId, shortfall, { rewriteIndex: true }));
+		} catch (error) {
+			if (!isStorageFull(error)) throw error;
+			// Until a transaction ends, the disk holds every page that it changed a second time. A
+			// rewrite changes many, deletions alone only a few.
+			admit(() => this.deleteFinishedRuns(crawlId, shortfall, { rewriteIndex: false }));
+		} finally {
+			this.truncateLog();
+		}
+	}
+
+	/** Deletes finished runs, the oldest first, until there is room or none is left. */
+	private deleteFinishedRuns(
+		crawlId: string,
+		shortfall: () => number,
+		{ rewriteIndex }: { rewriteIndex: boolean },
+	): void {
+		let usedAfterRewrite = 0;
+		const rewrite = () => {
+			if (rewriteIndex) this.rewriteSearchIndex(shortfall);
+			usedAfterRewrite = this.usedBytes();
+		};
+		// A database without free pages has room for a rewrite only here, where it can grow.
+		rewrite();
+		while (shortfall() > 0 && this.deleteOldestFinishedRun(crawlId)) {
+			// What the deleted runs left in the index can save the next one. How much that is only a
+			// rewrite tells. As much as their deletion freed at once is a fair guess, and it avoids a
+			// rewrite for every small run.
+			if (shortfall() <= usedAfterRewrite - this.usedBytes()) rewrite();
+		}
+		rewrite();
 	}
 
 	/** False when every remaining run can still continue or belongs to a runtime. */
@@ -157,7 +227,7 @@ export class DurableStorageBudget {
 
 	/** Deletes a crawl with everything saved for it. */
 	deleteRun(crawlId: string): void {
-		this.withoutPageLimit(() => this.deleteSavedRun(crawlId));
+		this.withPageLimit(NO_PAGE_LIMIT, () => this.deleteSavedRun(crawlId));
 	}
 
 	private deleteSavedRun(crawlId: string): void {
@@ -165,34 +235,50 @@ export class DurableStorageBudget {
 	}
 
 	/**
-	 * For work that makes room. The search index writes its new state before it drops the old one,
-	 * so a full database needs a little more space first or could never make room again. The work
-	 * includes its transaction: what a rollback takes back must not count when the limit returns.
+	 * Deleting a page only marks its words in the search index as deleted. Their space comes back
+	 * when the index is rewritten, which takes about 10 ms per MiB of index. That is why it waits
+	 * until a crawl lacks room and ends once there is enough. The next rewrite goes on from there.
+	 *
+	 * Each step gives back what it replaced, so the next one needs no new space. FTS5's 'optimize'
+	 * does so only at the end, when the new index is complete beside the old one.
 	 */
-	private withoutPageLimit(work: () => void): void {
-		this.limitPages(NO_PAGE_LIMIT);
-		try {
-			work();
-		} finally {
-			this.limitPages(this.pageLimit);
+	private rewriteSearchIndex(shortfall: () => number): void {
+		const merge = this.db.query("INSERT INTO pages_fts(pages_fts, rank) VALUES('merge', ?)");
+		const countChanges = this.db.query("SELECT total_changes() AS total");
+		const totalChanges = () => (countChanges.get() as { total: number }).total;
+		// A negative number begins to merge the whole index, a positive one goes on with it.
+		for (let pages = -REWRITE_STEP_PAGES; shortfall() > 0; pages = REWRITE_STEP_PAGES) {
+			const before = totalChanges();
+			merge.run(pages);
+			// FTS5 counts at least two changes unless there was nothing left to merge.
+			if (totalChanges() - before < 2) return;
 		}
 	}
 
 	/**
-	 * Deleting a page only marks its words in the search index as deleted. Their space comes back
-	 * when the index is rewritten, which takes about 5 ms per MiB of index. That is why it waits
-	 * until a crawl lacks room. An index that is already compact is left as it is.
+	 * Rewrites the index without a transaction around it, so that a few MiB of disk space are
+	 * enough for an index of any size. Stops where the disk or the free pages of the database do
+	 * not suffice. The file does not grow, so the disk always gets the space of the log back. No
+	 * content changes, so a refused crawl leaves what this freed to the next one.
 	 */
-	private compactSearchIndex(): void {
-		this.db.run("INSERT INTO pages_fts(pages_fts) VALUES('optimize')");
+	private rewriteSearchIndexInPlace(shortfall: () => number): void {
+		try {
+			this.withPageLimit(NO_GROWTH, () => this.rewriteSearchIndex(shortfall));
+		} catch (error) {
+			if (!isStorageFull(error)) throw error;
+		}
+		this.truncateLog();
 	}
 
-	/** Leaves the index as it is when there is no room to write the new one beside it. */
-	private compactSearchIndexWithinLimit(): void {
+	/**
+	 * SQLite keeps its write-ahead log as large as it ever was. Making room must not leave the disk
+	 * fuller than before. If the disk has no space to apply the log, it stays for a later write.
+	 */
+	private truncateLog(): void {
 		try {
-			this.compactSearchIndex();
+			this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
 		} catch (error) {
-			if (!(error instanceof SQLiteError && error.code === "SQLITE_FULL")) throw error;
+			if (!isStorageFull(error)) throw error;
 		}
 	}
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { isActiveCrawlStatus } from "../../../shared/contracts/index.js";
-import { createInMemoryStorage } from "../../__tests__/storageFixture.js";
+import { createInMemoryStorage, fillDisk } from "../../__tests__/storageFixture.js";
 import { CRAWL_QUEUE_CONSTANTS } from "../../constants.js";
 import { crawlBody, expectValidationError, holdSite, startApi } from "./apiFixture.js";
 
@@ -99,6 +99,22 @@ test("a crawl that the storage limit has no room for is refused", async () => {
 	expect(response.status).toBe(507);
 	expect(await response.json()).toMatchObject({ code: "STORAGE_CAPACITY_EXHAUSTED" });
 	expect(api.crawlManager.get(id)).toBeNull();
+});
+
+test("a crawl that the disk has no room for is refused like one above the storage limit", async () => {
+	await using api = startApi();
+	using _disk = fillDisk(api.storage);
+	const id = crypto.randomUUID();
+	// The address alone needs more space than the pages of the database have left.
+	const target = `https://example.com/${"a".repeat(1900)}`;
+	const response = await api.create({ ...crawlBody, target }, id);
+	expect(response.status).toBe(507);
+	expect(await response.json()).toEqual({
+		error: "Insufficient durable storage capacity: the disk is full",
+		code: "STORAGE_CAPACITY_EXHAUSTED",
+	});
+	expect(api.crawlManager.get(id)).toBeNull();
+	expect(api.crawlManager.activeRuntimeCount).toBe(0);
 });
 
 test("a crawl above the number that can run at once is refused", async () => {

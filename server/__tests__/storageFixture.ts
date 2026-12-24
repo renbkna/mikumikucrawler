@@ -50,3 +50,18 @@ export function getTestDatabase(storage: Storage): Database {
 export function createInMemoryStorage(options: CreateStorageOptions = {}): Storage & Disposable {
 	return createStorageFixture(":memory:", options);
 }
+
+/**
+ * Leaves no space on the disk for a larger database, whatever page limit the application sets.
+ * SQLite then fails as it does when the operating system refuses a write.
+ */
+export function fillDisk(storage: Storage): Disposable {
+	const db = getTestDatabase(storage);
+	const run = db.run.bind(db);
+	const limit = /^PRAGMA max_page_count = \d+$/;
+	const refusal = spyOn(db, "run").mockImplementation((sql, ...bindings) =>
+		run(limit.test(sql) ? "PRAGMA max_page_count = 1" : sql, ...bindings),
+	);
+	run("PRAGMA max_page_count = 1");
+	return refusal;
+}
