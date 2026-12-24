@@ -123,6 +123,16 @@ test("a snapshot says that the latest run lost its browser, and the next run sta
 	expect(await resumed.json()).toMatchObject({ dynamicRendering: true });
 });
 
+test("a snapshot leaves open whether a run before the last restart rendered", async () => {
+	await using api = startApi();
+	const { crawlRuns } = api.storage.repos;
+	crawlRuns.createRun("earlier", { ...crawlBody, dynamic: true });
+	crawlRuns.transition("earlier", "paused", { stopReason: null, eventSequence: 7 });
+	const snapshot = await (await api.get("/api/crawls/earlier/snapshot")).json();
+	expect(snapshot).toMatchObject({ crawl: { status: "paused", options: { dynamic: true } } });
+	expect(snapshot).not.toHaveProperty("dynamicRendering");
+});
+
 test("a crawl that runs or has ended cannot be resumed", async () => {
 	const site = holdSite();
 	await using api = startApi(site);

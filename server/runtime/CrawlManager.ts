@@ -25,7 +25,7 @@ import { CrawlRuntime } from "./CrawlRuntime.js";
 import type { EventStream } from "./EventStream.js";
 
 const SETTLEMENT_RETRY_MS = 1_000;
-const REMEMBERED_UNRENDERED_CRAWLS = 1_000;
+const MAX_REMEMBERED_RUNS = 1_000;
 
 interface CreateCrawlManagerOptions {
 	logger: Logger;
@@ -82,8 +82,8 @@ export class CrawlManager {
 	private readonly robotsService: RobotsService;
 	private readonly pdfWorkBudget = new WorkPermitPool(PDF_CONSTANTS.MAX_CONCURRENT);
 	private readonly runtimes = new Map<string, CrawlRuntime>();
-	/** Crawls whose latest run went on without a browser. A tab may read one only after its end. */
-	private readonly unrenderedCrawls = new Set<string>();
+	/** Whether the latest run of a crawl renders. A tab may ask only after its end. */
+	private readonly rendering = new Map<string, boolean>();
 
 	constructor(private readonly deps: CreateCrawlManagerOptions) {
 		this.browserHost = new BrowserHost(deps.logger);
@@ -142,16 +142,17 @@ export class CrawlManager {
 		return this.runtimes.get(crawlId)?.isActive === true;
 	}
 
-	/** Whether the crawl's latest run renders. A restarted server knows only what was requested. */
-	rendersJavaScript({ id, options }: CrawlSummary): boolean {
-		return options.dynamic && !this.unrenderedCrawls.has(id);
+	/** Whether the crawl's latest run renders, unless that ran before a restart or too long ago. */
+	rendersJavaScript(crawlId: string): boolean | undefined {
+		return this.rendering.get(crawlId);
 	}
 
-	private rememberUnrendered(crawlId: string): void {
-		this.unrenderedCrawls.add(crawlId);
-		if (this.unrenderedCrawls.size <= REMEMBERED_UNRENDERED_CRAWLS) return;
-		const [oldest] = this.unrenderedCrawls;
-		if (oldest !== undefined) this.unrenderedCrawls.delete(oldest);
+	private rememberRendering(crawlId: string, renders: boolean): void {
+		this.rendering.delete(crawlId);
+		this.rendering.set(crawlId, renders);
+		if (this.rendering.size <= MAX_REMEMBERED_RUNS) return;
+		const [oldest] = this.rendering.keys();
+		if (oldest !== undefined) this.rendering.delete(oldest);
 	}
 
 	get activeRuntimeCount(): number {
@@ -211,7 +212,7 @@ export class CrawlManager {
 				httpClient,
 				enabled: options.dynamic,
 				host: this.browserHost,
-				onUnavailable: () => this.rememberUnrendered(crawlId),
+				onUnavailable: () => this.rememberRendering(crawlId, false),
 			}),
 			acquirePdfWork: this.pdfWorkBudget.acquire,
 			onSettled: releaseOwnership,
@@ -220,7 +221,7 @@ export class CrawlManager {
 		return {
 			discard: releaseOwnership,
 			start: () => {
-				this.unrenderedCrawls.delete(crawlId);
+				this.rememberRendering(crawlId, options.dynamic);
 				void runtime
 					.start()
 					.catch((error) => this.settleFailedRuntime(crawlId, runtime, error, releaseOwnership));

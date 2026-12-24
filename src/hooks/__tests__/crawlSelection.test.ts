@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { CrawlRecoverySnapshot } from "../../../shared/contracts/index.js";
 import {
 	canStartCommand,
 	crawlProgress,
@@ -70,6 +71,20 @@ test.each([
 		);
 	},
 );
+
+test("a snapshot warns only if it says that a crawl which asked for rendering has none", () => {
+	const { dynamicRendering, ...silent } = snapshot({ options: { ...options, dynamic: true } });
+	const warnings = (read: CrawlRecoverySnapshot) =>
+		reduce(active({ activeCrawlOptions: read.crawl.options }), {
+			type: "crawlRecoverySnapshotSynchronized",
+			snapshot: read,
+		}).effects.length;
+	expect(dynamicRendering).toBe(true);
+	expect(warnings({ ...silent, dynamicRendering: true })).toBe(0);
+	expect(warnings({ ...silent, dynamicRendering: false })).toBe(1);
+	// A restarted server and one of 2.0.0 leave it open.
+	expect(warnings(silent)).toBe(0);
+});
 
 test("a new selection starts empty, at the sequence of the selected crawl", () => {
 	const prior = active({

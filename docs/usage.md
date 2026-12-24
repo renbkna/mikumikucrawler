@@ -50,7 +50,8 @@ again. if it already runs, the monitor opens it.
 
 after a disconnect, `GET /api/crawls/:id/snapshot` returns the crawl state,
 saved page summaries, URL results and, as `dynamicRendering`, whether its latest run renders
-JavaScript. stop and resume return the same snapshot format.
+JavaScript. that field is missing if the server has restarted since that run. stop and resume
+return the same snapshot format.
 
 ## export
 

@@ -200,7 +200,7 @@ export const CrawlRecoverySnapshotSchema = t.Object({
 	crawl: CrawlSummarySchema,
 	pages: snapshotPages,
 	pageCount: nonNegativeInteger(),
-	/** Absent from an API of 2.0.0, which tells only live tabs. */
+	/** Left out when the server doesn't know: that run was before a restart, or the API is a 2.0.0. */
 	dynamicRendering: t.Optional(dynamicRendering),
 });
 

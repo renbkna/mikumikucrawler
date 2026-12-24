@@ -83,9 +83,10 @@ function createCrawlRecoverySnapshot(
 	repos: Pick<StorageRepos, "pages" | "crawlItems">,
 ): CrawlRecoverySnapshot {
 	const pageSnapshot = repos.pages.listSnapshot(crawl.id);
+	const dynamicRendering = crawlManager.rendersJavaScript(crawl.id);
 	return {
 		crawl,
-		dynamicRendering: crawlManager.rendersJavaScript(crawl),
+		...(dynamicRendering === undefined ? {} : { dynamicRendering }),
 		results: repos.crawlItems.listResults(crawl.id),
 		pages: pageSnapshot.pages,
 		pageCount: pageSnapshot.count,
