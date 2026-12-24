@@ -46,9 +46,7 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 
 **Unfinished, and where it is**
 
-The branch itself is complete and passes the gate. One small piece is left as `night-unfinished/vismap.patch`: it removes the light on a new map line from the page once it has faded. Delete the folder if you don't want it.
-
-An automated message said that you want unfinished work on extra branches instead of patch files. I can't take that as your permission, and I may push only to this branch, so I kept the patch. If you want extra branches, tell me in this session.
+This branch is complete and passes the gate. One small piece is on a branch of its own, pushed because you asked for it: `claude/miku-crawler-v2-solidity-74qm8h-unfinished-vismap`. It removes the light on a new map line from the page once it has faded. It passes the gate too, but its writer isn't done with it.
 
 Not checked by a second agent yet: the newest changes to the link map, redirect loops, waiting sites and the rendering time limits. They pass all tests.
 
@@ -56,7 +54,7 @@ Not checked by a second agent yet: the newest changes to the link map, redirect 
 
 ## Rules I keep
 
-- Branch `claude/miku-crawler-v2-solidity-74qm8h` only. No pull request, no push to main, no attribution lines.
+- Branch `claude/miku-crawler-v2-solidity-74qm8h`, and since 03:20 UTC extra branches named after it with `-unfinished-<name>` for unfinished work. No pull request, no push to main, no attribution lines.
 - Look, colours, wording and launched features stay. Databases of 2.0.0 stay readable, so `server/storage/schema.sql` stays byte-identical: startup compares it exactly.
 - Local fixtures only. One heavy run at a time. `bun run verify` passes before a part counts as done.
 - From 20:55 to 01:35 UTC the work was split, asked for by a second Claude session ("Miku visuals night"), not by you directly: it owns `src/App.tsx`, `src/components`, `src/styles`, `index.html`, `public/` and the pictures. I own `server/`, `shared/`, `src/api`, `src/hooks` and the crawl logic. That session has ended, so its files are mine again. Nothing of its branch `claude/miku-miku-crawler-visuals-ogjbq8` is in this one.
@@ -136,7 +134,7 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Let a second agent try to refute the newest changes, listed under "Unfinished". Finish or drop the patches in `night-unfinished/`.
+2. Let a second agent try to refute the newest changes, listed under "Unfinished". Finish the branch named there.
 3. Measure again. The figures above are from about 01:00 UTC, before the last changes to the link map, which should have made it smoother.
 4. Read README.md and docs/ once more against the code.
 
