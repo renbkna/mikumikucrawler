@@ -43,7 +43,11 @@ function parseTerms(text: string): SearchTerm[] {
 	}));
 }
 
-/** The text around a match, cut between words where there are spaces and never inside a character. */
+/**
+ * The text around a match, cut between words where there are spaces and never inside a character.
+ * Without line break marks a match is as long as its search term, so the snippet of the longest
+ * query has 478 characters and stays within the API limit.
+ */
 function snippetAround(text: string, { index, 0: match }: RegExpExecArray): string {
 	const start = Math.max(index - 60, 0);
 	const matchEnd = index + match.length;
@@ -52,7 +56,7 @@ function snippetAround(text: string, { index, 0: match }: RegExpExecArray): stri
 	let after = text.slice(matchEnd, end);
 	if (start > 0) before = `…${before.replace(/^\S*\s+|^[\uDC00-\uDFFF]/, "")}`;
 	if (end < text.length) after = `${after.replace(/\s+\S*$|[\uD800-\uDBFF]$/, "")}…`;
-	return before + match + after;
+	return withoutLineBreakMarks(before + match + after);
 }
 
 function findInTexts(texts: readonly (string | null)[], { literal }: SearchTerm): string | null {

@@ -146,6 +146,23 @@ test("a snippet shows the text around the word within the API limit", () => {
 	expect(snippet.isWellFormed()).toBe(true);
 });
 
+test("a snippet shows a word without its invisible marks, however many there are", () => {
+	const text = `the old Bundes${"\u00AD".repeat(500)}regierung met`;
+	savePage("json", { content: `{"note": "${text}"}`, contentType: "application/json" });
+	expect(search("bundesregierung").results.map(({ snippet }) => snippet)).toEqual([
+		'{"note": "the old Bundesregierung met"}',
+	]);
+
+	const longest = "a".repeat(256);
+	savePage(
+		"longest",
+		`${"word ".repeat(99)}${[...longest].join("\u200B\u2060")}${" word".repeat(99)}`,
+	);
+	const snippet = search(longest).results[0]?.snippet ?? "";
+	expect(snippet).toContain(longest);
+	expect(snippet.length).toBeLessThanOrEqual(512);
+});
+
 test("search treats quoted and NUL-separated terms literally and ignores blank queries", () => {
 	savePage("both", "music festival");
 	savePage("one", "music only");
