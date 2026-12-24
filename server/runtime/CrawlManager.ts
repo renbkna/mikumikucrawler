@@ -356,7 +356,6 @@ export class CrawlManager {
 		}
 
 		this.deps.repos.crawlRuns.deleteRun(crawlId);
-		this.deps.storageBudget.release(crawlId);
 		return { type: "deleted" };
 	}
 
