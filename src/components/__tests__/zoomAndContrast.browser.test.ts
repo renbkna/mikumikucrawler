@@ -50,3 +50,33 @@ test("walking back through Links never hides the focused link behind the filters
 		}
 	});
 });
+
+test("forced colours tell every pressed button from the others", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await page.evaluate("addPage('next')");
+		await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+		await page.getByRole("button", { name: /^Links/ }).click();
+		await page.getByRole("button", { name: /^Pages/ }).click();
+		await page.evaluate(() =>
+			Promise.all(document.getAnimations().map((animation) => animation.finished)),
+		);
+		for (const group of [".link-filters", ".view-switch", ".monitor-tabs", ".page-list"]) {
+			const [pressed, others] = await page.locator(group).evaluate((element) =>
+				[true, false].map((state) =>
+					Array.from(element.querySelectorAll(`button[aria-pressed=${state}]`), (button) =>
+						// The text of a button can have a background of its own.
+						[button, ...button.querySelectorAll("b,span")].map((part) => {
+							const { color, backgroundColor } = getComputedStyle(part);
+							return `${color} on ${backgroundColor}`;
+						}),
+					),
+				),
+			);
+			expect(pressed, group).toHaveLength(1);
+			expect(others?.length, group).toBeGreaterThan(0);
+			expect(new Set(pressed?.flat()).size, `${group} has one pair of colours`).toBe(1);
+			expect(others?.flat(), group).not.toContain(pressed?.flat()[0]);
+		}
+	});
+});

@@ -197,3 +197,14 @@
 		opacity: 0;
 	}
 }
+/* Only its background tells a pressed button from the others, and forced colours take that away. */
+@media (forced-colors: active) {
+	.app button[aria-pressed="true"]:not(.map-node, .edition) {
+		&,
+		& :not(svg, svg *) {
+			forced-color-adjust: none;
+			color: SelectedItemText;
+			background: SelectedItem;
+		}
+	}
+}
