@@ -5,6 +5,8 @@ import { normalizeCanonicalHttpUrl } from "../../shared/url";
 
 // Keep the reading copy in an opaque sandbox. Only our typography and embedded
 // images are allowed. The original source stays intact for inspection.
+// The body can be focused because Chrome passes over a sandboxed frame that has nothing to focus.
+// Without that nobody could scroll the text with the keyboard.
 const readerHead = `<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <style>
@@ -25,7 +27,8 @@ table{display:block;overflow:auto;border-collapse:collapse}
 th,td{padding:.4em .65em; border:1px solid #dfc3cf;text-align:start}th{background:#ffedf3}
 h2.first{border:0;padding:0;margin-top:0}body > :first-child{margin-top:0}
 @media(max-width:500px){body{padding:1rem .15rem;font-size:.95rem}}
-</style>`;
+body:focus-visible{outline:3px solid #006960;outline-offset:-3px}
+</style><body tabindex="0">`;
 
 /** Reads a saved page without running or loading anything of it. */
 function parsePage(source: string, xhtml: boolean): Document {
