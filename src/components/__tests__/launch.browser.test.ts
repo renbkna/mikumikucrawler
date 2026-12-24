@@ -57,7 +57,7 @@ export async function getCrawlRecoverySnapshot(){
     const pages = Array.from({length:finished.counters.successCount},(_,i)=>({
         id:i+1,url:i===0?finished.target:finished.target+i,domain:new URL(finished.target).hostname,details:{}
     }));
-    return {ok:true,data:{crawl:window.finished,pages,results:[],pageCount:pages.length}};
+    return {ok:true,data:{crawl:window.finished,pages,results:[],pageCount:pages.length,dynamicRendering:finished.options.dynamic}};
 }
 export async function getPageContent(){return {ok:true,data:{content:null,effectiveUrl:finished.target}}}
 export function searchStoredPages(){}

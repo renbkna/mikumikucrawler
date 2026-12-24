@@ -1,6 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { Page } from "playwright";
-import { crawlOptions, settled, page as sitePage } from "../../../server/__tests__/crawlFixture.js";
+import {
+	crawlOptions,
+	link,
+	settled,
+	page as sitePage,
+} from "../../../server/__tests__/crawlFixture.js";
 import { BrowserHost } from "../../../server/domain/crawl/rendering/BrowserHost.js";
 import { withServedController } from "./controllerFixture.js";
 
@@ -25,14 +30,15 @@ async function start(page: Page): Promise<string> {
 	return page.evaluate("c.activeCrawlId");
 }
 
-/** A site whose only page answers after `finish`. */
-function heldSite() {
+/** A site whose first page answers with `body` after `finish`. */
+function heldSite(body = "Saved page") {
 	const { promise, resolve: finish } = Promise.withResolvers<void>();
 	const routes = {
 		"/": async () => {
 			await promise;
-			return sitePage("Home", "Saved page");
+			return sitePage("Home", body);
 		},
+		"/next": () => sitePage("Next", "Second page"),
 	};
 	return { finish, routes };
 }
@@ -79,7 +85,8 @@ test("a tab that already follows its crawl learns it when the browser fails to s
 
 test("a launch and a resume that lost their answers are told about it, each once", async () => {
 	refuse();
-	const { finish, routes } = heldSite();
+	// The second page is left for the resumed run, which would not need a browser without it.
+	const { finish, routes } = heldSite(link("/next"));
 	await withServedController(routes, async (page, { manager, storage }) => {
 		try {
 			for (const path of ["**/api/crawls", "**/resume"])
@@ -103,6 +110,7 @@ test("a launch and a resume that lost their answers are told about it, each once
 			expect(storage.repos.crawlRuns.getById(id)?.status).toBe("paused");
 			expect(await page.evaluate(`c.resumeCrawl(${JSON.stringify(id)})`)).toBe(true);
 			await page.waitForFunction("c.runPhase === 'completed'");
+			await page.waitForFunction(`${notices}.length === 2`);
 			expect(await page.evaluate(notices)).toEqual([notice, notice]);
 		} finally {
 			finish();
