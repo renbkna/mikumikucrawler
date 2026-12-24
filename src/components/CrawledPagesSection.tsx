@@ -2,7 +2,6 @@ import { ArrowUp, X } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import type { CrawledPage, CrawlResult, SearchResult } from "../../shared/contracts";
 import { MAX_SEARCH_QUERY_LENGTH } from "../../shared/contracts/search";
-import { UI_LIMITS } from "../constants";
 import type { ControllerLog } from "../hooks/crawlControllerState";
 import { DiscoveryMap, redirected, shortUrl } from "./DiscoveryMap";
 import { LogsSection } from "./LogsSection";
@@ -270,9 +269,6 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 												: "No pages stored yet"}
 									</p>
 								</div>
-							)}
-							{!searching && pages.length >= UI_LIMITS.MAX_PAGE_BUFFER && (
-								<p>Showing latest {UI_LIMITS.MAX_PAGE_BUFFER} pages</p>
 							)}
 						</div>
 					</>

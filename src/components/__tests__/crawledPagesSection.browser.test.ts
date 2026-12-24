@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CRAWL_OPTION_BOUNDS } from "../../../shared/crawl.js";
 import { withBrowserProbe } from "../../__tests__/browserFixture.js";
 
 const entry = `
@@ -51,6 +52,20 @@ const probe = {
 	replacements: [{ filter: /\/src\/api\/pages\.ts$/, contents }],
 	ready: "!!document.querySelector('.library')",
 };
+
+test("Pages lists every page of the largest crawl and nothing else", async () => {
+	await withBrowserProbe(probe, async (page) => {
+		const { max } = CRAWL_OPTION_BOUNDS.maxPages;
+		await page.evaluate(`for (let i = 0; i < ${max}; i++) save()`);
+		await page.getByRole("button", { name: `Pages ${max}` }).click();
+		const list = page.locator(".page-list");
+		await list
+			.getByRole("button")
+			.nth(max - 1)
+			.waitFor();
+		expect(await list.locator("> :not(button)").allTextContents()).toEqual([]);
+	});
+});
 
 for (const [list, add] of [
 	["Pages", "save()"],
