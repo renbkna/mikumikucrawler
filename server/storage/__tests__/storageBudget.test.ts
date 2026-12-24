@@ -23,9 +23,13 @@ beforeEach(() => {
 afterEach(() => storage.close());
 
 /** Saves one page whose words occur nowhere else, so that its search index is as large as its text. */
-function saveRun(id: string, status: "completed" | "paused", completedAt?: string) {
+function saveRun(
+	id: string,
+	status: "completed" | "paused",
+	{ completedAt, words: length = 16_000 }: { completedAt?: string; words?: number } = {},
+) {
 	const { target } = storage.repos.crawlRuns.createRun(id, createCrawlOptionsFixture());
-	const words = Array.from({ length: 16_000 }, () => (word++).toString(36).padStart(9, "word"));
+	const words = Array.from({ length }, () => (word++).toString(36).padStart(9, "word"));
 	persistPageFixture(storage, {
 		crawlId: id,
 		url: target,
@@ -91,6 +95,20 @@ test("a saved run is not removed while the space of runs deleted earlier is enou
 	expect(finds("keep")).toBe(true);
 });
 
+test.each(["completed", "paused"] as const)(
+	"a full database keeps a %s run whose search index only has to be rewritten to make room",
+	(status) => {
+		saveRun("large", status, { words: 64_000 });
+		saveRun("small", "completed");
+		const { budget, reserve } = filledBudget(1);
+		budget.deleteRun("small");
+
+		reserve(0.1);
+		expect(savedRuns()).toEqual(["large"]);
+		expect(finds("large")).toBe(true);
+	},
+);
+
 test("a refused crawl leaves the space it reclaimed to the next one", () => {
 	saveRun("paused", "paused");
 	for (const id of ["first", "second", "third"]) saveRun(id, "completed");
@@ -125,8 +143,8 @@ test.each([2 / 3, 1])(
 );
 
 test("the run that finished first makes room, and no more runs than needed", () => {
-	saveRun("z-older", "completed", "2026-01-01 00:00:00");
-	saveRun("a-newer", "completed", "2026-02-01 00:00:00");
+	saveRun("z-older", "completed", { completedAt: "2026-01-01 00:00:00" });
+	saveRun("a-newer", "completed", { completedAt: "2026-02-01 00:00:00" });
 	saveRun("paused", "paused");
 	const { budget, reserve } = filledBudget();
 
@@ -136,8 +154,8 @@ test("the run that finished first makes room, and no more runs than needed", () 
 });
 
 test("making room skips a run whose runtime still settles and undoes a failed admission", () => {
-	saveRun("settling", "completed", "2026-01-01 00:00:00");
-	saveRun("finished", "completed", "2026-02-01 00:00:00");
+	saveRun("settling", "completed", { completedAt: "2026-01-01 00:00:00" });
+	saveRun("finished", "completed", { completedAt: "2026-02-01 00:00:00" });
 	const { usedBytes } = storage.budget.usage();
 	const budget = new DurableStorageBudget(db, {
 		maxBytes: usedBytes + PAGE_BYTES - 1,

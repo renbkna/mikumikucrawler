@@ -122,18 +122,17 @@ export class DurableStorageBudget {
 
 		// Earlier removals can have left enough space in the search index. Look there before a saved
 		// crawl is removed for good. The rewrite changes no content, so it outlives a refusal.
-		if (shortfall() > 0) this.compactSearchIndex();
-		try {
+		if (shortfall() > 0) this.compactSearchIndexWithinLimit();
+		this.withoutPageLimit(() =>
 			this.db.transaction(() => {
+				// A full database has room for the rewrite only here. A refusal takes its new size back.
+				if (shortfall() > 0) this.compactSearchIndex();
 				while (shortfall() > 0 && this.deleteOldestFinishedRun(crawlId));
 				if (shortfall() > 0) this.compactSearchIndex();
 				if (shortfall() > 0) throw capacityError();
 				establish();
-			})();
-		} finally {
-			// A refusal takes the deletions back, and with them the size that raised the limit.
-			this.limitPages(this.pageLimit);
-		}
+			})(),
+		);
 
 		// Zero bytes still protects a settling runtime until its owner releases it.
 		this.reservations.set(crawlId, requestedBytes);
@@ -152,19 +151,28 @@ export class DurableStorageBudget {
 			.all(excludingCrawlId);
 		const oldest = finished.find(({ id }) => !this.reservations.has(id));
 		if (!oldest) return false;
-		this.deleteRun(oldest.id);
+		this.deleteSavedRun(oldest.id);
 		return true;
 	}
 
-	/**
-	 * Deletes a crawl with everything saved for it. The limit does not apply meanwhile: the search
-	 * index writes its new state before it drops the old one, which can take more room than a full
-	 * database has. Nothing could ever make room there again.
-	 */
+	/** Deletes a crawl with everything saved for it. */
 	deleteRun(crawlId: string): void {
+		this.withoutPageLimit(() => this.deleteSavedRun(crawlId));
+	}
+
+	private deleteSavedRun(crawlId: string): void {
+		this.db.query("DELETE FROM crawl_runs WHERE id = ?").run(crawlId);
+	}
+
+	/**
+	 * For work that makes room. The search index writes its new state before it drops the old one,
+	 * so a full database needs a little more space first or could never make room again. The work
+	 * includes its transaction: what a rollback takes back must not count when the limit returns.
+	 */
+	private withoutPageLimit(work: () => void): void {
 		this.limitPages(NO_PAGE_LIMIT);
 		try {
-			this.db.query("DELETE FROM crawl_runs WHERE id = ?").run(crawlId);
+			work();
 		} finally {
 			this.limitPages(this.pageLimit);
 		}
@@ -176,10 +184,14 @@ export class DurableStorageBudget {
 	 * until a crawl lacks room. An index that is already compact is left as it is.
 	 */
 	private compactSearchIndex(): void {
+		this.db.run("INSERT INTO pages_fts(pages_fts) VALUES('optimize')");
+	}
+
+	/** Leaves the index as it is when there is no room to write the new one beside it. */
+	private compactSearchIndexWithinLimit(): void {
 		try {
-			this.db.run("INSERT INTO pages_fts(pages_fts) VALUES('optimize')");
+			this.compactSearchIndex();
 		} catch (error) {
-			// The new index needs room beside the old one. Without it there is nothing to gain.
 			if (!(error instanceof SQLiteError && error.code === "SQLITE_FULL")) throw error;
 		}
 	}
