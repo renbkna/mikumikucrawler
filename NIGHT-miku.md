@@ -32,7 +32,7 @@ The full list is under "Done".
 | Memory of server and readers in a long crawl | 235–260 MB, flat | 250–270 MB, flat                                    |
 | Search for "the" in 200 large pages          | 913 ms           | 34 ms                                               |
 | Live map, main-thread time for 200 pages     | 4.3 s            | 3.3 s                                               |
-| Tests                                        | 791              | 1,650                                               |
+| Tests                                        | 1,023            | 1,650                                               |
 
 **What failed or is not proved**
 
