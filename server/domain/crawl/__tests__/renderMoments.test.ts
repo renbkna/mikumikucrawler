@@ -95,7 +95,8 @@ async function openBrowser(answer: (url: string) => Response | Promise<Response>
 			() => 0,
 		),
 	});
-	expect(await renderer.initialize()).toBeUndefined();
+	await renderer.initialize();
+	expect(renderer.isEnabled()).toBe(true);
 	closeContext.mockClear();
 	return {
 		renderer,

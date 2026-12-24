@@ -44,11 +44,9 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 - No Docker image was built here, and nothing was tried on macOS or Windows.
 - The rendered crawl is not faster: nearly all its time is Chromium.
 
-**Unfinished, and where it is**
+**Unfinished:** nothing on this branch. The branch `claude/miku-crawler-v2-solidity-74qm8h-unfinished-vismap` held one map change for a few minutes. It is finished and in here now, so you can delete that branch.
 
-This branch is complete and passes the gate. One small piece is on a branch of its own, pushed because you asked for it: `claude/miku-crawler-v2-solidity-74qm8h-unfinished-vismap`. It removes the light on a new map line from the page once it has faded. It passes the gate too, but its writer isn't done with it.
-
-Not checked by a second agent yet: the newest changes to the link map, redirect loops, waiting sites and the rendering time limits. They pass all tests.
+Being corrected: a second agent found four small faults in how the Reader shows saved pages (text from `<noscript>`, broken XHTML, a rare shape of SVG, the language of XHTML pages). Not checked by a second agent yet: redirect loops, waiting sites and the rendering time limits. They pass all tests.
 
 **What is next:** see "Next". **What I need from you:** see "For you to decide". Each item has a recommendation, and none is urgent.
 
@@ -134,7 +132,7 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Let a second agent try to refute the newest changes, listed under "Unfinished". Finish the branch named there.
+2. Let a second agent try to refute the newest changes, listed under "Unfinished".
 3. Measure again. The figures above are from about 01:00 UTC, before the last changes to the link map, which should have made it smoother.
 4. Read README.md and docs/ once more against the code.
 
