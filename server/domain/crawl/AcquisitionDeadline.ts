@@ -8,13 +8,15 @@ export class AcquisitionDeadline {
 	private readonly controller = new AbortController();
 	readonly signal: AbortSignal;
 	private timer: ReturnType<typeof setTimeout> | undefined;
-	private started = 0;
+	/** When the work began or last went on. */
+	private started = performance.now();
+	private spentBefore = 0;
 	private waiting = 0;
 	private disposed = false;
 	private timedOut = false;
 
 	constructor(
-		private remaining: number,
+		private readonly limitMs: number,
 		parent?: AbortSignal,
 	) {
 		this.signal = parent
@@ -28,12 +30,16 @@ export class AcquisitionDeadline {
 		return this.timedOut;
 	}
 
+	/** How long the crawler has worked, without its waits. */
+	get spentMs(): number {
+		return this.spentBefore + (this.waiting > 0 ? 0 : performance.now() - this.started);
+	}
+
 	private arm() {
-		this.started = performance.now();
 		this.timer = setTimeout(() => {
 			this.timedOut = true;
 			this.cancel(new DOMException("Acquisition timed out", "TimeoutError"));
-		}, this.remaining);
+		}, this.limitMs - this.spentBefore);
 	}
 
 	/** Ends the limited work early. */
@@ -46,14 +52,18 @@ export class AcquisitionDeadline {
 	async suspend<T>(wait: () => Promise<T> | T): Promise<T> {
 		if (this.disposed) return wait();
 		this.signal.throwIfAborted();
-		if (this.waiting++ === 0) {
+		if (this.waiting === 0) {
 			clearTimeout(this.timer);
-			this.remaining -= performance.now() - this.started;
+			this.spentBefore = this.spentMs;
 		}
+		this.waiting++;
 		try {
 			return await wait();
 		} finally {
-			if (--this.waiting === 0 && !this.disposed && !this.signal.aborted) this.arm();
+			if (--this.waiting === 0) {
+				this.started = performance.now();
+				if (!this.disposed && !this.signal.aborted) this.arm();
+			}
 		}
 	}
 

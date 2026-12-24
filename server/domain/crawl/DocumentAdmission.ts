@@ -106,7 +106,7 @@ export class DocumentAdmission {
 				position.redirectUrl = url;
 			},
 		});
-		return {
+		return attempt.deadline.wrap({
 			allowLocalhost: attempt.allowLocalhost,
 			...requests(attempt, (refusal) => this.end(attempt, refusal)),
 			leave() {
@@ -129,12 +129,12 @@ export class DocumentAdmission {
 					});
 				});
 				try {
-					return await attempt.deadline.suspend(wait);
+					return await wait();
 				} finally {
 					waiting = false;
 				}
 			},
-		};
+		});
 	}
 
 	/** What robots.txt says about the page itself, asked before its attempt fetches anything. */

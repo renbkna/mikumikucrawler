@@ -192,13 +192,14 @@ export class PagePipeline {
 			);
 		}
 
-		const started = performance.now();
+		const { deadline } = attempt;
+		const spentBefore = deadline.spentMs;
 		const acquired = new AbortController();
 		const fetched = await this.deps.fetchService
 			.fetch(item.url, this.admission.createNavigation(identity, attempt, acquired.signal), signal)
 			.finally(() => {
+				attempt.responseMs = Math.round(deadline.spentMs - spentBefore);
 				acquired.abort(new Error(`Finished fetching ${item.url}`));
-				attempt.responseMs = Math.round(performance.now() - started);
 			});
 		attempt.statusCode = recordableStatus(fetched.statusCode);
 		// The page's own links may need the slot of a host that it only tried to leave for.
