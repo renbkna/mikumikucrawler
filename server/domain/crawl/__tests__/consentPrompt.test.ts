@@ -155,6 +155,34 @@ test("a site that hides its documents is given time to show the wall that its ma
 	expect(await visit(html, { limits })).toMatchObject({ result: "none", pressed: [] });
 });
 
+test("an accepted prompt is gone although the page goes on to mention consent", async () => {
+	const remark = "<p>We value your privacy. Read our policy.</p>";
+	const prompt = `<div class="prompt">We value your privacy <button ${LEAVE}>Accept all</button></div>`;
+	expect(await visit(`<p>${ARTICLE}</p>${remark}${prompt}`)).toMatchObject({
+		result: "dismissed",
+		pressed: ["Accept all"],
+	});
+	// The accepted consent leads to a page that has the same remark.
+	expect(
+		await visit(
+			`<p>${ARTICLE}</p>${remark}<div>Before you continue <button onclick="
+				document.open(); document.write('${remark}'); document.close();">Accept all</button></div>`,
+		),
+	).toMatchObject({ result: "dismissed", pressed: ["Accept all"] });
+});
+
+test("an accepted wall that shows its progress is awaited", async () => {
+	const wall = `<div class="prompt">We value your privacy <button onclick="
+		this.disabled = true; this.textContent = 'Saving';
+		setTimeout(() => this.closest('.prompt').replaceWith('The hidden article.'), 300);
+	">Accept all</button></div>`;
+	expect(await visit(wall, { limits: { appearMs: 20_000, dismissMs: 20_000 } })).toEqual({
+		result: "dismissed",
+		pressed: [expect.any(String)],
+		text: "The hidden article.",
+	});
+});
+
 test("a prompt that stays is given up without closing the page", async () => {
 	const html = `<main>${ARTICLE}</main><div>We value your privacy <button>Accept all</button></div>`;
 	expect(await visit(html)).toMatchObject({

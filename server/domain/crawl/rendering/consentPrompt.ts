@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Page } from "playwright";
+import type { ElementHandle, Page } from "playwright";
 import type { Logger } from "../../../config/logging.js";
 import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
 import { raceAbort } from "../../../utils/abort.js";
@@ -26,6 +26,8 @@ const MAX_MARKUP_CHARS = 256 * 1024;
 interface PromptSearch {
 	words: typeof CONSENT_WORDS;
 	press: boolean;
+	/** The prompt whose button was pressed. While it is still shown, it is the answer. */
+	pressed?: Element | undefined;
 	/** The site hides its document behind a wall, so consent text anywhere may announce it. */
 	strict: boolean;
 	maxNodes: number;
@@ -34,19 +36,19 @@ interface PromptSearch {
 }
 
 /**
- * - prompt: consent text together with a button that accepts it, pressed if asked for
+ * What a page holds that is no prompt:
  * - text: consent text that may be a wall whose button is still to come
  * - markup: consent text that is not shown, reported for strict sites only
  */
-type PromptState = "prompt" | "text" | "markup" | "none";
+type PromptTrace = "text" | "markup" | "none";
 
 /**
- * Runs in the page. A button belongs to a prompt when the smallest part of the page that holds
+ * Runs in the page. Returns the prompt itself, with its button pressed if asked for. A button belongs to a prompt when the smallest part of the page that holds
  * both the button and consent text is no longer than a prompt, and lies wholly inside or wholly
  * outside the page's main content. A link such as "Cookie preferences" is not consent text.
  */
-export function findConsentPrompt(search: PromptSearch): PromptState {
-	const { words, maxNodes, maxPromptChars } = search;
+export function findConsentPrompt(search: PromptSearch): Element | PromptTrace {
+	const { words, pressed, maxNodes, maxPromptChars } = search;
 	const CONTENT = "main, article";
 	let visitedNodes = 0;
 
@@ -113,20 +115,26 @@ export function findConsentPrompt(search: PromptSearch): PromptState {
 		!("disabled" in control && control.disabled) &&
 		getComputedStyle(control).pointerEvents !== "none";
 
-	const belongsToPrompt = (control: HTMLElement): boolean => {
+	const promptAround = (control: HTMLElement): Element | null => {
 		for (let part: Element | null = control; part; ) {
 			const text = readText(part, maxPromptChars);
-			if (text === null) return false;
-			if (asksForConsent(text)) return true;
-			if (part.matches(CONTENT)) return false;
+			if (text === null) return null;
+			if (asksForConsent(text)) return part;
+			if (part.matches(CONTENT)) return null;
 			const root = part.getRootNode();
 			part = part.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
-			if (part?.querySelector(CONTENT)) return false;
+			if (part?.querySelector(CONTENT)) return null;
 		}
-		return false;
+		return null;
 	};
 
 	if (!document.body) return "none";
+	if (
+		pressed?.isConnected &&
+		isShown(pressed) &&
+		asksForConsent(readText(pressed, maxPromptChars) ?? "")
+	)
+		return pressed;
 	const trees: ParentNode[] = [document];
 	for (let tree = trees.pop(); tree; tree = trees.pop()) {
 		const elements = document.createTreeWalker(tree, NodeFilter.SHOW_ELEMENT);
@@ -138,11 +146,12 @@ export function findConsentPrompt(search: PromptSearch): PromptState {
 			if (
 				element.matches("button, input[type='submit'], [role='button']") &&
 				isActionable(element) &&
-				accepts(element) &&
-				belongsToPrompt(element)
+				accepts(element)
 			) {
+				const prompt = promptAround(element);
+				if (!prompt) continue;
 				if (search.press) element.click();
-				return "prompt";
+				return prompt;
 			}
 		}
 	}
@@ -199,55 +208,63 @@ export async function dismissConsentPrompt(
 	};
 	const strict = requiresStrictConsentBypass(url);
 
-	let refused: Promise<void> | undefined;
+	let decided: Promise<void> | undefined;
+	let pressed: ElementHandle<Element> | undefined;
 
 	/**
-	 * Looks until `isDecided`, or until the page is refused to leave, and returns what was seen
+	 * Looks until `isOver`, or until the page is refused to leave, and returns what was seen
 	 * last, if the page answered at all. A document that is replaced meanwhile is looked at again.
 	 */
 	const look = async (
 		press: boolean,
 		timeoutMs: number,
-		isDecided: (state: PromptState) => boolean,
-	): Promise<PromptState | undefined> => {
-		let seen: PromptState | undefined;
+		isOver: (seen: PromptTrace | "prompt") => boolean,
+	): Promise<PromptTrace | "prompt" | undefined> => {
+		let seen: PromptTrace | "prompt" | undefined;
 		const poll = async (ended: AbortSignal) => {
 			for (;;) {
 				// The refusal can come before the answer of the look that pressed the button.
-				if (press) refused = options.nextDecision();
+				if (press) decided = options.nextDecision();
 				try {
-					seen = await page.evaluate(findConsentPrompt, {
+					const found = await page.evaluateHandle(findConsentPrompt, {
 						words: CONSENT_WORDS,
 						press,
+						pressed,
 						strict,
 						maxNodes: MAX_RENDERED_DOM_NODES,
 						maxPromptChars: MAX_PROMPT_CHARS,
 						maxMarkupChars: MAX_MARKUP_CHARS,
 					});
-					if (isDecided(seen)) return;
+					const prompt = found.asElement();
+					seen = prompt ? "prompt" : ((await found.jsonValue()) as PromptTrace);
+					if (press) pressed = prompt ?? undefined;
+					if (isOver(seen)) return;
 				} catch (error) {
-					if (isClosedBrowserTargetError(error) || !isRecoverableBrowserError(error)) throw error;
+					// The prompt went away together with its document.
+					if (pressed && !isClosedBrowserTargetError(error)) pressed = undefined;
+					else if (isClosedBrowserTargetError(error) || !isRecoverableBrowserError(error))
+						throw error;
 				}
 				await sleep(POLL_INTERVAL_MS, undefined, { signal: ended });
 			}
 		};
 		await withinTime(timeoutMs, signal, (ended) =>
-			press ? poll(ended) : Promise.race([poll(ended), refused]),
+			press ? poll(ended) : Promise.race([poll(ended), decided]),
 		);
 		return seen;
 	};
-	const isGone = (state: PromptState | undefined) => state === "none" || state === "markup";
 
 	try {
-		const found = await look(
-			true,
-			limits.appearMs,
-			(state) => state === "prompt" || state === "none",
-		);
-		if (found !== "prompt") return isGone(found) ? "none" : "unresolved";
+		const found = await look(true, limits.appearMs, (seen) => seen === "prompt" || seen === "none");
+		if (found === "none" || found === "markup") return "none";
+		if (found !== "prompt") return "unresolved";
 
 		logger.info(`Consent prompt accepted on ${url}, waiting until it is gone`);
-		if (isGone(await look(false, limits.dismissMs, isGone))) return "dismissed";
+		// What is left can be a remark. Only a site that hides its documents may still hide this one.
+		const isGone = (seen: PromptTrace | "prompt") =>
+			seen === "none" || seen === "markup" || (seen === "text" && !strict);
+		const left = await look(false, limits.dismissMs, isGone);
+		if (left && isGone(left)) return "dismissed";
 		logger.info(`Consent prompt stayed on ${url}`);
 		return "unresolved";
 	} catch (error) {

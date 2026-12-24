@@ -1499,6 +1499,12 @@ async function routedRenderer(httpClient: HttpClient, localSeedUrl?: string) {
 		),
 	});
 	const { page, context, redirect, listeners } = simulated;
+	Object.assign(page, {
+		async evaluateHandle(callback: unknown, limits: object) {
+			const answer = await page.evaluate(callback, limits);
+			return { asElement: () => (answer === "prompt" ? {} : null), jsonValue: async () => answer };
+		},
+	});
 	Object.assign(context, { close, newPage: async () => page });
 	const browser = {
 		isConnected: () => true,
