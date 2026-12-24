@@ -64,6 +64,16 @@ test("the inspector keeps the focus while the pages in it change", async () => {
 	});
 });
 
+test("clearing the page search leaves the keyboard in its field", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await button(page, /^Pages/).click();
+		await page.getByLabel("Search stored page content").fill("Miku");
+		await button(page, "Clear page search").press("Enter");
+		expect(await focused(page)).toBe("Search stored page content");
+	});
+});
+
 test("what the server refuses in Saved crawls is announced there", async () => {
 	await withMonitor(async (page) => {
 		await launchCrawl(page);
@@ -161,5 +171,54 @@ test("Saved crawls keeps the focus on a row while the server works on it, and in
 		await confirm.press("Enter");
 		await remove.waitFor({ state: "detached" });
 		expect(await focused(page)).toBe("Refresh session list");
+	});
+});
+
+test("a new view gives the focus to its heading, and a dialog gives it back", async () => {
+	await withMonitor(async (page) => {
+		const launchHeading = "Miku Miku Crawler!";
+		const atHeading = (name: string) =>
+			page.waitForFunction(
+				(text) =>
+					document.activeElement?.localName === "h1" &&
+					document.activeElement.textContent?.replace(/\s+/g, " ") === text,
+				name,
+			);
+		expect(await focused(page), "opening the page").toBe("nothing");
+		await button(page, "Crawl settings").press("Enter");
+		await page.getByRole("dialog").waitFor();
+		await page.keyboard.press("Escape");
+		await page.getByRole("dialog").waitFor({ state: "detached" });
+		expect(await focused(page), "a closed dialog").toBe("Crawl settings");
+
+		await launchCrawl(page);
+		await atHeading(TARGET);
+		await button(page, "Pause crawl").press("Enter");
+		await button(page, "Resume crawl").waitFor();
+		await button(page, "Saved crawls").press("Enter");
+		await button(page, /^Resume session/).press("Enter");
+		await page.getByRole("dialog").waitFor({ state: "detached" });
+		await atHeading(TARGET);
+
+		await button(page, "Force stop").press("Enter");
+		await page.getByRole("dialog", { name: "Force stop?" }).waitFor();
+		await page.evaluate("settle('completed')");
+		await page.getByRole("dialog").waitFor({ state: "detached" });
+		await atHeading(TARGET);
+
+		await button(page, "New crawl").press("Enter");
+		await atHeading(launchHeading);
+		await button(page, "Back to results").press("Enter");
+		await atHeading(TARGET);
+	});
+});
+
+test("a crawl that ends by itself takes the focus from Pause to the heading", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await button(page, "Pause crawl").focus();
+		await page.evaluate("settle('completed')");
+		await button(page, "New crawl").waitFor();
+		expect(await focused(page)).toBe(TARGET);
 	});
 });

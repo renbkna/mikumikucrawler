@@ -126,6 +126,9 @@
 	-webkit-text-stroke: 0.077em var(--ink);
 	filter: drop-shadow(0 0.058em var(--ink)) drop-shadow(0.012em 0.012em 0 white);
 }
+.title-sticker h1 {
+	outline: none;
+}
 .title-sticker :where(h1) span,
 .title-sticker :where(h1) em {
 	display: block;

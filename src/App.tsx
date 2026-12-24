@@ -11,6 +11,7 @@ import { BeamLoop, SoundControl, TheatreOverlay, useBeam } from "./components/Th
 import { ToastRegion } from "./components/ToastNotification";
 import { isTerminalRunPhase } from "./hooks/crawlControllerState";
 import { useCrawlController } from "./hooks/useCrawlController";
+import { useFocusHandoff } from "./hooks/useFocusHandoff";
 import { useToast } from "./hooks/useToast";
 
 const ConfigurationView = lazy(async () => ({
@@ -61,10 +62,19 @@ export default function App() {
 				: "No more eligible links"
 			: latest?.message);
 	const heading = useRef<HTMLHeadingElement>(null);
+	const handOver = useFocusHandoff(heading);
 	const inIntro = beam.cue !== null;
+	const view = workspace ?? "launch";
+	const covered = inIntro || dialog !== null;
+	const seen = useRef({ view, covered });
+	// A new view, or a dialog that closes after its opener has gone, leaves the focus on the body.
 	useEffect(() => {
-		if (workspace && !inIntro) heading.current?.focus();
-	}, [workspace, inIntro]);
+		const before = seen.current;
+		seen.current = { view: covered ? before.view : view, covered };
+		if (covered || (before.view === view && !before.covered)) return;
+		if (document.activeElement === document.body)
+			heading.current?.focus({ preventScroll: before.view === view });
+	}, [view, covered]);
 	const crawlDialog = typeof dialog === "object" ? dialog : null;
 	const forceStop = crawlDialog?.kind === "stop";
 	if (forceStop && (crawlDialog.crawlId !== id || !crawl.canForceStop)) setDialog(null);
@@ -152,6 +162,7 @@ export default function App() {
 									<button
 										type="button"
 										className="primary"
+										ref={handOver}
 										aria-disabled={!crawl.canPause}
 										onClick={crawl.canPause ? crawl.pauseCrawl : undefined}
 									>
@@ -176,6 +187,7 @@ export default function App() {
 										<button
 											type="button"
 											className="primary"
+											ref={handOver}
 											aria-disabled={!crawl.canStart}
 											onClick={() => {
 												if (!crawl.canStart) return;
@@ -263,7 +275,7 @@ export default function App() {
 								<span className="kana" lang="ja">
 									ミクミクビーム！
 								</span>
-								<h1>
+								<h1 ref={heading} tabIndex={-1}>
 									<span>Miku Miku</span>{" "}
 									<em>
 										Crawler<b>!</b>

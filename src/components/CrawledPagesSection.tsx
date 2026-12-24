@@ -71,6 +71,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 
 	const inspector = useRef<HTMLElement>(null);
 	const library = useRef<HTMLElement>(null);
+	const searchField = useRef<HTMLInputElement>(null);
 	const [pinned, setPinned] = useState<string | null>(null);
 	const searching = tab === "Pages" && !!searchQuery.trim();
 	const pages = useMemo(() => {
@@ -177,6 +178,7 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 						<div className="search-field">
 							<Sticker name="search" size={20} />
 							<input
+								ref={searchField}
 								aria-label="Search stored page content"
 								placeholder="Search stored pages"
 								maxLength={MAX_SEARCH_QUERY_LENGTH}
@@ -193,6 +195,8 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 									onClick={() => {
 										setPinned(null);
 										onSearchChange("");
+										// The button is gone once the field is empty.
+										searchField.current?.focus();
 									}}
 								>
 									<X size={15} />
