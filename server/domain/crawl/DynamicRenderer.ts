@@ -206,7 +206,6 @@ export class DynamicRenderer implements CrawlRenderer {
 				loading = await configurePinnedBrowserPage(page, {
 					httpClient: this.httpClient,
 					signal: limit.signal,
-					lifetime: lifetime.signal,
 					main,
 					allowLocalhost: navigation.allowLocalhost,
 					logger: this.logger,

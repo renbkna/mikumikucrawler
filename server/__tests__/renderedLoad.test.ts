@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { renderOnce, SITE, type SiteRoute, type SiteRoutes } from "./crawlFixture.js";
+import { unanswered } from "./runtimeFixture.js";
 
 // What a rendered page asks of the sites it loads from, and what it gets when some don't answer.
 // Real Chromium alone can pass Bun's 5 s default on a loaded machine.
@@ -68,4 +69,47 @@ test("a site is never asked for more than four things of a page at once, on all 
 	const { text } = await renderOnce(routes);
 	expect(text).toBe("All parts are here.");
 	expect(most).toBe(4);
+});
+
+test("a page that goes on ends what its last document waited for, and has every place again", async () => {
+	let open = 0;
+	let most = 0;
+	/** Lets all requests of a document be open together before anything of them is answered. */
+	const fourTogether = (answer: SiteRoute) => {
+		const together = Promise.withResolvers<void>();
+		const route: SiteRoute = async (request) => {
+			most = Math.max(most, ++open);
+			if (open === 4) together.resolve();
+			try {
+				await Promise.race([together.promise, unanswered(request)]);
+				return await answer(request);
+			} finally {
+				open--;
+			}
+		};
+		return { route, reached: together.promise };
+	};
+	const live = fourTogether(unanswered);
+	const parts = fourTogether(() => new Response());
+	const askFor = (path: string) =>
+		`Promise.all([0, 1, 2, 3].map((index) => fetch("${path}?" + index)))`;
+	const numbered = (path: string, route: SiteRoute) =>
+		Object.fromEntries([0, 1, 2, 3].map((index) => [`${path}?${index}`, route]));
+	const { result, text } = await renderOnce({
+		"/": () =>
+			html(`<script>
+				addEventListener("load", () => { ${askFor("/live")}; location.href = "/next"; });
+			</script>`),
+		"/next": async () => {
+			await live.reached;
+			return html(
+				`<script>${askFor("/part")}.then(() => { ${show("All parts are here.")} })</script>`,
+			);
+		},
+		...numbered("/live", live.route),
+		...numbered("/part", parts.route),
+	});
+	expect(result).toMatchObject({ outcome: "success", effectiveUrl: `${SITE}/next` });
+	expect(text).toBe("All parts are here.");
+	expect({ most, open }).toEqual({ most: 4, open: 0 });
 });

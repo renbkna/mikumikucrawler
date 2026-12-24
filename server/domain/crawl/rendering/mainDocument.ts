@@ -2,7 +2,7 @@ import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
 import { RedirectChain } from "../../../outbound/HttpClient.js";
 import { disposeResponseBody } from "../../../utils/responseBody.js";
 import type { DocumentDeparture, DocumentNavigation, DynamicRenderAttempt } from "./contracts.js";
-import { createDynamicRouteBudget, type DynamicRouteBudget } from "./pageBudget.js";
+import { createDynamicRouteBudget } from "./pageBudget.js";
 import type {
 	DynamicDocumentResponse,
 	DynamicRouteResult,
@@ -45,17 +45,30 @@ function classifyFailure(result: AbortedRoute, url: string): DynamicRenderAttemp
 	}
 }
 
+/** Everything that one document of the main frame loads, itself included. */
+class DocumentLoad {
+	readonly budget = createDynamicRouteBudget();
+	private readonly ended = new AbortController();
+	/** Aborts once nobody waits for any of it: the document was replaced, or the page is done. */
+	readonly lifetime: AbortSignal;
+
+	constructor(pageLifetime: AbortSignal) {
+		this.lifetime = AbortSignal.any([pageLifetime, this.ended.signal]);
+	}
+
+	/** Ends the requests that are left. Each gives its place to the page's next ones as it ends. */
+	end(): void {
+		this.ended.abort();
+	}
+}
+
 /** What the main frame loads next, from its first request through its redirects. */
 export interface MainNavigation extends Omit<MainDocumentRoute, "allowLocalhost"> {
-	/** Aborts once nobody waits for this navigation: it was replaced, or the page is done. */
-	readonly signal: AbortSignal;
-	/** What the document may load, itself included, if it is ever shown. */
-	readonly budget: DynamicRouteBudget;
+	readonly load: DocumentLoad;
 }
 
 interface NavigationUnderWay {
 	readonly route: MainNavigation;
-	readonly ended: AbortController;
 	/** Present if the page was left for it. */
 	readonly departure: DocumentDeparture | undefined;
 	/** Chromium has this answer and shows it at any moment. */
@@ -73,8 +86,8 @@ interface NavigationUnderWay {
 export class MainDocument {
 	/** The response of the document that is shown. */
 	response: DynamicDocumentResponse | undefined;
-	/** What the document that is shown may still load. */
-	budget = createDynamicRouteBudget();
+	/** What the document that is shown loads. */
+	load: DocumentLoad;
 	/** An outcome that settles the page without reading it. */
 	outcome: DynamicRenderAttempt | undefined;
 	private underWay: NavigationUnderWay | undefined;
@@ -88,7 +101,9 @@ export class MainDocument {
 		private readonly onStatus: (statusCode: number) => void,
 		/** Reports after its end count for nothing. */
 		private readonly pageLifetime: AbortSignal,
-	) {}
+	) {
+		this.load = new DocumentLoad(pageLifetime);
+	}
 
 	private get isSettled(): boolean {
 		return this.outcome !== undefined || this.pageLifetime.aborted;
@@ -116,17 +131,14 @@ export class MainDocument {
 			this.refuse(this.response);
 			return undefined;
 		}
-		const ended = new AbortController();
 		const { crawl } = this;
 		const departure = this.response ? crawl.leave() : undefined;
 		const { authorize, onRedirect } = departure ?? crawl;
 		const isCurrent = () => this.underWay === navigation && !this.isSettled;
 		const navigation: NavigationUnderWay = {
-			ended,
 			departure,
 			route: {
-				signal: AbortSignal.any([this.pageLifetime, ended.signal]),
-				budget: createDynamicRouteBudget(),
+				load: new DocumentLoad(this.pageLifetime),
 				leaving: departure !== undefined,
 				chain: new RedirectChain(),
 				authorize,
@@ -169,7 +181,8 @@ export class MainDocument {
 		if (!navigation?.delivered || this.isSettled) return;
 		this.underWay = undefined;
 		this.response = navigation.delivered;
-		this.budget = navigation.route.budget;
+		this.load.end();
+		this.load = navigation.route.load;
 		this.url = navigation.delivered.url;
 		navigation.departure?.onArrival();
 	}
@@ -183,7 +196,7 @@ export class MainDocument {
 	private endNavigation(): boolean {
 		const navigation = this.underWay;
 		this.underWay = undefined;
-		navigation?.ended.abort();
+		navigation?.route.load.end();
 		return navigation !== undefined;
 	}
 

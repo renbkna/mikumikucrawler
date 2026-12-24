@@ -71,7 +71,7 @@ function requestingFrame(request: Request, page: Page) {
 }
 
 export interface PinnedBrowserPageOptions
-	extends Pick<PageRequestContext, "httpClient" | "signal" | "lifetime"> {
+	extends Pick<PageRequestContext, "httpClient" | "signal"> {
 	main: MainDocument;
 	/** Holds for the first request of the main frame, and no other. */
 	allowLocalhost: boolean;
@@ -86,7 +86,7 @@ export async function configurePinnedBrowserPage(
 	page: Page,
 	{ main, logger, ...options }: PinnedBrowserPageOptions,
 ): Promise<PageLoading> {
-	const { httpClient, signal, lifetime } = options;
+	const { httpClient, signal } = options;
 	const context = page.context();
 	const mainFrame = page.mainFrame();
 	const steps = [removeDatagramNetwork, ignoreStylesheetHashes, attachOpenShadowRoots];
@@ -97,14 +97,10 @@ export async function configurePinnedBrowserPage(
 
 	const answerDocument = async (route: PausedRoute, navigation: MainNavigation | undefined) => {
 		if (!navigation) return route.abort("aborted");
-		const document = { ...navigation, allowLocalhost };
+		const { load, ...document } = { ...navigation, allowLocalhost };
 		allowLocalhost = false;
-		await fulfillRouteWithPinnedHttpClient(route, {
-			...shared,
-			lifetime: navigation.signal,
-			budget: navigation.budget,
-			document,
-		});
+		const { lifetime, budget } = load;
+		await fulfillRouteWithPinnedHttpClient(route, { ...shared, lifetime, budget, document });
 	};
 	/** The first request of the main frame's last navigation, which stands for all its redirects. */
 	let navigating: Request | undefined;
@@ -113,7 +109,8 @@ export async function configurePinnedBrowserPage(
 		if (!frame) return route.abort("failed");
 		// Documents in other frames are subrequests, not the crawled document.
 		if (request.resourceType() !== "document" || frame !== mainFrame) {
-			await fulfillRouteWithPinnedHttpClient(route, { ...shared, lifetime, budget: main.budget });
+			const { lifetime, budget } = main.load;
+			await fulfillRouteWithPinnedHttpClient(route, { ...shared, lifetime, budget });
 			return;
 		}
 		navigating = request;

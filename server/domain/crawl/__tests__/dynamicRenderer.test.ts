@@ -135,7 +135,6 @@ async function routedPage(
 	await configurePinnedBrowserPage(browser.page as unknown as Page, {
 		httpClient,
 		signal: new AbortController().signal,
-		lifetime: new AbortController().signal,
 		main,
 		allowLocalhost,
 		logger: silentLogger,
