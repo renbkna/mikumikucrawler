@@ -26,6 +26,52 @@ const tabs = [
 ] as const;
 type Tab = (typeof tabs)[number][0];
 
+// Each list can hold 200 rows. Live events redraw only the rows that they change.
+interface RowProps {
+	selected: boolean;
+	onSelect: (url: string) => void;
+}
+
+const PageRow = memo(function PageRow({
+	page,
+	described,
+	selected,
+	onSelect,
+}: RowProps & { page: PageCardView; described: boolean }) {
+	return (
+		<button
+			type="button"
+			data-page-id={page.id}
+			aria-pressed={selected}
+			onClick={() => onSelect(page.url)}
+		>
+			<Sticker name="pages" size={22} />
+			<b>{page.title || page.url}</b>
+			<span>{page.url}</span>
+			{described && <small>{page.description}</small>}
+		</button>
+	);
+});
+
+const IssueRow = memo(function IssueRow({
+	issue,
+	origin,
+	selected,
+	onSelect,
+}: RowProps & { issue: CrawlResult; origin: string }) {
+	return (
+		<button type="button" onClick={() => onSelect(issue.url)} aria-pressed={selected}>
+			<b>
+				<em data-outcome={issue.outcome}>
+					{issueLabel(issue)} {issue.statusCode}
+				</em>
+				{shortUrl(issue.url, origin)}
+			</b>
+			<span>{issue.reason ?? issue.redirectUrl ?? issue.url}</span>
+		</button>
+	);
+});
+
 interface PagesProps {
 	results: CrawlResult[];
 	target: string;
@@ -155,20 +201,13 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 							</div>
 						)}
 						{issues.map((issue) => (
-							<button
+							<IssueRow
 								key={issue.url}
-								type="button"
-								onClick={() => select(issue.url)}
-								aria-pressed={current?.url === issue.url}
-							>
-								<b>
-									<em data-outcome={issue.outcome}>
-										{issueLabel(issue)} {issue.statusCode}
-									</em>
-									{shortUrl(issue.url, origin)}
-								</b>
-								<span>{issue.reason ?? issue.redirectUrl ?? issue.url}</span>
-							</button>
+								issue={issue}
+								origin={origin}
+								selected={current?.url === issue.url}
+								onSelect={select}
+							/>
 						))}
 					</div>
 				) : tab === "Activity" ? (
@@ -212,18 +251,13 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 						)}
 						<div className="page-list">
 							{pages.map((page) => (
-								<button
-									type="button"
+								<PageRow
 									key={page.id}
-									data-page-id={page.id}
-									aria-pressed={selected?.id === page.id}
-									onClick={() => select(page.url)}
-								>
-									<Sticker name="pages" size={22} />
-									<b>{page.title || page.url}</b>
-									<span>{page.url}</span>
-									{searching && <small>{page.description}</small>}
-								</button>
+									page={page}
+									selected={selected?.id === page.id}
+									described={searching}
+									onSelect={select}
+								/>
 							))}
 							{pages.length === 0 && !isSearching && !searchError && (
 								<div className="result-empty">
