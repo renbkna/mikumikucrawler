@@ -3,6 +3,8 @@ import net, { type AddressInfo } from "node:net";
 import { htmlDocumentResponse, silentLogger } from "../../../__tests__/runtimeFixture.js";
 import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
+import { BrowserHost } from "../rendering/BrowserHost.js";
+import { unrestrictedNavigation } from "./fetchFixture.js";
 
 // Launching Chromium alone can pass Bun's 5 s default on a loaded machine.
 setDefaultTimeout(30_000);
@@ -31,6 +33,7 @@ test("a hostile page cannot make Chromium itself connect to a private address", 
 	const renderer = new DynamicRenderer({
 		enabled: true,
 		logger: silentLogger,
+		host: new BrowserHost(silentLogger),
 		httpClient: {
 			fetch: async ({ url }) => {
 				if (!url.startsWith(service.origin))
@@ -45,7 +48,7 @@ test("a hostile page cannot make Chromium itself connect to a private address", 
 	});
 	try {
 		expect(await renderer.initialize()).toBeUndefined();
-		await renderer.render("https://hostile.test/");
+		await renderer.render("https://hostile.test/", unrestrictedNavigation);
 	} finally {
 		await renderer.close();
 	}

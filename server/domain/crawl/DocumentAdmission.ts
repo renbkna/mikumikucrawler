@@ -24,6 +24,8 @@ interface Position extends Pick<Acquisition, "redirectUrl"> {
  */
 export interface PageAttempt extends Acquisition, Position {
 	readonly item: QueueItem;
+	/** Whether the page is the local seed. Only its own first request may stay on this machine. */
+	readonly allowLocalhost: boolean;
 	readonly startedAt: number;
 	/** Whether any request of this attempt left. */
 	contacted: boolean;
@@ -108,6 +110,7 @@ export class DocumentAdmission {
 			},
 		});
 		return {
+			allowLocalhost: attempt.allowLocalhost,
 			...requests(attempt, (refusal) => this.end(attempt, refusal)),
 			leave() {
 				const { chargedDomain, destination, redirectUrl } = attempt;

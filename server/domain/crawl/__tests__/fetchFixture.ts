@@ -1,12 +1,20 @@
 import { silentLogger, successfulHtmlHttpClient } from "../../../__tests__/runtimeFixture.js";
 import { WorkPermitPool } from "../../../utils/WorkPermitPool.js";
 import { FetchService, type FetchServiceDependencies, type FetchSuccess } from "../FetchService.js";
-import {
-	type DocumentNavigation,
-	type DocumentRenderer,
-	type DynamicRenderAttempt,
-	unrestrictedNavigation,
+import type {
+	DocumentNavigation,
+	DocumentRenderer,
+	DynamicRenderAttempt,
 } from "../rendering/contracts.js";
+
+/** Lets a page go anywhere but to this machine, at once. */
+export const unrestrictedNavigation: DocumentNavigation = {
+	allowLocalhost: false,
+	authorize() {},
+	onRedirect() {},
+	leave: () => ({ authorize() {}, onRedirect() {}, onArrival() {} }),
+	queued: (wait) => wait(),
+};
 
 /** An HTML page as the fetch service hands it on. */
 export function fetchedHtml(source: string, facts: Partial<FetchSuccess> = {}): FetchSuccess {
@@ -45,7 +53,7 @@ export function fetchPage(
 		acquirePdfWork: new WorkPermitPool(1).acquire,
 		...parts,
 	});
-	return service.fetch(url, signal, { ...unrestrictedNavigation, ...navigation });
+	return service.fetch(url, { ...unrestrictedNavigation, ...navigation }, signal);
 }
 
 /** What the site answers to a request without a browser. */

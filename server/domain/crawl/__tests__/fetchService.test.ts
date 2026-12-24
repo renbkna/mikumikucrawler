@@ -45,8 +45,8 @@ test.each([
 		url,
 		async (
 			_url: string,
-			_signal: unknown,
 			_navigation: unknown,
+			_signal: unknown,
 			onStatus?: (n: number) => void,
 		) => {
 			onStatus?.(200);
@@ -163,20 +163,24 @@ test("carries the effective URL from static and dynamic acquisition", async () =
 	});
 });
 
-test("grants local networking only to the configured seed identity", async () => {
+test.each([
+	["for the queued page", true, null, true],
+	["for no page of a public crawl", false, null, false],
+	["for nothing where the browser ended up instead", true, "http://localhost:3000/admin", false],
+])("localhost is granted %s", async (_, allowLocalhost, targetUrl, granted) => {
+	const queued = "http://localhost:3000/";
 	const grants: unknown[] = [];
-	const parts = {
-		localSeedUrl: "http://localhost:3000/",
-		httpClient: {
-			fetch: async ({ allowLocalhostOnInitialRequest }) => {
-				grants.push(allowLocalhostOnInitialRequest);
-				return htmlDocumentResponse("<main>local</main>");
-			},
-		} satisfies HttpClient,
+	const parts = targetUrl
+		? rendering({ type: "staticFallback", reason: "content-unavailable", targetUrl })
+		: {};
+	const httpClient: HttpClient = {
+		fetch: async ({ url, allowLocalhostOnInitialRequest }) => {
+			grants.push([url, allowLocalhostOnInitialRequest]);
+			return htmlDocumentResponse("<main>local</main>");
+		},
 	};
-	for (const target of ["http://localhost:3000/", "http://localhost:3000/child"])
-		await fetchPage(parts, { url: target });
-	expect(grants).toEqual([true, false]);
+	await fetchPage({ ...parts, httpClient }, { url: queued, navigation: { allowLocalhost } });
+	expect(grants).toEqual([[targetUrl ?? queued, granted]]);
 });
 
 test("hostname scheduling waits do not consume the document deadline", async () => {
@@ -202,7 +206,7 @@ test.serial("rendering and static fallback have independent acquisition deadline
 	try {
 		const acquire = (renderMs: number, fetchMs: number) =>
 			fetchPage({
-				...rendering(async (_url, signal) => {
+				...rendering(async (_url, _navigation, signal) => {
 					vi.advanceTimersByTime(renderMs);
 					signal?.throwIfAborted();
 					return STATIC;
@@ -230,7 +234,7 @@ test.serial(
 	async () => {
 		vi.useFakeTimers();
 		try {
-			const lateRender = rendering(async (_url, _signal, _navigation, onStatus) => {
+			const lateRender = rendering(async (_url, _navigation, _signal, onStatus) => {
 				onStatus?.(206);
 				vi.advanceTimersByTime(48000);
 				return STATIC;
@@ -251,7 +255,7 @@ test.serial(
 );
 
 test("a render timeout retains the last document status received before its body stalled", async () => {
-	const stalled = rendering((_url, signal, _navigation, onStatus) => {
+	const stalled = rendering((_url, _navigation, signal, onStatus) => {
 		if (!signal || !onStatus) throw new Error("Missing render lifetime or status observer");
 		onStatus(206);
 		return new Promise((_, reject) => {

@@ -13,7 +13,6 @@ import { CrawlState } from "../CrawlState.js";
 import { FetchService, type FetchSuccess } from "../FetchService.js";
 import { HostSchedule } from "../HostSchedule.js";
 import { PagePipeline, type PagePipelineDependencies } from "../PagePipeline.js";
-import type { DocumentNavigation } from "../rendering/contracts.js";
 import { fetchedHtml } from "./fetchFixture.js";
 
 type PagePipelineState = PagePipelineDependencies["state"];
@@ -79,6 +78,7 @@ function createPipeline({
 		logger: silentLogger,
 		eventSink: { log: () => {} },
 		robotsService: defaultRobots,
+		localSeedUrl: null,
 		...services,
 	});
 }
@@ -114,9 +114,10 @@ describe("page pipeline contract", () => {
 		},
 	);
 
-	test("initial robots checks distinguish the configured development seed from subsequent URLs", async () => {
+	test("only the configured development seed and its robots.txt may be on this machine", async () => {
 		const localSeedUrl = "http://localhost:3000/";
 		const checks: boolean[] = [];
+		const grants: boolean[] = [];
 		const log = mock(() => {});
 		const pipeline = createPipeline({
 			localSeedUrl,
@@ -131,7 +132,10 @@ describe("page pipeline contract", () => {
 				},
 			},
 			fetchService: {
-				fetch: async () => ({ type: "unsupported", statusCode: 200, contentType: "" }),
+				fetch: async (_url, navigation) => {
+					grants.push(navigation.allowLocalhost);
+					return { type: "unsupported", statusCode: 200, contentType: "" };
+				},
 			},
 			eventSink: { log },
 		});
@@ -143,6 +147,7 @@ describe("page pipeline contract", () => {
 			expect(log).toHaveBeenCalledWith(expect.stringContaining(`${url}: temporary outage`));
 		}
 		expect(checks).toEqual([true, false]);
+		expect(grants).toEqual([true, false]);
 	});
 
 	test.each([
@@ -226,9 +231,9 @@ describe("page pipeline contract", () => {
 				},
 			},
 			fetchService: {
-				fetch: async (_url, _signal, navigation) => {
-					await navigation?.authorize(item.url);
-					late = Promise.resolve(navigation?.authorize("https://example.com/login"));
+				fetch: async (_url, navigation) => {
+					await navigation.authorize(item.url);
+					late = Promise.resolve(navigation.authorize("https://example.com/login"));
 					late.catch(() => {});
 					setImmediate(robots.resolve);
 					return fetchedHtml("<title>Kept</title><main>Something worth reading here.</main>");
@@ -300,7 +305,7 @@ describe("page pipeline contract", () => {
 					eventSink: { log },
 					itemTimeoutMs: 500,
 					fetchService: {
-						fetch: async (_url, signal) => {
+						fetch: async (_url, _navigation, signal) => {
 							vi.advanceTimersByTime(500);
 							signal?.throwIfAborted();
 							throw new Error("item deadline missing");
@@ -433,7 +438,7 @@ describe("page pipeline contract", () => {
 		const controller = new AbortController();
 		const pipeline = createPipeline({
 			fetchService: {
-				fetch: async (_url: string, signal?: AbortSignal) => {
+				fetch: async (_url, _navigation, signal) => {
 					expect(signal).toBeDefined();
 					controller.abort(new Error("timeout"));
 					expect(signal?.aborted).toBe(true);
@@ -715,14 +720,14 @@ describe("page pipeline contract", () => {
 			},
 			queue: { tryScheduleRetry },
 			fetchService: {
-				fetch: async (_url: string, signal: AbortSignal) => {
+				fetch: async (_url, _navigation, signal) => {
 					attemptSignal = signal;
 					await new Promise<void>((resolve) => {
-						signal.addEventListener("abort", () => resolve(), { once: true });
+						signal?.addEventListener("abort", () => resolve(), { once: true });
 					});
 					attemptAborted.resolve();
 					await releaseCleanup.promise;
-					signal.throwIfAborted();
+					signal?.throwIfAborted();
 					throw new Error("unreachable");
 				},
 			},
@@ -750,11 +755,7 @@ describe("page pipeline contract", () => {
 				enqueueNormalized,
 			},
 			fetchService: {
-				fetch: async (
-					_url: string,
-					signal: AbortSignal | undefined,
-					navigation: DocumentNavigation,
-				) => {
+				fetch: async (_url, navigation, signal) => {
 					await navigation.authorize("https://example.com/start", signal);
 					navigation.onRedirect("https://final.example/docs/index.html");
 					await navigation.authorize("https://final.example/docs/index.html", signal);
@@ -784,11 +785,7 @@ describe("page pipeline contract", () => {
 		const refusals: unknown[] = [];
 		const pipeline = createPipeline({
 			fetchService: {
-				fetch: async (
-					_url: string,
-					signal: AbortSignal | undefined,
-					navigation: DocumentNavigation,
-				) => {
+				fetch: async (_url, navigation, signal) => {
 					await navigation.authorize("https://example.com/start", signal);
 					try {
 						await navigation.leave().authorize("https://other.example/", signal);
@@ -823,8 +820,7 @@ describe("page pipeline contract", () => {
 			const pipeline = createPipeline({
 				options: { followExternalLinks: true },
 				fetchService: {
-					fetch: async (_url, signal, navigation) => {
-						if (!navigation) throw new Error("Expected a crawled page");
+					fetch: async (_url, navigation, signal) => {
 						await navigation.authorize("https://example.com/start", signal);
 						const departure = navigation.leave();
 						await departure.authorize("https://example.com/download", signal);
@@ -858,9 +854,9 @@ describe("page pipeline contract", () => {
 			queue: defaultQueue,
 			robotsService: defaultRobots,
 			eventSink: { log: () => {} },
+			localSeedUrl: null,
 			fetchService: {
-				fetch: async (url, signal, navigation) => {
-					if (!navigation) throw new Error("destination authorizer missing");
+				fetch: async (url, navigation, signal) => {
 					await navigation.authorize(url, signal);
 					await navigation.authorize("https://shared.example/final", signal);
 					return { type: "unsupported", statusCode: 200, contentType: "application/zip" };
@@ -891,8 +887,8 @@ describe("page pipeline contract", () => {
 				queue: { postpone, tryScheduleRetry },
 				state: { tryDispatch: () => departure },
 				fetchService: {
-					fetch: async (url, signal, navigation) => {
-						await Promise.allSettled([navigation?.authorize(url, signal)]);
+					fetch: async (url, navigation, signal) => {
+						await Promise.allSettled([navigation.authorize(url, signal)]);
 						// The transport can be busy with other parts of the page, so it is told as well.
 						signal?.throwIfAborted();
 						throw new Error("The attempt went on");

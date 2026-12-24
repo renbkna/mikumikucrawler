@@ -63,6 +63,7 @@ function crawlPage(services: {
 			evaluateIdentity: async () => ({ type: "allowed" }),
 		},
 		eventSink: { log: () => {} },
+		localSeedUrl: null,
 		logger: silentLogger,
 		fetchService: new FetchService({
 			acquirePdfWork: new WorkPermitPool(1).acquire,

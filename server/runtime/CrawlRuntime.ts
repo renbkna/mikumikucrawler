@@ -30,7 +30,7 @@ interface CrawlRuntimeDependencies {
 	/** Limits how many PDFs all crawls together hold in memory. */
 	acquirePdfWork: AcquireWork;
 	/** The seed URL granted the localhost capability on its first request, if any. */
-	localSeedUrl?: string;
+	localSeedUrl: string | null;
 	onSettled: () => void;
 }
 
@@ -82,7 +82,6 @@ export class CrawlRuntime {
 			onChanged: (record) => this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
 			onLineCleared: () => this.wakeScheduler?.(),
 		});
-		const seed = deps.localSeedUrl === undefined ? {} : { localSeedUrl: deps.localSeedUrl };
 		const eventSink = {
 			log: (message: string, level: CrawlLogLevel = "info") =>
 				this.record.publish("crawl.log", { message, level }),
@@ -93,7 +92,6 @@ export class CrawlRuntime {
 			httpClient: deps.httpClient,
 			dynamicRenderer: deps.dynamicRenderer,
 			acquirePdfWork: deps.acquirePdfWork,
-			...seed,
 		});
 		this.queue = new CrawlQueue(
 			options,
@@ -116,7 +114,7 @@ export class CrawlRuntime {
 			robotsService: deps.robotsService,
 			eventSink,
 			logger: deps.logger,
-			...seed,
+			localSeedUrl: deps.localSeedUrl,
 		});
 	}
 

@@ -13,6 +13,7 @@ import { createInMemoryStorage, getTestDatabase } from "../../__tests__/storageF
 import { CRAWL_QUEUE_CONSTANTS } from "../../constants.js";
 import { DynamicRenderer } from "../../domain/crawl/DynamicRenderer.js";
 import { RobotsService } from "../../domain/crawl/RobotsService.js";
+import { BrowserHost } from "../../domain/crawl/rendering/BrowserHost.js";
 import type { CrawlRenderer } from "../../domain/crawl/rendering/contracts.js";
 import type { HttpClient } from "../../outbound/HttpClient.js";
 import type { Storage } from "../../storage/db.js";
@@ -85,8 +86,14 @@ function runtimeFor(
 		eventStream,
 		httpClient,
 		robotsService: new RobotsService(httpClient, silentLogger),
-		dynamicRenderer: new DynamicRenderer({ enabled: false, logger: silentLogger, httpClient }),
+		dynamicRenderer: new DynamicRenderer({
+			enabled: false,
+			logger: silentLogger,
+			httpClient,
+			host: new BrowserHost(silentLogger),
+		}),
 		acquirePdfWork: new WorkPermitPool(1).acquire,
+		localSeedUrl: null,
 		onSettled: () => storage.budget.release(crawlId),
 		...overrides,
 	});

@@ -50,7 +50,7 @@ export interface PagePipelineDependencies {
 	eventSink: EventSink;
 	logger: Logger;
 	/** The seed URL granted the localhost capability on its first request, if any. */
-	localSeedUrl?: string;
+	localSeedUrl: string | null;
 	itemTimeoutMs?: number;
 }
 
@@ -107,6 +107,7 @@ export class PagePipeline {
 		using deadline = new AcquisitionDeadline(this.itemTimeoutMs, signal);
 		const attempt: PageAttempt = {
 			item,
+			allowLocalhost: item.url === this.deps.localSeedUrl,
 			chargedDomain: item.domain,
 			destination: item.url,
 			redirectUrl: item.redirectUrl ?? null,
@@ -167,7 +168,7 @@ export class PagePipeline {
 
 		const identity = requireCrawlUrlIdentity(item.url);
 		const robots = await this.admission.readRobots(attempt, identity, signal, {
-			allowLocalhostOnInitialRequest: item.url === this.deps.localSeedUrl,
+			allowLocalhostOnInitialRequest: attempt.allowLocalhost,
 		});
 		if (robots.type === "blocked") {
 			return this.finish("failure", {
@@ -190,7 +191,7 @@ export class PagePipeline {
 		const started = performance.now();
 		const acquired = new AbortController();
 		const fetched = await this.deps.fetchService
-			.fetch(item.url, signal, this.admission.createNavigation(identity, attempt, acquired.signal))
+			.fetch(item.url, this.admission.createNavigation(identity, attempt, acquired.signal), signal)
 			.finally(() => {
 				acquired.abort(new Error(`Finished fetching ${item.url}`));
 				attempt.responseMs = Math.round(performance.now() - started);

@@ -8,7 +8,7 @@ import { getErrorMessage } from "../../utils/helpers.js";
 import { disposeResponseBody } from "../../utils/responseBody.js";
 import { AcquisitionDeadline } from "./AcquisitionDeadline.js";
 import { requiresStrictConsentBypass } from "./consent.js";
-import { BrowserHost } from "./rendering/BrowserHost.js";
+import type { BrowserHost } from "./rendering/BrowserHost.js";
 import {
 	extractRenderedSnapshot,
 	isClosedBrowserTargetError,
@@ -18,11 +18,10 @@ import {
 	waitForReadableBody,
 } from "./rendering/browserPage.js";
 import { dismissConsentPrompt } from "./rendering/consentPrompt.js";
-import {
-	type CrawlRenderer,
-	type DocumentNavigation,
-	type DynamicRenderAttempt,
-	unrestrictedNavigation,
+import type {
+	CrawlRenderer,
+	DocumentNavigation,
+	DynamicRenderAttempt,
 } from "./rendering/contracts.js";
 import { MainDocument } from "./rendering/mainDocument.js";
 import {
@@ -48,9 +47,7 @@ export interface DynamicRendererDependencies {
 	enabled: boolean;
 	logger: Logger;
 	httpClient: HttpClient;
-	/** The seed URL granted the localhost capability on its first document request, if any. */
-	localSeedUrl?: string;
-	host?: BrowserHost;
+	host: BrowserHost;
 }
 
 type RendererState =
@@ -63,7 +60,6 @@ type RendererState =
 export class DynamicRenderer implements CrawlRenderer {
 	private readonly logger: Logger;
 	private readonly httpClient: HttpClient;
-	private readonly localSeedUrl: string | undefined;
 	private readonly host: BrowserHost;
 	private state: RendererState;
 
@@ -71,8 +67,7 @@ export class DynamicRenderer implements CrawlRenderer {
 		this.state = deps.enabled ? { phase: "idle" } : { phase: "off", released: Promise.resolve() };
 		this.logger = deps.logger;
 		this.httpClient = deps.httpClient;
-		this.localSeedUrl = deps.localSeedUrl;
-		this.host = deps.host ?? new BrowserHost(deps.logger);
+		this.host = deps.host;
 	}
 
 	isEnabled(): boolean {
@@ -146,8 +141,8 @@ export class DynamicRenderer implements CrawlRenderer {
 
 	async render(
 		url: string,
+		navigation: DocumentNavigation,
 		signal?: AbortSignal,
-		navigation: DocumentNavigation = unrestrictedNavigation,
 		onDocumentStatus: (statusCode: number) => void = () => {},
 	): Promise<DynamicRenderAttempt> {
 		signal?.throwIfAborted();
@@ -209,7 +204,7 @@ export class DynamicRenderer implements CrawlRenderer {
 					signal: clock.signal,
 					lifetime: lifetime.signal,
 					main,
-					allowLocalhost: url === this.localSeedUrl,
+					allowLocalhost: navigation.allowLocalhost,
 					logger: this.logger,
 				});
 				page.on("dialog", (dialog) => {

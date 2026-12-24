@@ -6,6 +6,7 @@ import { config } from "../../../config/env.js";
 import { createBrowserMemoryReader } from "../browserMemory.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
 import { BrowserHost } from "../rendering/BrowserHost.js";
+import { unrestrictedNavigation } from "./fetchFixture.js";
 
 const current = "/sys/fs/cgroup/memory.current";
 const legacy = "/sys/fs/cgroup/memory/memory.usage_in_bytes";
@@ -112,7 +113,7 @@ test("launch failure disables rendering for the rest of that crawl and releases 
 	});
 	expect(await renderer.initialize()).toContain("static");
 	expect(renderer.isEnabled()).toBe(false);
-	expect(await renderer.render("https://example.com/")).toEqual({
+	expect(await renderer.render("https://example.com/", unrestrictedNavigation)).toEqual({
 		type: "staticFallback",
 		reason: "renderer-unavailable",
 	});
@@ -215,7 +216,7 @@ test("cancelling one renderer during a shared launch releases only its own lease
 	const disabled = create(false);
 	expect(await disabled.initialize()).toBeUndefined();
 	expect(disabled.isEnabled()).toBe(false);
-	expect(await disabled.render("https://example.com/")).toEqual({
+	expect(await disabled.render("https://example.com/", unrestrictedNavigation)).toEqual({
 		type: "staticFallback",
 		reason: "renderer-unavailable",
 	});
@@ -304,7 +305,11 @@ test("canceling a stalled page creation closes its context and leaves the shared
 		fixture.closeContext.mockImplementationOnce(async () =>
 			pending.reject(new Error("Page closed")),
 		);
-		const opening = renderer.render("https://example.com/", controller.signal);
+		const opening = renderer.render(
+			"https://example.com/",
+			unrestrictedNavigation,
+			controller.signal,
+		);
 		await started.promise;
 		controller.abort(new Error("stopped"));
 		await expect(opening).rejects.toThrow("stopped");
@@ -342,11 +347,11 @@ test("a relaunch that is refused turns rendering off at once and leaves no Chrom
 
 	connected = false;
 	bytes = Number.MAX_SAFE_INTEGER;
-	const refused = renderer.render("https://example.com/1");
+	const refused = renderer.render("https://example.com/1", unrestrictedNavigation);
 	await Bun.sleep(0);
 	// Memory recovers while the crashed browser is still being cleared away.
 	bytes = 0;
-	const next = renderer.render("https://example.com/2");
+	const next = renderer.render("https://example.com/2", unrestrictedNavigation);
 	await Bun.sleep(0);
 	closing.resolve();
 

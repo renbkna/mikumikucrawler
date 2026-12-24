@@ -182,19 +182,18 @@ export class CrawlManager {
 			// Subscribers exist only while a runtime publishes; a settled crawl is read from snapshots.
 			this.deps.eventStream.closeCrawl(crawlId);
 		};
-		const transport = {
-			logger: this.deps.logger,
-			httpClient: this.deps.httpClient,
-			...(this.deps.allowLocalhostSeed ? { localSeedUrl: options.target } : {}),
-		};
+		const { logger, httpClient } = this.deps;
 		const runtime = new CrawlRuntime(crawl, {
-			...transport,
+			logger,
+			httpClient,
+			localSeedUrl: this.deps.allowLocalhostSeed ? options.target : null,
 			repos: this.deps.repos,
 			reserveStorage: (pagesScanned) => this.reserveStorage(crawlId, options, pagesScanned),
 			eventStream: this.deps.eventStream,
 			robotsService: this.robotsService,
 			dynamicRenderer: new DynamicRenderer({
-				...transport,
+				logger,
+				httpClient,
 				enabled: options.dynamic,
 				host: this.browserHost,
 			}),

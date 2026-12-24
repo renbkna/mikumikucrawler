@@ -14,11 +14,10 @@ import {
 	isRateLimitedStatus,
 	isTransientFetchFailureStatus,
 } from "./httpStatusPolicy.js";
-import {
-	type DocumentNavigation,
-	type DocumentRenderer,
-	type DynamicRenderAttempt,
-	unrestrictedNavigation,
+import type {
+	DocumentNavigation,
+	DocumentRenderer,
+	DynamicRenderAttempt,
 } from "./rendering/contracts.js";
 import { LATEST_RETRY_AT, parseRetryAfter } from "./retryAfter.js";
 
@@ -97,8 +96,6 @@ export interface FetchServiceDependencies {
 	dynamicRenderer: DocumentRenderer;
 	onAcquisition?: (mode: "Browser" | "HTTP", url: string) => void;
 	logger: Logger;
-	/** The seed URL granted the localhost capability on its first request, if any. */
-	localSeedUrl?: string;
 	/** Limits how many PDFs are held in memory at once. */
 	acquirePdfWork: AcquireWork;
 	/** Per-acquisition deadlines; default to the crawler's render and document timeouts. */
@@ -117,8 +114,8 @@ export class FetchService {
 
 	async fetch(
 		requestUrl: string,
+		navigation: DocumentNavigation,
 		signal?: AbortSignal,
-		navigation: DocumentNavigation = unrestrictedNavigation,
 	): Promise<FetchResult> {
 		if (!this.deps.dynamicRenderer.isEnabled())
 			return this.fetchStatic(requestUrl, requestUrl, navigation, signal);
@@ -142,7 +139,7 @@ export class FetchService {
 		let receivedStatus = 0;
 		let attempt: DynamicRenderAttempt;
 		try {
-			attempt = await this.deps.dynamicRenderer.render(requestUrl, limit, limited, (status) => {
+			attempt = await this.deps.dynamicRenderer.render(requestUrl, limited, limit, (status) => {
 				receivedStatus = status;
 			});
 		} catch (error) {
@@ -219,7 +216,8 @@ export class FetchService {
 				url,
 				headers: FETCH_HEADERS,
 				signal: limit,
-				allowLocalhostOnInitialRequest: url === this.deps.localSeedUrl,
+				// A browser can have ended up elsewhere, where the grant does not hold.
+				allowLocalhostOnInitialRequest: navigation.allowLocalhost && url === requestUrl,
 				authorize,
 				onRedirect,
 			});

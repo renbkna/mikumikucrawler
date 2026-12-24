@@ -1,6 +1,7 @@
 import { expect, mock, test, vi } from "bun:test";
 import { AcquisitionDeadline } from "../AcquisitionDeadline.js";
-import { type DestinationAuthorizer, unrestrictedNavigation } from "../rendering/contracts.js";
+import type { DestinationAuthorizer } from "../rendering/contracts.js";
+import { unrestrictedNavigation } from "./fetchFixture.js";
 
 function wrap(clock: AcquisitionDeadline, authorize: DestinationAuthorizer) {
 	return clock.wrap({ ...unrestrictedNavigation, authorize }).authorize;

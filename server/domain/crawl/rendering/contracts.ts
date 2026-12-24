@@ -46,28 +46,25 @@ export interface DocumentDeparture extends DocumentRequests {
 	onArrival(): void;
 }
 
-/** The way to the document of a queued page. A refusal ends the attempt. */
+/**
+ * The way to the document of a queued page, and the one authority for its requests: a transport
+ * without it could go anywhere. A refusal ends the attempt.
+ */
 export interface DocumentNavigation extends DocumentRequests {
+	/** Lets the request for the queued page itself, and for nothing it leads to, reach localhost. */
+	allowLocalhost: boolean;
 	/** For the next navigation of a page that shows a document. A refusal keeps the document. */
 	leave(): DocumentDeparture;
 	/** Waits for something that pages share, such as a browser page, outside every time limit. */
 	queued<T>(wait: () => Promise<T>): Promise<T>;
 }
 
-/** For a document that belongs to no crawl. */
-export const unrestrictedNavigation: DocumentNavigation = {
-	authorize() {},
-	onRedirect() {},
-	leave: () => ({ authorize() {}, onRedirect() {}, onArrival() {} }),
-	queued: (wait) => wait(),
-};
-
 export interface DocumentRenderer {
 	isEnabled(): boolean;
 	render(
 		url: string,
+		navigation: DocumentNavigation,
 		signal?: AbortSignal,
-		navigation?: DocumentNavigation,
 		onDocumentStatus?: (statusCode: number) => void,
 	): Promise<DynamicRenderAttempt>;
 }
