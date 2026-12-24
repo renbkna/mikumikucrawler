@@ -364,12 +364,10 @@ export class CrawlManager {
 		this.closing = true;
 		const runtimes = [...this.runtimes.values()].filter((runtime) => runtime.isActive);
 		const robotsShutdown = this.robotsService.close();
-		const interruptions: Promise<void>[] = [];
-		for (const runtime of runtimes) {
-			interruptions.push(runtime.interrupt("Process shutdown"));
-		}
-
-		await Promise.allSettled([robotsShutdown, ...interruptions]);
-		await Promise.allSettled(runtimes.map((runtime) => runtime.waitUntilSettled()));
+		for (const runtime of runtimes) runtime.interrupt("Process shutdown");
+		await Promise.allSettled([
+			robotsShutdown,
+			...runtimes.map((runtime) => runtime.waitUntilSettled()),
+		]);
 	}
 }

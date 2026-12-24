@@ -197,14 +197,12 @@ export class CrawlRuntime {
 				this.record.saveStatus("stopping", reason);
 			}
 			this.queue.discard();
-			await this.deps.dynamicRenderer.close();
 		}
 		await this.waitUntilSettled();
 	}
 
-	async interrupt(reason: string): Promise<void> {
+	interrupt(reason: string): void {
 		this.stop({ intent: "interrupt", reason });
-		await this.deps.dynamicRenderer.close();
 	}
 
 	private launchWork(item: QueueItem): void {
