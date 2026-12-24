@@ -28,8 +28,8 @@ code that runs only inside Chromium is outside those counts.
 
 ## mutation testing
 
-after verification passes, StrykerJS runs on the push introducing its config
-to main, Mondays at 04:23 UTC and through **Actions → Verify → Run workflow**.
+after verification passes, StrykerJS runs Mondays at 04:23 UTC and through
+**Actions → Verify → Run workflow**.
 each [scope](../stryker.config.mjs) runs a focused Bun suite against its mutants.
 browser-only interactions stay in the regular suite. the command runner
 reports whether the suite failed for each mutant, without per-test attribution.
