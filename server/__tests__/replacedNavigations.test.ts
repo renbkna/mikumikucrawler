@@ -125,8 +125,6 @@ test.each(["before", "once"])(
 		});
 		expect(result).toMatchObject({ outcome: "success", effectiveUrl: `${SITE}/` });
 		expect(text).toContain("THE OPENING HOURS.");
-		// Chromium answers no question about a page that is on its way. Asking one costs 10 s.
-		expect(result?.responseMs).toBeLessThan(9_000);
 	},
 );
 

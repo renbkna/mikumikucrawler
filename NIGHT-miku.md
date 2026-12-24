@@ -24,6 +24,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - If the database can't be opened, the server names the file and the real reason. Before, it always blamed another crawler process, or in development sometimes said nothing.
 - If a shorter path to a waiting page shows up, its links count from there, so pages within the crawl depth are no longer lost.
 - The server stops within about three seconds, also when a browser no longer reads its live stream.
+- The app opens also after a fast crawl used up the 100 reads a minute. Before, a reload could show raw JSON.
+- If another tab deleted the crawl, Resume says so and keeps the results readable, instead of offering a button that can't work.
 - A client that read a lot could no longer press Pause. Reads and commands have separate limits now.
 
 **Rendered pages**
@@ -63,7 +65,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - One dependency less: `robots-parser`.
 - Gate: static checks run together, tests use one worker per core.
 - Crawls saved by 2.0.0 stay readable: databases the 2.0.0 code wrote are opened, searched, exported, resumed and deleted by tests, one of them from a killed server. Another test cuts a crawl off after every single write and finishes it.
-- Three user journeys run through the real server, database, event stream and browser (`userJourneys.browser.test.ts`).
+- 13 user journeys run through the real server, database, event stream and browser (`server/__tests__/*ourneys.browser.test.ts`): settings that are kept, lost connections, a second tab, every export, hostile page titles, a whole crawl by keyboard.
+- The largest test files are split by subject. Tests that could not fail for a real fault are gone. Hundreds of deliberate faults were tried against the old and the new files, and nothing that was caught before slips through now.
 - Dependencies moved to releases that are at least 7 days old. Two overrides give cheerio a parse5 without a known fault that lost pages with broken characters.
 - `bun run bench`: a generated 200-host site, crawled end to end, rendered, then watched live in the real UI. `--root` measures another checkout.
 
@@ -76,8 +79,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Running, second agent: review of the memory limits, which are already in.
-3. Running, writers: web components in rendered pages; one contract for fetched documents; more user journeys through the real app; large API test files split.
+2. Running, second agent: review of the user journeys, which are already in.
+3. Running, writers: web components in rendered pages; one contract for fetched documents.
 4. Then: measurements on a quiet machine, remaining large test files split, a last review of the whole difference to 2.0.0, docs.
 
 ## For the visuals session
@@ -114,6 +117,10 @@ I can't send you messages: that needs the owner's approval on their own device. 
 - The inspector requests the content of every new page while it follows. On a fast crawl that alone used up the limit of 100 requests a minute, and **Pause crawl** was refused. I separate the limits on the server. `usePageContent.ts` should also wait about 2 s between pages it only follows, and load a page the user selects at once.
 
 - A fake clock in a browser test now stands still until the test moves it (`browserFixture.ts`). It used to run on in real time, which made `ToastRegion.browser.test.ts` fail in a third of the runs under load. If a new test of yours waits for something after `page.clock.install()`, advance the clock with `runFor`.
+- The Reader drops `dir` and `lang` of the page's `<html>` and `<body>`, so Arabic and Hebrew pages read from left to right (`pageDocument.ts`).
+- One saved page is labelled "1 pages saved". `server/__tests__/heldSite.ts` waits for that text, so change both.
+- The Reader and the Links tab leave out `<template shadowrootmode>`, though the crawler now saves that text and follows those links.
+- `PageInspector.tsx` shows `text/html, text/html` for a page whose server sends the type twice. `parseContentType` in `shared/documentKind` gives the one type.
 - `inspectHtml` in `pageDocument.ts` parses XHTML sources as HTML, so a self-closing script swallows the page in Reader and Links. `isXhtml` in `shared/documentKind.ts` tells them apart. Links in `<template shadowrootmode>` are missing from the Links view.
 - When a search refresh is refused, the hook now keeps the last results and reports the error. The status line shows only the error.
 
@@ -127,7 +134,8 @@ I can't send you messages: that needs the owner's approval on their own device. 
 6. **Rendered pages, four choices.** Pop-ups are refused. A page that redirects by script to an address your settings exclude is saved as it looked before. Cookie prompts inside embedded frames are left alone. Closing the terminal ends the server at once, and the next start recovers the crawl. I recommend all four.
 7. **A server error on robots.txt** lets the crawl continue without rules, as the README says. The standard asks crawlers to stay away then. I kept your documented choice. Being stricter is one condition in `RobotsService.ts`.
 8. **Shorter paths.** When one shows up, "Found on" switches to the page of the shorter path, because the map draws a page below its source. I recommend keeping it.
-9. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
+9. **A tab that is reloaded during a crawl** can't find that crawl again, because Saved crawls lists only paused and interrupted ones. The data stays in the database. I recommend remembering the shown crawl in the browser and reopening it. That is a new feature, so I left it.
+10. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
 
 ## Learned
 
