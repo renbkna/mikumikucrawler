@@ -15,6 +15,9 @@ export const ApiErrorSchema = t.Object({
 
 export type ApiError = Static<typeof ApiErrorSchema>;
 
+/** The answer of every request about a crawl that the server does not have. */
+export const CRAWL_NOT_FOUND = { error: "Crawl not found" } as const satisfies ApiError;
+
 export const DeleteCrawlResponseSchema = t.Object({
 	status: t.Literal("ok"),
 	outcome: t.Union([t.Literal("deleted"), t.Literal("already-absent")]),

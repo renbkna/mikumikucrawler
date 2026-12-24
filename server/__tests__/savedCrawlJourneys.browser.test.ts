@@ -5,6 +5,7 @@ import {
 	FAST,
 	mapNode,
 	notification,
+	searchPages,
 	sharedApp,
 	totals,
 } from "./appFixture.js";
@@ -56,6 +57,7 @@ test("a deleted crawl is gone, also for a tab that still shows it", async () => 
 	await journey.pause();
 	journey.release();
 	await first.getByText("Crawl is paused").waitFor();
+	const found = await searchPages(first, "Text", 5);
 
 	const second = await journey.newTab();
 	await second.getByRole("button", { name: "Saved crawls" }).click();
@@ -74,6 +76,13 @@ test("a deleted crawl is gone, also for a tab that still shows it", async () => 
 	expect(await first.getByRole("button", { name: "Resume crawl" }).count()).toBe(0);
 	expect(await first.getByRole("button", { name: /^Export/ }).isDisabled()).toBe(true);
 	// The server has nothing left to read, search or export. What the tab has already shown stays.
+	const reason = first.getByRole("region", { name: "Crawl explorer" }).getByText("Crawl not found");
+	await reason.waitFor();
+	expect(await found.count()).toBe(5);
+	await first.getByLabel("Search stored page content").fill("Page");
+	await reason.waitFor();
+	expect(await first.getByText("No matches").count()).toBe(0);
+	await first.getByRole("button", { name: "Explorer" }).click();
 	expect(await mapNode(first, START).count()).toBe(1);
 	expect(await totals(first)).toBe("6 saved 0 failed 0 skipped");
 });

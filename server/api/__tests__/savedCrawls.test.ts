@@ -210,8 +210,10 @@ test("deleting a crawl again reports that it is already gone", async () => {
 
 test("every route of an unknown crawl says that it was not found", async () => {
 	await using api = startApi();
-	for (const path of ["", "/events", "/snapshot", "/pages", "/export"]) {
-		const response = await api.get(`/api/crawls/missing${path}`);
+	const crawl = "/api/crawls/missing";
+	const paths = ["", "/events", "/snapshot", "/pages", "/pages/1/content", "/export"];
+	for (const path of [...paths.map((path) => crawl + path), "/api/search?crawlId=missing&q=a"]) {
+		const response = await api.get(path);
 		expect(response.status, path).toBe(404);
 		expect(await response.json()).toEqual({ error: "Crawl not found" });
 	}

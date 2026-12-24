@@ -73,6 +73,7 @@ test("search refuses queries outside its contract and reads past a NUL", async (
 
 test("lists and search accept exactly the supported whole limits", async () => {
 	await using api = startApi();
+	api.storeCrawl("run", "completed");
 	for (const path of ["/api/crawls?", "/api/crawls/resumable?", "/api/search?crawlId=run&q=a&"]) {
 		for (const limit of [0, 1.5, 101])
 			await expectValidationError(await api.get(`${path}limit=${limit}`));

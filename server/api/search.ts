@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { ApiErrorSchema } from "../../shared/contracts/http.js";
+import { ApiErrorSchema, CRAWL_NOT_FOUND } from "../../shared/contracts/http.js";
 import { API_PATHS } from "../../shared/contracts/index.js";
 import { MAX_SEARCH_QUERY_LENGTH, SearchResponseSchema } from "../../shared/contracts/search.js";
 import { optionalListLimitSchema } from "../contracts/http.js";
@@ -20,6 +20,7 @@ export function searchApi(services: RouteServicesPlugin) {
 			query: SearchQuerySchema,
 			response: {
 				200: SearchResponseSchema,
+				404: ApiErrorSchema,
 				422: ApiErrorSchema,
 				500: ApiErrorSchema,
 			},
@@ -28,10 +29,13 @@ export function searchApi(services: RouteServicesPlugin) {
 				summary: "Search stored pages",
 			},
 		},
-		({ query, repos }) => ({
-			crawlId: query.crawlId,
-			query: query.q,
-			...repos.search.search(query.crawlId, query.q, query.limit ?? DEFAULT_SEARCH_LIMIT),
-		}),
+		({ crawlManager, query, repos, status }) => {
+			if (!crawlManager.get(query.crawlId)) return status(404, CRAWL_NOT_FOUND);
+			return {
+				crawlId: query.crawlId,
+				query: query.q,
+				...repos.search.search(query.crawlId, query.q, query.limit ?? DEFAULT_SEARCH_LIMIT),
+			};
+		},
 	);
 }

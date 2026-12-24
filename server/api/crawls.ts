@@ -2,6 +2,7 @@ import { Elysia, status, t } from "elysia";
 import {
 	type ApiError,
 	ApiErrorSchema,
+	CRAWL_NOT_FOUND,
 	DeleteCrawlResponseSchema,
 } from "../../shared/contracts/http.js";
 import {
@@ -53,8 +54,6 @@ const CrawlListQuerySchema = t.Object({
 const ResumableCrawlListQuerySchema = t.Object({
 	limit: optionalListLimitSchema(DEFAULT_CRAWL_LIST_LIMIT),
 });
-
-const CRAWL_NOT_FOUND = { error: "Crawl not found" } as const;
 
 const CrawlPageContentParamsSchema = t.Object({
 	id: CrawlIdParamsSchema.properties.id,

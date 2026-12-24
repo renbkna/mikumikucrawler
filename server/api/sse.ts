@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { ApiErrorSchema } from "../../shared/contracts/http.js";
+import { ApiErrorSchema, CRAWL_NOT_FOUND } from "../../shared/contracts/http.js";
 import { API_PATHS, CRAWL_ROUTE_SEGMENTS } from "../../shared/contracts/index.js";
 import { CrawlIdParamsSchema } from "../../shared/contracts/schemas.js";
 import { createCrawlEventStream } from "../plugins/sse.js";
@@ -29,7 +29,7 @@ export function sseApi(services: RouteServicesPlugin) {
 			const clientKey = resolveClientKey(request);
 			const crawl = crawlManager.get(params.id);
 			if (!crawl) {
-				return status(404, { error: "Crawl not found" });
+				return status(404, CRAWL_NOT_FOUND);
 			}
 			// The stream carries only events published after subscription; settled crawls have none.
 			if (!crawlManager.hasLiveRuntime(params.id)) {
