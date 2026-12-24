@@ -173,6 +173,8 @@ const MapNode = memo(function MapNode({
 }: MapNodeProps) {
 	const button = useRef<HTMLButtonElement>(null);
 	useGlide(button, x, y);
+	// A new layout can move the element in the document, which would start its animations again.
+	const [revealed, setRevealed] = useState(false);
 	const { url } = result;
 	const root = result.depth === 0;
 	const Icon = nodeIcon(result);
@@ -183,7 +185,8 @@ const MapNode = memo(function MapNode({
 			ref={button}
 			type="button"
 			className="map-node"
-			data-draw={drawn}
+			data-draw={drawn && !revealed}
+			onAnimationEnd={() => setRevealed(true)}
 			data-outcome={result.outcome}
 			data-root={root}
 			data-path={onPath}
@@ -337,10 +340,12 @@ export const DiscoveryMap = memo(function DiscoveryMap({
 							<MapLink key={key} {...link} />
 						))}
 					</svg>
-					{links.map(
-						({ key, drawn, ...link }) =>
-							drawn && newest.has(key) && <MapBeam key={key} {...link} />,
-					)}
+					<div className="map-beams">
+						{links.map(
+							({ key, drawn, ...link }) =>
+								drawn && newest.has(key) && <MapBeam key={key} {...link} />,
+						)}
+					</div>
 					{scene.nodes.map((node) => {
 						const { url } = node.result;
 						return (

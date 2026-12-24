@@ -277,3 +277,99 @@ test("results that arrive between two frames scroll the map once", async () => {
 		expect(await page.evaluate("scrolls()")).toBe(1);
 	});
 });
+
+test("on a small map every link moves with its page, also while it is drawn", async () => {
+	await withLiveMap(1, async (page) => {
+		await page.emulateMedia({ reducedMotion: "no-preference" });
+		for (const path of ["p1", "p2"]) {
+			await page.evaluate(`save("${path}", "", 1)`);
+			await nodeFor(page, path).waitFor();
+			// Shortly after the pages have started to glide, with the drawing of new links done.
+			await page.evaluate(() => {
+				for (const animation of document.getAnimations()) {
+					const { effect } = animation;
+					if (!(effect instanceof KeyframeEffect && effect.target?.closest(".map-world"))) continue;
+					animation.pause();
+					animation.currentTime = animation instanceof CSSAnimation ? 600 : 60;
+				}
+			});
+		}
+		const { gliding, distances } = await page.evaluate(() => {
+			const map = document.querySelector(".map-world")?.getBoundingClientRect() ?? new DOMRect();
+			const centre = (element: Element) => {
+				const { x, y, width, height } = element.getBoundingClientRect();
+				return { x: x + width / 2 - map.x, y: y + height / 2 - map.y };
+			};
+			const nodes = [...document.querySelectorAll<HTMLElement>(".map-node")];
+			const settledEnds = [...document.querySelectorAll(".map-lines path:first-child")].map(
+				(path) => {
+					const numbers = getComputedStyle(path).d.match(/-?[\d.]+/g) ?? [];
+					const [x = 0, y = 0] = numbers.slice(-2).map(Number);
+					return { x, y };
+				},
+			);
+			const drawnEnds = [...document.querySelectorAll(".beam-tip")].map(centre);
+			return {
+				gliding: nodes.filter(
+					(node) => Math.abs(centre(node).x - Number.parseFloat(node.style.left)) > 5,
+				).length,
+				distances: [...settledEnds, ...drawnEnds].map((end) =>
+					Math.round(
+						Math.min(
+							...nodes.map(centre).map((node) => Math.hypot(node.x - end.x, node.y - end.y)),
+						),
+					),
+				),
+			};
+		});
+		expect(gliding).toBeGreaterThan(1);
+		// Three settled links and the two that are being drawn.
+		expect(distances).toEqual([0, 0, 0, 0, 0]);
+	});
+});
+
+test("drawing a link to the left never makes the map scroll wider", async () => {
+	await withLiveMap(3, async (page) => {
+		await page.emulateMedia({ reducedMotion: "no-preference" });
+		await page.addStyleTag({
+			content: ".map-world * { animation-play-state: paused !important }",
+		});
+		await page.evaluate("save('p2/1', 'p2', 2)");
+		await page.locator(".beam-tip").waitFor({ state: "attached" });
+		const [scrollable, map] = await page
+			.locator(".map-viewport")
+			.evaluate((view) => [view.scrollWidth, view.querySelector(".map-world")?.clientWidth]);
+		expect(scrollable).toBe(map as number);
+	});
+});
+
+test("a result that reorders a level leaves the pages and links that are already drawn", async () => {
+	await withLiveMap(4, async (page) => {
+		await page.emulateMedia({ reducedMotion: "no-preference" });
+		await page.evaluate("for (const home of ['p0', 'p1', 'p2', 'p3']) save(home + '/x', home, 2)");
+		await nodeFor(page, "p3/x").waitFor();
+		const finished = () =>
+			page.evaluate(async () => {
+				const running = document.getAnimations().filter((one) => one instanceof CSSAnimation);
+				await Promise.allSettled(running.map((one) => one.finished));
+			});
+		await finished();
+		const names = () =>
+			page.locator(".map-node").evaluateAll((all) => all.map((node) => node.ariaLabel));
+		const before = await names();
+		await page.evaluate("for (const path of ['p4', 'p5']) save(path, '', 1)");
+		await nodeFor(page, "p5").waitFor();
+		const after = await names();
+		expect(after.filter((name) => before.includes(name))).not.toEqual(before);
+		const hidden = await page.evaluate(() => ({
+			links: [...document.querySelectorAll(".map-lines g")].filter(
+				(link) => getComputedStyle(link).visibility === "hidden",
+			).length,
+			pages: [...document.querySelectorAll(".map-node")].filter(
+				(node) => getComputedStyle(node).opacity === "0",
+			).length,
+		}));
+		// Only the two new ones wait for their beams.
+		expect(hidden).toEqual({ links: 2, pages: 2 });
+	});
+});

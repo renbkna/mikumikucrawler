@@ -83,34 +83,36 @@
 	opacity: 1;
 	filter: drop-shadow(0 0 5px #ff5dab);
 }
+/* What a beam has not drawn yet can lie beside the map, which would grow and scroll there. */
+.map-beams {
+	position: absolute;
+	inset: 0;
+	overflow: clip;
+	pointer-events: none;
+}
 /* A link that is being drawn. It lies over its settled copy in .map-lines, which waits for it. */
 .map-beam {
 	display: none;
 	position: absolute;
 	transform-origin: 0 0;
 	opacity: 0;
-	pointer-events: none;
 }
 .beam-head {
 	position: absolute;
-	left: var(--across);
-	top: var(--down);
+	inset: 0;
 }
 /* The margin around the curve has room for the glow. On the side of the tip it covers the stroke. */
 .beam-window {
 	position: absolute;
-	right: -0.3em;
-	bottom: -0.3em;
-	width: calc(var(--across) + 1.8em);
-	height: calc(var(--down) + 1.8em);
+	inset: -1.5em -0.3em -0.3em -1.5em;
 	overflow: hidden;
 }
 .beam-window svg {
 	position: absolute;
 	left: 1.5em;
 	top: 1.5em;
-	width: max(1px, var(--across));
-	height: max(1px, var(--down));
+	width: max(1px, 100% - 1.8em);
+	height: max(1px, 100% - 1.8em);
 	overflow: visible;
 	fill: none;
 }
@@ -119,7 +121,8 @@
 }
 .beam-tip {
 	position: absolute;
-	inset: -0.275em;
+	right: -0.275em;
+	bottom: -0.275em;
 	width: 0.55em;
 	height: 0.55em;
 	border-radius: 50%;
@@ -407,12 +410,12 @@
 /* Along the curve M0 0 C0 .5 1 .5 1 1 the two directions are exactly these easings of one time. */
 @keyframes beam-across {
 	from {
-		translate: calc(var(--away) * var(--across));
+		translate: calc(var(--away) * 100%);
 	}
 }
 @keyframes beam-down {
 	from {
-		transform: translateY(calc(var(--away) * var(--down)));
+		transform: translateY(calc(var(--away) * 100%));
 	}
 }
 @keyframes beam-fade {
@@ -441,16 +444,21 @@
 	}
 	/* useGlide moves the nodes at this pace. */
 	.map-world {
-		--move: 380ms cubic-bezier(0.22, 1, 0.36, 1);
-		transition: font-size var(--move);
+		--pace: 380ms;
+		--ease: cubic-bezier(0.22, 1, 0.36, 1);
+		transition: font-size var(--pace) var(--ease);
 	}
 	.map-lines g {
 		transition: opacity 240ms;
 	}
 	/* Many faint links cost more to move than anyone sees. Their ends lie under the gliding nodes. */
-	.map-lines[data-dense="false"] path,
-	.map-lines [data-active="true"] path {
-		transition: d var(--move);
+	:where(.map-lines[data-dense="false"], .map-lines[data-dense="false"] ~ .map-beams) path,
+	:where(.map-lines, .map-beams) :where([data-active="true"]) path {
+		transition: d var(--pace) var(--ease);
+	}
+	:where(.map-lines[data-dense="false"] ~ .map-beams .map-beam, .map-beam[data-active="true"]) {
+		transition: var(--pace) var(--ease);
+		transition-property: left, top, width, height, scale;
 	}
 	.map-lines [data-draw="true"] {
 		animation: await-beam 1ms 546ms backwards;

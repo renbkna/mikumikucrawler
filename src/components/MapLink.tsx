@@ -1,4 +1,4 @@
-import { type CSSProperties, memo, useState } from "react";
+import { memo, useState } from "react";
 
 /** A link between two places on the map, in pixels, and how it looks. */
 interface MapLinkProps {
@@ -23,23 +23,28 @@ function Strokes({ fromX, fromY, toX, toY, depth }: Omit<MapLinkProps, "active">
 	);
 }
 
-/** The link at rest. A new one waits until its beam has drawn it. */
+/**
+ * The link at rest. A new one waits until its beam has drawn it, and only once: a new layout can
+ * move the element in the document, which starts its animations again.
+ */
 export const MapLink = memo(function MapLink({
 	active,
 	drawn,
 	...strokes
 }: MapLinkProps & { drawn: boolean }) {
+	const [settled, setSettled] = useState(false);
 	return (
-		<g data-draw={drawn} data-active={active}>
+		<g data-draw={drawn && !settled} data-active={active} onAnimationEnd={() => setSettled(true)}>
 			<Strokes {...strokes} />
 		</g>
 	);
 });
 
 /**
- * Draws a new link from the parent to the page. Everything here moves by transforms alone, so the
- * browser draws without the main thread, which a crawl keeps busy. The curve runs steadily across
- * and down. A window that grows with the tip therefore shows exactly the part it has passed.
+ * Draws a new link from the parent to the page, whose two places span it. The drawing uses
+ * transforms alone, so the browser runs it without the main thread, which a crawl keeps busy. The
+ * curve runs steadily across and down. A window that grows with the tip therefore shows exactly the
+ * part it has passed.
  * The beam is gone once its light has faded, and the settled link stays.
  */
 export const MapBeam = memo(function MapBeam({
@@ -58,9 +63,9 @@ export const MapBeam = memo(function MapBeam({
 		left: fromX,
 		top: fromY,
 		scale: toX < fromX ? "-1 1" : "none",
-		"--across": `${across}px`,
-		"--down": `${down}px`,
-	} as CSSProperties;
+		width: across,
+		height: down,
+	};
 	return (
 		<div
 			className="map-beam"
