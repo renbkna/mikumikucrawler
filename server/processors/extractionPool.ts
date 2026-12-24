@@ -139,7 +139,7 @@ const textWorkers = new ExtractionWorkers(2, TIMEOUT_CONSTANTS.CONTENT_PROCESSIN
 const workers: Record<ExtractionTask["kind"], ExtractionWorkers> = {
 	html: textWorkers,
 	json: textWorkers,
-	pdf: new ExtractionWorkers(1, PDF_CONSTANTS.PROCESSING_TIMEOUT_MS),
+	pdf: new ExtractionWorkers(PDF_CONSTANTS.MAX_CONCURRENT, PDF_CONSTANTS.PROCESSING_TIMEOUT_MS),
 };
 
 /** Reads one document outside the server's process. Rejects once its worker has stopped. */

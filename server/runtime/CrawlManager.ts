@@ -12,7 +12,7 @@ import {
 	isTerminalCrawlStatus,
 } from "../../shared/contracts/index.js";
 import type { Logger } from "../config/logging.js";
-import { CRAWL_QUEUE_CONSTANTS } from "../constants.js";
+import { CRAWL_QUEUE_CONSTANTS, PDF_CONSTANTS } from "../constants.js";
 import { DynamicRenderer } from "../domain/crawl/DynamicRenderer.js";
 import { RobotsService } from "../domain/crawl/RobotsService.js";
 import { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
@@ -80,7 +80,7 @@ export class CrawlManager {
 	private closing = false;
 	private readonly browserHost: BrowserHost;
 	private readonly robotsService: RobotsService;
-	private readonly pdfWorkBudget = new WorkPermitPool(1);
+	private readonly pdfWorkBudget = new WorkPermitPool(PDF_CONSTANTS.MAX_CONCURRENT);
 	private readonly runtimes = new Map<string, CrawlRuntime>();
 	/** Crawls whose latest run went on without a browser. A tab may read one only after its end. */
 	private readonly unrenderedCrawls = new Set<string>();

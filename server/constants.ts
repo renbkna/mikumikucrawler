@@ -62,6 +62,11 @@ export const EXTRACTION_CONSTANTS = {
 
 /** PDF processing limits to prevent resource exhaustion */
 export const PDF_CONSTANTS = {
+	/**
+	 * PDFs held in memory at once, and workers that read them. A PDF takes its place before its
+	 * download and keeps it until it is read, so it never waits for a worker inside its time limits.
+	 */
+	MAX_CONCURRENT: 1,
 	/** Maximum number of pages to process per PDF (prevents memory exhaustion) */
 	MAX_PAGES: 1000,
 	/** Maximum file size in MB */
