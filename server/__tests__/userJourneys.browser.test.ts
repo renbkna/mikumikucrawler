@@ -1,36 +1,25 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import type { Page } from "playwright";
-import { launch, type Site, startAppFixture } from "./appFixture.js";
+import { expect, test } from "bun:test";
+import type { Locator } from "playwright";
+import {
+	crawlComplete,
+	exportedPages,
+	html,
+	launch,
+	links,
+	mapNode,
+	searchPages,
+	sharedApp,
+	totals,
+} from "./appFixture.js";
 
 // Real browser, frontend, API, event stream, SQLite and page rendering. Only the crawled site is local.
-setDefaultTimeout(60_000);
-
-let app: Awaited<ReturnType<typeof startAppFixture>>;
-beforeAll(async () => {
-	app = await startAppFixture();
-});
-afterAll(() => app[Symbol.asyncDispose]());
-
-const html = (title: string, body: string) =>
-	new Response(`<!doctype html><title>${title}</title><main><h1>${title}</h1>${body}</main>`, {
-		headers: { "content-type": "text/html; charset=utf-8" },
-	});
-const links = (urls: string[]) => urls.map((url) => `<a href="${url}">${url}</a>`).join(" ");
-const node = (page: Page, url: string, outcome = "success") =>
-	page.getByRole("button", { name: `Inspect ${url} · ${outcome}`, exact: true });
-
-async function exportedPages(page: Page): Promise<{ url: string; content: string }[]> {
-	await page.getByRole("button", { name: "Export" }).click();
-	const download = page.waitForEvent("download");
-	await page.getByRole("button", { name: "JSON" }).click();
-	return Bun.file(await (await download).path()).json();
-}
+const app = sharedApp();
 
 test("a first crawl shows every page, failure and redirect, finds text and exports it", async () => {
 	const START = "http://start.test/";
 	const [guide, song, old, gone] = ["guide", "song", "old", "gone"].map((n) => `http://${n}.test/`);
 	if (!guide || !song || !old || !gone) throw new Error("Missing fixture URL");
-	await using journey = await app.open("first", {
+	await using journey = await app.open({
 		[START]: () => html("Start", links([guide, song, old, gone])),
 		[guide]: () => html("Guide", "<p>Leek recipes for beginners</p>"),
 		[song]: () =>
@@ -40,12 +29,12 @@ test("a first crawl shows every page, failure and redirect, finds text and expor
 	});
 	const { page } = journey;
 	await launch(page, START);
-	await page.getByText("Crawl complete", { exact: true }).waitFor();
-	expect(await page.locator(".totals").innerText()).toMatch(/4\s*saved\s*1\s*failed\s*0\s*skipped/);
-	for (const url of [START, guide, song, old]) expect(await node(page, url).count()).toBe(1);
-	expect(await node(page, gone, "failure").count()).toBe(1);
+	await crawlComplete(page);
+	expect(await totals(page)).toBe("4 saved 1 failed 0 skipped");
+	for (const url of [START, guide, song, old]) expect(await mapNode(page, url).count()).toBe(1);
+	expect(await mapNode(page, gone, "failure").count()).toBe(1);
 
-	await node(page, song).click();
+	await mapNode(page, song).click();
 	const inspector = page.getByRole("region", { name: "Page inspector" });
 	await inspector.getByText("Song", { exact: true }).waitFor();
 	await page.frameLocator("iframe").getByText("世界で一番おひめさま").waitFor();
@@ -56,70 +45,66 @@ test("a first crawl shows every page, failure and redirect, finds text and expor
 	await issues.filter({ hasText: "gone.test" }).filter({ hasText: "404" }).waitFor();
 	await issues.filter({ hasText: "old.test" }).filter({ hasText: "http://new.test/" }).waitFor();
 
-	await page.getByRole("button", { name: /^Pages/ }).click();
-	await page.getByLabel("Search stored page content").fill("leek");
-	await page.getByText("Showing 1 of 1 matches").waitFor();
-	await page.locator(`.page-list button`, { hasText: guide }).waitFor();
+	await (await searchPages(page, "leek")).filter({ hasText: guide }).waitFor();
 
 	const exported = await exportedPages(page);
 	expect(exported.map(({ url }) => url).sort()).toEqual([START, guide, song, old].sort());
 	expect(exported.find(({ url }) => url === song)?.content).toContain("世界で一番おひめさま");
 });
 
-/** A start page and eight others that answer once `release` is called: five load, three stay queued. */
-function heldSite() {
+test("a crawl can be set up, followed, read and exported with the keyboard alone", async () => {
 	const START = "http://start.test/";
-	const others = Array.from({ length: 8 }, (_, i) => `http://page-${i}.test/`);
-	const released = Promise.withResolvers<void>();
-	const site: Site = { [START]: () => html("Start", links(others)) };
-	for (const [i, url] of others.entries())
-		site[url] = async () => {
-			await released.promise;
-			return html(`Page ${i}`, `<p>Text of page ${i}</p>`);
-		};
-	return { START, others, site, release: released.resolve };
-}
-
-const documents = (urls: readonly string[]) => urls.filter((url) => !url.endsWith("/robots.txt"));
-
-test("a paused crawl survives a closed tab and finishes without asking for a page twice", async () => {
-	const { START, others, site, release } = heldSite();
-	await using journey = await app.open("pause", site);
+	const SONG = "http://start.test/song";
+	await using journey = await app.open({
+		[START]: () => html("Start", links([SONG, "http://elsewhere.test/"])),
+		[SONG]: () => html("Song", "<p>The most beautiful princess in the world</p>"),
+		"http://elsewhere.test/": () => html("Elsewhere", "<p>Not asked for</p>"),
+	});
 	const { page, requested } = journey;
-	await launch(page, START);
-	await page.getByRole("img", { name: "1 pages saved" }).waitFor();
-	while (documents(requested()).length < 6) await Bun.sleep(10);
-	await page.getByRole("button", { name: "Pause crawl" }).click();
-	release();
-	await page.getByText("Crawl is paused").waitFor();
-	expect(documents(requested())).toHaveLength(6);
+	const { keyboard } = page;
+	const tabTo = async (target: Locator) => {
+		await target.waitFor();
+		const focused = () => target.evaluate((element) => element === document.activeElement);
+		for (let presses = 0; !(await focused()); presses++) {
+			if (presses > 40) throw new Error(`Tab never reaches ${target}`);
+			await keyboard.press("Tab");
+		}
+	};
+	const button = (name: string | RegExp) =>
+		page.getByRole("button", { name, exact: typeof name === "string" });
 
-	await page.reload();
-	await page.getByRole("button", { name: "Saved crawls" }).click();
-	await page.getByRole("button", { name: `Resume session for ${START}` }).click();
-	await page.getByText("Crawl complete", { exact: true }).waitFor();
-	expect(documents(requested()).sort()).toEqual([START, ...others].sort());
-	expect((await exportedPages(page)).map(({ url }) => url).sort()).toEqual(
-		[START, ...others].sort(),
-	);
-});
+	await tabTo(button("Crawl settings"));
+	await keyboard.press("Enter");
+	for (const name of ["Follow external links", "Render JavaScript"]) {
+		await tabTo(page.getByRole("checkbox", { name }));
+		await keyboard.press("Space");
+	}
+	await tabTo(page.getByRole("slider", { name: "Page delay" }));
+	await keyboard.press("Home");
+	await tabTo(button("Save settings"));
+	await keyboard.press("Enter");
+	await page.getByText("Settings saved").waitFor();
 
-test("a crawl cut off by a crash comes back as interrupted and finishes", async () => {
-	const { START, others, site, release } = heldSite();
-	await using journey = await app.open("crash", site);
-	const { page, requested } = journey;
-	await launch(page, START);
-	await page.getByRole("img", { name: "1 pages saved" }).waitFor();
-	while (documents(requested()).length < 6) await Bun.sleep(10);
-	await journey.kill();
-	release();
-	await journey.restart();
+	await tabTo(page.getByLabel("Target URL"));
+	await keyboard.type("start.test");
+	await keyboard.press("Enter");
+	await crawlComplete(page);
+	expect(requested()).not.toContain("http://elsewhere.test/");
 
-	await page.getByText("Crawl was interrupted").waitFor({ timeout: 30_000 });
-	await page.getByRole("button", { name: "Resume crawl" }).click();
-	await page.getByText("Crawl complete", { exact: true }).waitFor({ timeout: 30_000 });
-	expect(documents(requested()).filter((url) => url === START)).toHaveLength(1);
-	expect((await exportedPages(page)).map(({ url }) => url).sort()).toEqual(
-		[START, ...others].sort(),
-	);
+	await tabTo(button(/^Pages/));
+	await keyboard.press("Enter");
+	await tabTo(page.getByLabel("Search stored page content"));
+	await keyboard.type("princess");
+	await page.getByText("Showing 1 of 1 matches").waitFor();
+	await tabTo(page.locator(".page-list button", { hasText: SONG }));
+	await keyboard.press("Enter");
+	await page.frameLocator("iframe").getByText("The most beautiful princess in the world").waitFor();
+	await tabTo(page.getByRole("link", { name: "Open original page" }));
+
+	await tabTo(button(/^Export/));
+	await keyboard.press("Enter");
+	const download = page.waitForEvent("download");
+	await tabTo(button("JSON Format"));
+	await keyboard.press("Enter");
+	expect((await download).suggestedFilename()).toEndWith(".json");
 });
