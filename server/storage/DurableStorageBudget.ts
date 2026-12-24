@@ -173,13 +173,13 @@ export class DurableStorageBudget {
 	): void {
 		// Earlier removals can have left enough space in the search index. Look there before a saved
 		// crawl is removed for good.
-		this.rewriteSearchIndexInPlace(shortfall);
+		this.rewriteSearchIndexInPlace();
 		try {
 			admit(() => this.deleteFinishedRuns(crawlId, shortfall, { rewriteIndex: true }));
 		} catch (error) {
 			if (!isStorageFull(error)) throw error;
 			// Until a transaction ends, the disk holds every page that it changed a second time. A
-			// rewrite changes many, deletions alone only a few.
+			// rewrite changes the whole index, deletions alone only a small part.
 			admit(() => this.deleteFinishedRuns(crawlId, shortfall, { rewriteIndex: false }));
 		} finally {
 			this.truncateLog();
@@ -194,7 +194,7 @@ export class DurableStorageBudget {
 	): void {
 		let usedAfterRewrite = 0;
 		const rewrite = () => {
-			if (rewriteIndex) this.rewriteSearchIndex(shortfall);
+			if (rewriteIndex && shortfall() > 0) this.rewriteSearchIndex();
 			usedAfterRewrite = this.usedBytes();
 		};
 		// A database without free pages has room for a rewrite only here, where it can grow.
@@ -237,17 +237,21 @@ export class DurableStorageBudget {
 	/**
 	 * Deleting a page only marks its words in the search index as deleted. Their space comes back
 	 * when the index is rewritten, which takes about 10 ms per MiB of index. That is why it waits
-	 * until a crawl lacks room and ends once there is enough. The next rewrite goes on from there.
+	 * until a crawl lacks room. An index that is already compact is left as it is.
 	 *
-	 * Each step gives back what it replaced, so the next one needs no new space. FTS5's 'optimize'
-	 * does so only at the end, when the new index is complete beside the old one.
+	 * It is finished or, by the transaction that every caller puts around it, undone. FTS5 goes on
+	 * with an unfinished rewrite in the next writes. A page could then need more space than its
+	 * crawl has reserved, and a deletion more than the disk has left.
+	 *
+	 * Each step gives back what it replaced, so the database hardly grows. FTS5's 'optimize' does
+	 * the same in steps of 4 MiB.
 	 */
-	private rewriteSearchIndex(shortfall: () => number): void {
+	private rewriteSearchIndex(): void {
 		const merge = this.db.query("INSERT INTO pages_fts(pages_fts, rank) VALUES('merge', ?)");
 		const countChanges = this.db.query("SELECT total_changes() AS total");
 		const totalChanges = () => (countChanges.get() as { total: number }).total;
 		// A negative number begins to merge the whole index, a positive one goes on with it.
-		for (let pages = -REWRITE_STEP_PAGES; shortfall() > 0; pages = REWRITE_STEP_PAGES) {
+		for (let pages = -REWRITE_STEP_PAGES; ; pages = REWRITE_STEP_PAGES) {
 			const before = totalChanges();
 			merge.run(pages);
 			// FTS5 counts at least two changes unless there was nothing left to merge.
@@ -256,14 +260,14 @@ export class DurableStorageBudget {
 	}
 
 	/**
-	 * Rewrites the index without a transaction around it, so that a few MiB of disk space are
-	 * enough for an index of any size. Stops where the disk or the free pages of the database do
-	 * not suffice. The file does not grow, so the disk always gets the space of the log back. No
-	 * content changes, so a refused crawl leaves what this freed to the next one.
+	 * Rewrites the index before any crawl is deleted. No content changes, so a refused crawl leaves
+	 * what this freed to the next one. The file does not grow, so the disk always gets the space of
+	 * the log back. The index stays as it was if the disk or the free pages of the database do not
+	 * suffice.
 	 */
-	private rewriteSearchIndexInPlace(shortfall: () => number): void {
+	private rewriteSearchIndexInPlace(): void {
 		try {
-			this.withPageLimit(NO_GROWTH, () => this.rewriteSearchIndex(shortfall));
+			this.withPageLimit(NO_GROWTH, () => this.db.transaction(() => this.rewriteSearchIndex())());
 		} catch (error) {
 			if (!isStorageFull(error)) throw error;
 		}

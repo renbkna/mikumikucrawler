@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { statSync } from "node:fs";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { copyFileSync, statSync } from "node:fs";
 import { persistPageFixture } from "../../__tests__/pageFixture.js";
 import { createCrawlOptionsFixture } from "../../__tests__/runtimeFixture.js";
 import {
@@ -24,19 +24,26 @@ beforeEach(() => {
 });
 afterEach(() => storage.close());
 
-/** Saves one page whose words occur nowhere else, so that its search index is as large as its text. */
+const toWord = (n: number) => n.toString(36).padStart(9, "word");
+/** Words that occur nowhere else, in alphabetical order. */
+const orderedText = (words: number) =>
+	Array.from({ length: words }, () => toWord(word++)).join(" ");
+/** Words that occur nowhere else, spread over the alphabet as in a real text. */
+const mixedText = (words: number) =>
+	Array.from({ length: words }, () => toWord((word++ * 2654435761) % 2 ** 32)).join(" ");
+
+/** Saves one page. Its search index is as large as its text if no word occurs twice. */
 function saveRun(
 	id: string,
 	status: "completed" | "paused",
-	{ completedAt, words: length = 16_000 }: { completedAt?: string; words?: number } = {},
+	{
+		completedAt,
+		words = 16_000,
+		text = orderedText(words),
+	}: { completedAt?: string; words?: number; text?: string } = {},
 ) {
 	const { target } = storage.repos.crawlRuns.createRun(id, createCrawlOptionsFixture());
-	const words = Array.from({ length }, () => (word++).toString(36).padStart(9, "word"));
-	persistPageFixture(storage, {
-		crawlId: id,
-		url: target,
-		mainContent: `${id} ${words.join(" ")}`,
-	});
+	persistPageFixture(storage, { crawlId: id, url: target, mainContent: `${id} ${text}` });
 	storage.repos.crawlRuns.transition(id, status, { stopReason: null, eventSequence: 1 });
 	if (completedAt) db.run("UPDATE crawl_runs SET completed_at = ? WHERE id = ?", [completedAt, id]);
 }
@@ -167,6 +174,35 @@ test("a run stays when the search index still holds enough space of the one dele
 	expect(ids.filter(finds)).toEqual(["second", "third", "fourth"]);
 });
 
+test("a page has its reserved space after a launch that needed only a little more room", () => {
+	const saveNext = (n: number) =>
+		saveRun(`run-${n}`, "completed", {
+			completedAt: `2026-01-${String(n).padStart(2, "0")} 00:00:00`,
+			text: mixedText(16_000),
+		});
+	const empty = storage.budget.usage().usedBytes;
+	for (let n = 1; n <= 8; n++) saveNext(n);
+	const { usedBytes: maxBytes } = storage.budget.usage();
+	const pageReservationBytes = Math.ceil((1.5 * (maxBytes - empty)) / 8);
+	const page = { maxPages: 1, pagesScanned: 0 };
+	// After each launch that made room, FTS5 merges more of the search index at once.
+	const full = new DurableStorageBudget(db, { maxBytes, pageReservationBytes });
+	for (let n = 9; n <= 18; n++) {
+		full.reserve("next", page);
+		saveNext(n);
+		full.release("next");
+	}
+	full.deleteRun("run-14");
+
+	const budget = new DurableStorageBudget(db, {
+		maxBytes: full.usage().usedBytes + pageReservationBytes - 4 * PAGE_BYTES,
+		pageReservationBytes,
+	});
+	budget.reserve("next", page);
+	saveNext(19);
+	expect(finds("run-19")).toBe(true);
+});
+
 test("a full disk without room for a new search index still gives up the oldest run for a crawl", () => {
 	saveRun("older", "completed", { completedAt: "2026-01-01 00:00:00" });
 	saveRun("newer", "completed", { completedAt: "2026-02-01 00:00:00" });
@@ -203,34 +239,58 @@ function useDatabaseFile() {
 	return Object.assign(file, { databaseBytes, logBytes });
 }
 
-test("making room needs little disk space for a large search index and gives all of it back", () => {
+test("a refused crawl gives the disk back what the search for room took", () => {
 	using file = useDatabaseFile();
 	saveRun("removed", "completed", { words: 100_000 });
 	saveRun("large", "paused", { words: 200_000 });
 	storage.repos.crawlRuns.deleteRun("removed");
 	const { budget, reserve } = filledBudget();
-	const indexBytes = db
-		.query<{ bytes: number }, []>("SELECT SUM(LENGTH(block)) AS bytes FROM pages_fts_data")
-		.get()?.bytes;
-	// SQLite applies its log every 4 MiB. A lower number does the same for this smaller index.
-	db.run("PRAGMA wal_autocheckpoint = 50");
 	db.run("PRAGMA wal_checkpoint(TRUNCATE)");
 	const { usedBytes } = budget.usage();
 	const databaseBytes = file.databaseBytes();
-	let mostLogBytes = 0;
-	const run = db.run.bind(db);
-	using _watch = spyOn(db, "run").mockImplementation((...statement) => {
-		mostLogBytes = Math.max(mostLogBytes, file.logBytes());
-		return run(...statement);
-	});
 
 	expect(() => reserve(0.9)).toThrow(DurableStorageCapacityError);
 	expect(budget.usage().usedBytes).toBeLessThan(usedBytes);
 	expect(finds("large")).toBe(true);
-	expect(mostLogBytes).toBeGreaterThan(0);
-	expect(mostLogBytes).toBeLessThan((indexBytes ?? 0) / 2);
 	expect(file.logBytes()).toBe(0);
 	expect(file.databaseBytes()).toBe(databaseBytes);
+});
+
+test("a launch that the disk stops while it rewrites the search index makes no deletion larger", () => {
+	using file = useDatabaseFile();
+	// Two steps of the rewrite fit in the free pages. The next one has to write the whole list of
+	// places of the last word, which does not.
+	for (const [index, id] of ["first", "second", "third"].entries())
+		saveRun(id, "completed", {
+			completedAt: `2026-01-0${index + 1} 00:00:00`,
+			text: `${mixedText(16_000)}${" zz".repeat(150_000)}`,
+		});
+	db.run(`CREATE TABLE spare AS SELECT zeroblob(${90 * PAGE_BYTES}) AS bytes`);
+	db.run("DROP TABLE spare");
+	db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+	const copyPath = `${file.path}-copy`;
+	copyFileSync(file.path, copyPath);
+	using copy = createStorageFixture(copyPath);
+	const logOfDeletion = (from: Storage, path: string, id: string) => {
+		getTestDatabase(from).run("PRAGMA wal_checkpoint(TRUNCATE)");
+		from.repos.crawlRuns.deleteRun(id);
+		return statSync(`${path}-wal`).size;
+	};
+	const byHand = ["first", "second"].map((id) => logOfDeletion(copy, copyPath, id));
+
+	const { reserve } = filledBudget(1);
+	let logOfLaunch = 0;
+	const run = db.run.bind(db);
+	db.run = (...statement) => {
+		logOfLaunch = Math.max(logOfLaunch, file.logBytes());
+		return run(...statement);
+	};
+	{
+		using _disk = fillDisk(storage);
+		reserve(0.05);
+	}
+	expect(savedRuns()).toEqual(["second", "third"]);
+	expect([logOfLaunch, logOfDeletion(storage, file.path, "second")]).toEqual(byHand);
 });
 
 // The deletion of 60000 words leaves enough free pages to rewrite the index in place, that of 5000
