@@ -1,7 +1,8 @@
 import { Elysia, t } from "elysia";
+import { ApiErrorSchema } from "../../shared/contracts/http.js";
 import { API_PATHS } from "../../shared/contracts/index.js";
 import { MAX_SEARCH_QUERY_LENGTH, SearchResponseSchema } from "../../shared/contracts/search.js";
-import { ApiErrorSchema, optionalListLimitSchema } from "../contracts/http.js";
+import { optionalListLimitSchema } from "../contracts/http.js";
 import type { RouteServicesPlugin } from "./context.js";
 
 const DEFAULT_SEARCH_LIMIT = 20;

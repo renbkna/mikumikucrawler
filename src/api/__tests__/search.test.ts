@@ -74,13 +74,12 @@ describe("durable page search client", () => {
 		});
 	});
 
-	test("preserves the status on a bodyless search failure", async () => {
+	test("a failure without a body is reported as a failed search", async () => {
 		globalThis.fetch = mock(
 			async () => new Response(null, { status: 503 }),
 		) as unknown as typeof fetch;
 		await expect(searchStoredPages("crawl-1", "needle")).resolves.toEqual({
 			ok: false,
-			status: 503,
 			error: "Search failed",
 		});
 	});

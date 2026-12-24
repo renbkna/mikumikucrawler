@@ -317,11 +317,39 @@ describe("API client", () => {
 	];
 
 	test.each(requests)("a refused %s request keeps the status and the message", async (_, send) => {
-		respondWith(Response.json({ error: "Crawl not found" }, { status: 404 }));
-		expect(await send()).toStrictEqual({ ok: false, error: "Crawl not found", status: 404 });
+		for (const [status, body] of [
+			[404, { error: "Crawl not found" }],
+			[
+				422,
+				{ error: "Expected number", details: [{ path: "/limit", message: "Expected number" }] },
+			],
+			[503, { error: "Server is full", code: "RUNTIME_CAPACITY_REACHED" }],
+		] as const) {
+			respondWith(Response.json(body, { status }));
+			expect(await send()).toStrictEqual({ ok: false, error: body.error, status });
+		}
 	});
 
-	// A caller may only read an HTTP answer from `status`: a lost request can still have been accepted.
+	// A caller may only read an answer of the API from `status`: a request that got none can still have been accepted.
+	test.each(requests)(
+		"an error page in front of the API is no answer to a %s request",
+		async (_, send) => {
+			const type = (contentType: string) => ({ "Content-Type": contentType });
+			for (const page of [
+				new Response("404 page not found\n", { status: 404, headers: type("text/plain") }),
+				new Response("<h1>Bad Gateway</h1>", { status: 502, headers: type("text/html") }),
+				new Response("{oops", { status: 503, headers: type("application/json") }),
+				Response.json({ message: "no Route matched with those values" }, { status: 404 }),
+				Response.json({ error: { code: "429", message: "Slow down" } }, { status: 429 }),
+				Response.json({ code: 507, error: "Application failed to respond" }, { status: 507 }),
+				new Response(null, { status: 409 }),
+			]) {
+				respondWith(page);
+				expect(await send()).toStrictEqual({ ok: false, error: expect.any(String) });
+			}
+		},
+	);
+
 	describe.each(requests)(
 		"a %s request without a complete answer resolves to a failure without a status",
 		(_, send) => {
@@ -389,7 +417,6 @@ describe("API client", () => {
 		await expect(getPageContent("crawl-1", 42)).resolves.toEqual({
 			ok: false,
 			error: "Failed to load",
-			status: 503,
 		});
 	});
 
@@ -443,7 +470,6 @@ describe("API client", () => {
 		respondWith(new Response("offline", { status: 503 }));
 		await expect(downloadCrawlExport("example", "csv")).resolves.toEqual({
 			ok: false,
-			status: 503,
 			error: "Export failed (503)",
 		});
 	});

@@ -8,7 +8,12 @@ import type {
 	ResumableCrawlListResponse,
 } from "./crawl.js";
 import type { CrawlEventEnvelope } from "./events.js";
-import { type DeleteCrawlResponse, DeleteCrawlResponseSchema } from "./http.js";
+import {
+	type ApiError,
+	ApiErrorSchema,
+	type DeleteCrawlResponse,
+	DeleteCrawlResponseSchema,
+} from "./http.js";
 import type { CrawlPageDetails, PageContentResponse } from "./pageData.js";
 import {
 	CrawlCountersSchema,
@@ -55,6 +60,10 @@ export function isResumableCrawlListResponse(value: unknown): value is Resumable
 		check(ResumableCrawlListResponseSchema, value) &&
 		value.crawls.every(hasValidCrawlSummarySemantics)
 	);
+}
+
+export function isApiError(value: unknown): value is ApiError {
+	return check(ApiErrorSchema, value);
 }
 
 export function isDeleteCrawlResponse(value: unknown): value is DeleteCrawlResponse {

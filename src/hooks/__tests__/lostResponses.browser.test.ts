@@ -21,23 +21,25 @@ async function loseNextResponse(page: Page, path: string) {
 	);
 }
 
-/** Delivers the next matching request to the server, whose answer a proxy in front of it loses. */
-async function answerBadGateway(page: Page, path: string) {
+/** Delivers the next matching request to the server, whose answer a proxy in front of it replaces. */
+const answerFromProxy = (status: number) => async (page: Page, path: string) => {
 	await page.route(
 		path,
 		async (route) => {
 			await route.fetch();
-			await route.fulfill({ status: 502, contentType: "text/html", body: "Bad Gateway" });
+			await route.fulfill({ status, contentType: "text/html", body: "The server is away" });
 		},
 		{ times: 1 },
 	);
-}
+};
 
 const errors = "toasts.filter(({ type }) => type === 'error')";
 
 test.each([
 	["the connection breaks", loseNextResponse],
-	["a proxy answers for the server", answerBadGateway],
+	["a proxy answers 502", answerFromProxy(502)],
+	["a proxy answers 503", answerFromProxy(503)],
+	["a proxy answers 404", answerFromProxy(404)],
 ])("a resumed crawl is shown running when %s before the answer arrives", async (_, loseAnswer) => {
 	const finish = Promise.withResolvers<void>();
 	const routes = {
@@ -175,6 +177,32 @@ test("retrying a launch that never got an answer cannot start a second crawl", a
 		expect(storage.repos.crawlRuns.list({ limit: 10 }).map(({ id }) => id)).toEqual([
 			attempts[0] as string,
 		]);
+	});
+});
+
+test("a launch that a proxy answered cannot start a second crawl", async () => {
+	const finish = Promise.withResolvers<void>();
+	const routes = {
+		"/": async () => {
+			await finish.promise;
+			return sitePage("Home", "Saved page");
+		},
+	};
+	await withServedController(routes, async (page, { manager, storage }) => {
+		try {
+			await page.evaluate(`c.setCrawlOptions(${JSON.stringify(crawlOptions())})`);
+			await page.waitForFunction("c.target !== ''");
+			await answerFromProxy(404)(page, "**/api/crawls");
+			await answerFromProxy(404)(page, "**/snapshot");
+			expect(await page.evaluate("c.startCrawl()")).toBe("failed");
+			expect(manager.activeRuntimeCount).toBe(1);
+
+			expect(await page.evaluate("c.startCrawl()")).toBe("started");
+			const crawls = storage.repos.crawlRuns.list({ limit: 10 }).map(({ id }) => id);
+			expect(crawls).toEqual([await page.evaluate<string>("c.activeCrawlId")]);
+		} finally {
+			finish.resolve();
+		}
 	});
 });
 

@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Value } from "typebox/value";
+import { ApiErrorSchema } from "../../../shared/contracts/http.js";
 import type { CrawlOptions, CrawlStatus } from "../../../shared/contracts/index.js";
 import { type PageFixtureOverrides, persistPageFixture } from "../../__tests__/pageFixture.js";
 import {
@@ -12,7 +13,6 @@ import {
 import { createInMemoryStorage } from "../../__tests__/storageFixture.js";
 import { createApp } from "../../app.js";
 import type { RequestTransport } from "../../config/rateLimit.js";
-import { ApiErrorSchema } from "../../contracts/http.js";
 import type { HttpClient } from "../../outbound/HttpClient.js";
 import { CrawlManager } from "../../runtime/CrawlManager.js";
 import { EventStream } from "../../runtime/EventStream.js";

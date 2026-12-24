@@ -1,6 +1,6 @@
 import { InvalidCookie, NotFound, ParseError, ValidationError } from "elysia";
+import type { ApiError } from "../shared/contracts/http.js";
 import type { Logger } from "./config/logging.js";
-import type { ApiError } from "./contracts/http.js";
 import { getErrorMessage } from "./utils/helpers.js";
 
 export function handleAppError({

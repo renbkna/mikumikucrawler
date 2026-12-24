@@ -16,9 +16,8 @@ import {
 } from "../../shared/contracts/index.js";
 import { parseCrawlEventEnvelope } from "../../shared/contracts/validation.js";
 import { api, createCrawlEventSource, getCrawlExportUrl } from "./client";
-import { getApiErrorMessage } from "./errors";
 import { createRequestSignal } from "./requestLifetime";
-import { type ApiResult, mapApiResult, requestApi, settleRequest } from "./result";
+import { type ApiResult, mapApiResult, readFailure, requestApi, settleRequest } from "./result";
 
 const CRAWL_RESPONSE_MESSAGES = {
 	invalid: "Unexpected crawl response",
@@ -142,17 +141,8 @@ export function downloadCrawlExport(
 	return settleRequest(async () => {
 		const response = await fetch(getCrawlExportUrl(crawlId, format), { signal: signal ?? null });
 		if (!response.ok) {
-			let body: unknown;
-			try {
-				body = await response.json();
-			} catch {
-				// The status still identifies non-JSON failures.
-			}
-			return {
-				ok: false,
-				error: getApiErrorMessage(body, `Export failed (${response.status})`),
-				status: response.status,
-			};
+			const body: unknown = await response.json().catch(() => undefined);
+			return readFailure(response.status, body, `Export failed (${response.status})`);
 		}
 
 		const filename = response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1];

@@ -1,7 +1,7 @@
 import { Elysia, t } from "elysia";
+import { ApiErrorSchema } from "../../shared/contracts/http.js";
 import { API_PATHS, CRAWL_ROUTE_SEGMENTS } from "../../shared/contracts/index.js";
 import { CrawlIdParamsSchema } from "../../shared/contracts/schemas.js";
-import { ApiErrorSchema } from "../contracts/http.js";
 import { createCrawlEventStream } from "../plugins/sse.js";
 import type { RouteServicesPlugin } from "./context.js";
 

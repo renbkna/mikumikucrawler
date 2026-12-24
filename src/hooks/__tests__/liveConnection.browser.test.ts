@@ -137,6 +137,43 @@ test("a crawl that ends is never shown running without its connection", async ()
 	});
 });
 
+test("a proxy that answers for the server ends nothing, and the tab catches up after it", async () => {
+	const answer = Promise.withResolvers<void>();
+	const routes = {
+		"/": () => sitePage("Home", link("/next")),
+		"/next": async () => {
+			await answer.promise;
+			return sitePage("Next", "Saved page");
+		},
+	};
+	await withServedController(routes, async (page, { eventStream, storage }) => {
+		try {
+			const id = await startCrawl(page);
+			await page.waitForFunction("c.connectionState === 'connected' && c.storedPageCount === 1");
+			await page.clock.install();
+			await page.route("**/api/**", (route) =>
+				route.fulfill({ status: 404, contentType: "text/plain", body: "404 page not found\n" }),
+			);
+			eventStream.closeCrawl(id);
+			await page.waitForFunction("c.connectionState === 'disconnected' && toasts.length === 1");
+			await page.evaluate("c.exportCrawl(c.activeCrawlId, 'json')");
+			expect(await page.evaluate("[c.runPhase, c.canPause, c.canExport]")).toEqual([
+				"running",
+				true,
+				true,
+			]);
+
+			await page.unroute("**/api/**");
+			answer.resolve();
+			await settled(storage, id, "completed");
+			await page.clock.runFor(5_000);
+			await page.waitForFunction("c.runPhase === 'completed' && c.storedPageCount === 2");
+		} finally {
+			answer.resolve();
+		}
+	});
+});
+
 test("a crawl that disappears from the server ends in its tab", async () => {
 	const answer = Promise.withResolvers<void>();
 	const routes = {
