@@ -201,6 +201,11 @@ test("drawing new links leaves the main thread free and is limited to the newest
 		const beams = page.locator(".map-beam");
 		expect(await beams.count()).toBeGreaterThan(0);
 		expect(await beams.count()).toBeLessThanOrEqual(12);
+
+		await page.evaluate(() => {
+			for (const animation of document.getAnimations()) animation.finish();
+		});
+		await page.waitForFunction("!document.querySelector('.map-beam')");
 	});
 });
 

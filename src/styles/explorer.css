@@ -85,6 +85,7 @@
 }
 /* A link that is being drawn. It lies over its settled copy in .map-lines, which waits for it. */
 .map-beam {
+	display: none;
 	position: absolute;
 	transform-origin: 0 0;
 	opacity: 0;
@@ -455,6 +456,7 @@
 		animation: await-beam 1ms 546ms backwards;
 	}
 	.map-beam {
+		display: block;
 		animation: beam-fade 840ms ease-out;
 	}
 	.beam-head,
