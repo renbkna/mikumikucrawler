@@ -1,6 +1,7 @@
 import { ArrowUpRight, CornerDownRight, Info } from "lucide-react";
 import { memo, type RefObject, useMemo, useState } from "react";
 import type { CrawledPage, CrawlResult } from "../../shared/contracts";
+import { parseContentType } from "../../shared/documentKind";
 import { MAX_EXTRACTED_LINKS_PER_PAGE } from "../../shared/links";
 import { useFocusHandoff } from "../hooks/useFocusHandoff";
 import SourceView from "./SourceView";
@@ -179,6 +180,7 @@ const StoredPageInspector = memo(function StoredPageInspector({
 }) {
 	const { content, retry } = usePageContent(cache, crawlId, page.id, page.contentType);
 	const { wordCount, readingTime, language } = page.details ?? {};
+	const mediaType = page.contentType && parseContentType(page.contentType).mediaType;
 	const html = content.type === "loaded" ? content.document : null;
 	const active = html ? view : "source";
 	const handOver = useFocusHandoff(panel);
@@ -200,7 +202,7 @@ const StoredPageInspector = memo(function StoredPageInspector({
 			</div>
 			{result && <ResultDetails result={result} onSelect={onSelect} />}
 			<div className="meta">
-				{page.contentType?.split(";")[0] && <span>{page.contentType.split(";")[0]}</span>}
+				{mediaType && <span>{mediaType}</span>}
 				{wordCount !== undefined && <span>{wordCount} words</span>}
 				{readingTime !== undefined && <span>{readingTime} min</span>}
 				{language && <span>{language}</span>}

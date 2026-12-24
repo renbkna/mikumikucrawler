@@ -458,6 +458,13 @@ test("the inspector follows new pages, preserves pinning and keeps Reader, Links
 	});
 });
 
+test("a content type that the server sent twice is shown once", async () => {
+	await withBrowserProbe(probe, async (page) => {
+		await page.evaluate("append(1,'crawl','text/html, text/html')");
+		expect(await page.locator(".meta").innerText()).toBe("text/html");
+	});
+});
+
 test("an unavailable editor keeps the source, selection and other views usable", async () => {
 	await withBrowserProbe(
 		{
