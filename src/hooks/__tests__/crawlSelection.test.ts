@@ -150,6 +150,20 @@ test("a failed refresh keeps the last list, and removing one saved crawl leaves 
 	}
 });
 
+test("a shown crawl that can no longer be resumed leaves the saved list but stays on screen", () => {
+	const shown = active({
+		runPhase: "paused",
+		crawledPages: [page(1)],
+		storedPageCount: 1,
+		resumableSessions: { items: [paused], isLoading: false, error: null },
+	});
+	const { state } = reduce(shown, { type: "resumableSessionUnavailable", sessionId: paused.id });
+	expect(state).toEqual({
+		...shown,
+		resumableSessions: { items: [], isLoading: false, error: null },
+	});
+});
+
 test.each(["resume", "delete", "start"] as const)(
 	"%s stays pending until it is answered, whatever else the tab learns",
 	(kind) => {
