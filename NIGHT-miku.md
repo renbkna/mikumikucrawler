@@ -34,7 +34,7 @@ The full list is under "Done".
 | Live map, main-thread time for 200 pages     | 2.9 s            | 2.3 s                                               |
 | Live map, longest stall                      | 350–500 ms       | 83–117 ms                                           |
 | Rendered crawl, work per page in the server  | 40 ms            | 19 ms                                               |
-| Tests                                        | 1,023            | 1,720                                               |
+| Tests                                        | 1,023            | 1,740                                               |
 
 The look is the same: screenshots of 2.0.0 and now, on a phone and a wide window, differ only in a measured "2 ms" against "3 ms".
 
@@ -46,9 +46,9 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 - No Docker image was built here, and nothing was tried on macOS or Windows.
 - The rendered crawl is hardly faster: nearly all its time is Chromium.
 
-**Unfinished:** nothing on this branch. The branch `claude/miku-crawler-v2-solidity-74qm8h-unfinished-vismap` held one map change for a few minutes. It is finished and in here now, so you can delete that branch.
+**Unfinished:** nothing. The branch `claude/miku-crawler-v2-solidity-74qm8h-unfinished-vismap` held one map change for a while. It is finished and in here, so you can delete that branch.
 
-Not checked by a second agent yet: the time limits of rendered pages and the split of the renderer's tests. They pass all tests.
+The week's usage ran out at about 03:45 UTC and stopped the last reviewers. No second agent has checked the last changes to the link map, the time limits of rendered pages, the split of the renderer's tests, and the last six small fixes (page size, "1 word", the note under 200 pages, Export of a deleted crawl, keyboard focus after Stop music, templates). They pass all tests, and I read the six small fixes myself.
 
 **What is next:** see "Next". **What I need from you:** see "For you to decide". Each item has a recommendation, and none is urgent.
 
@@ -95,6 +95,7 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - A page that only quotes the crash message of Next.js is saved. Before, it counted as a crashed page.
 - A site whose robots.txt redirects to a forbidden address is crawled. The redirect itself is still refused.
 - An address typed while the settings are being saved stays.
+- A page with a lot of data in its scripts is no longer refused as too large while it is far below the limit.
 - Leftover downloads stop once a page is saved. Collapsed `<details>` are searchable.
 - Ctrl+C saves a running crawl while Chromium is open. Closing the terminal ends the server.
 
@@ -138,12 +139,15 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - The Reader can be reached and scrolled with the keyboard. It keeps right-to-left direction and language, and shows XHTML pages and web components.
 - Buttons keep the focus while the server works, and a second press does nothing. The focus no longer falls to nowhere when a view, a page or a dialog goes.
 - A screen reader hears what Saved crawls refuses, and "1 page saved" instead of "1 pages".
+- Export is taken back once the server no longer has the crawl. "Showing latest 200 pages" no longer appears under a complete list.
 - The settings stay usable at 400 % zoom. In high-contrast themes a pressed button looks pressed.
 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Running: six small faults that the writers found on the way, such as Export staying available for a deleted crawl, and a second look at the rendering time limits.
+2. Let a second agent check the changes named under "Unfinished" in the report.
+3. After a browser is lost in the middle of a crawl, an open tab learns it from Activity only, not from a notice.
+4. A request that a page's own script aborts keeps its place among the page's requests until its server answers. Read in the code, not reproduced.
 
 ## For you to decide
 
@@ -164,7 +168,6 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Known limits
 
 - Pages sent as XHTML lose text that scripts put into web components, as in 2.0.0. Such pages are rare.
-- Export stays available for a crawl that another tab deleted, and then says "Crawl not found".
 - After a server restart, the app can't tell whether an older crawl was rendered.
 - A page whose header is a web component and whose article arrives by timer alone can be saved without the article.
 - A script from a server that never answers costs a page 10 s. The page is then saved as it was sent.
