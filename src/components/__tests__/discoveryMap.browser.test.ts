@@ -107,3 +107,40 @@ test("log lines and counters arriving during a crawl leave the map alone", async
 		expect(await page.evaluate<number>("drawn")).toBeGreaterThan(0);
 	});
 });
+
+/** How much of the focused element the map shows, from 0 to 1. */
+const focusedShare = (page: Page) =>
+	page.evaluate(() => {
+		const node = document.activeElement?.getBoundingClientRect();
+		const view = document.querySelector(".map-viewport")?.getBoundingClientRect();
+		if (!node || !view) throw new Error("Missing map");
+		const width = Math.min(node.right, view.right) - Math.max(node.left, view.left);
+		const height = Math.min(node.bottom, view.bottom) - Math.max(node.top, view.top);
+		return (Math.max(0, width) * Math.max(0, height)) / (node.width * node.height);
+	});
+
+test("results arriving while another page is pinned keep the focused node in sight", async () => {
+	await withLiveMap(30, async (page) => {
+		await nodeFor(page, "").press("Enter");
+		await nodeFor(page, "p29").focus();
+		expect(await focusedShare(page)).toBeCloseTo(1, 1);
+
+		// Another column moves the pinned page, and a full row pushes the focused node down.
+		await page.evaluate("for (let i = 30; i < 60; i++) save('p' + i, '', 1)");
+		await nodeFor(page, "p59").waitFor();
+		expect(await nodeFor(page, "p29").evaluate((node) => node === document.activeElement)).toBe(
+			true,
+		);
+		expect(await focusedShare(page)).toBeCloseTo(1, 1);
+	});
+});
+
+test("a slow click selects the node under the pointer", async () => {
+	await withLiveMap(30, async (page) => {
+		await nodeFor(page, "").press("Enter");
+		const node = nodeFor(page, "p24");
+		await node.scrollIntoViewIfNeeded();
+		await node.click({ delay: 100 });
+		expect(await node.getAttribute("aria-pressed")).toBe("true");
+	});
+});

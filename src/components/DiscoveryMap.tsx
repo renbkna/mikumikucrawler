@@ -127,6 +127,15 @@ function Wings() {
 	));
 }
 
+const focusedAside = (map: HTMLElement) =>
+	map.querySelector<HTMLElement>('.map-node:focus:not([aria-pressed="true"])');
+
+/** The scroll offset nearest to the current one that shows a node and its focus ring. */
+function revealingOffset(offset: number, view: number, centre: number, extent: number) {
+	const reach = extent / 2 + 12;
+	return Math.min(centre - reach, Math.max(offset, centre + reach - view));
+}
+
 interface MapProps {
 	results: readonly CrawlResult[];
 	target: string;
@@ -184,9 +193,24 @@ export const DiscoveryMap = memo(function DiscoveryMap({
 	const route = new Set(trail.map((node) => node.result.url));
 	const x = active ? active.x * sx : width / 2;
 	const y = active ? active.y * sy : height / 2;
+	// The map follows the selection, except while the keyboard is on another node.
 	useLayoutEffect(() => {
-		viewport.current?.scrollTo({ left: x - size.width / 2, top: y - size.height / 2 });
+		const map = viewport.current;
+		if (map && !focusedAside(map))
+			map.scrollTo({ left: x - size.width / 2, top: y - size.height / 2 });
 	}, [x, y, size.width, size.height]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Every new layout can move the focused node.
+	useLayoutEffect(() => {
+		const map = viewport.current;
+		const node = map && focusedAside(map);
+		if (!node) return;
+		// The inline position is where the node goes, also while it still moves there.
+		const { left, top } = node.style;
+		map.scrollTo({
+			left: revealingOffset(map.scrollLeft, size.width, Number.parseFloat(left), node.offsetWidth),
+			top: revealingOffset(map.scrollTop, size.height, Number.parseFloat(top), node.offsetHeight),
+		});
+	}, [scene, sx, sy, size]);
 	return (
 		<div className="discovery">
 			{trail.length > 0 && (
