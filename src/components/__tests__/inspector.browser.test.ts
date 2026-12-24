@@ -372,13 +372,6 @@ test("ranked search refreshes preserve pins and Follow latest returns to the new
 
 test("the inspector follows new pages, preserves pinning and keeps Reader, Links and Source offline", async () => {
 	await withBrowserProbe(probe, async (page) => {
-		// The inspector takes its time before it reads the next page that it only follows.
-		await page.clock.install();
-		await page.clock.resume();
-		const follow = async (change: string) => {
-			await page.evaluate(change);
-			await page.clock.fastForward(2_000);
-		};
 		const requests: string[] = [];
 		await page.route("**/*", (route) => {
 			requests.push(route.request().url());
@@ -437,7 +430,7 @@ test("the inspector follows new pages, preserves pinning and keeps Reader, Links
 		await find.pressSequentially("Language menu");
 		await find.press("Enter");
 		await page.locator(".cm-searchMatch-selected").first().waitFor();
-		await follow("append(2)");
+		await page.evaluate("append(2)");
 		await page.waitForFunction("!!window.held");
 		await page.getByRole("button", { name: /Pages 2/ }).click();
 		await page.getByRole("button", { name: /Page 1/ }).click();
@@ -458,16 +451,15 @@ test("the inspector follows new pages, preserves pinning and keeps Reader, Links
 		await heading.waitFor();
 		expect(await page.evaluate("reads")).toEqual([1, 2]);
 		await page.getByRole("button", { name: "Follow latest" }).click();
-		await page.clock.fastForward(2_000);
 		await page.getByText("No source stored for this page.").waitFor();
-		await follow("items=[];append(1,'other')");
+		await page.evaluate("items=[];append(1,'other')");
 		await preview.getByText("Second crawl").waitFor();
 		expect(await page.evaluate("reads")).toEqual([1, 2, 3, 1]);
-		await follow("append(4,'other')");
+		await page.evaluate("append(4,'other')");
 		await page.getByRole("button", { name: "Copy source" }).click();
 		expect(await page.evaluate("copied")).toBe('{"saved":true}');
 		expect(await page.getByRole("button", { name: "Reader" }).count()).toBe(0);
-		await follow("append(6,'other',' APPLICATION/XHTML+XML ; charset=utf-8')");
+		await page.evaluate("append(6,'other',' APPLICATION/XHTML+XML ; charset=utf-8')");
 		await preview.getByText("Second crawl").waitFor();
 		expect(requests).toEqual([]);
 	});

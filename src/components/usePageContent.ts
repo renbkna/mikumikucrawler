@@ -1,5 +1,5 @@
 import { LRUCache } from "lru-cache";
-import { type RefObject, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { documentKind, isXhtml } from "../../shared/documentKind";
 import { getApiErrorMessage } from "../api/errors";
 import { getPageContent } from "../api/pages";
@@ -52,42 +52,17 @@ export function pageIdentity(crawlId: string, pageId: number) {
 	return `${crawlId}:${pageId}`;
 }
 
-// A fast crawl saves several pages a second. Reading each of them would soon use up the requests that
-// the server allows, and nobody could look at them.
-const FOLLOW_INTERVAL_MS = 2_000;
-
-/**
- * Reads a saved page: at once when the user chose it, and at a slow pace while the inspector only
- * follows the crawl. `lastFollowed` holds when it last read a page that it followed.
- */
 export function usePageContent(
 	cache: ReturnType<typeof createPageCache>,
 	crawlId: string,
 	pageId: number,
 	contentType: string | undefined,
-	following: boolean,
-	lastFollowed: RefObject<number>,
 ) {
 	const cacheKey = pageIdentity(crawlId, pageId);
 	const [content, setContent] = useState<Content>(() => cache.get(cacheKey) ?? { type: "loading" });
-	const [due, setDue] = useState(!following);
-	// Once due, a page stays due. So a request under way survives when the user pins or follows.
-	if (!due && !following) setDue(true);
 
 	useEffect(() => {
-		if (due || content.type !== "loading") return;
-		const timer = setTimeout(
-			() => {
-				lastFollowed.current = performance.now();
-				setDue(true);
-			},
-			Math.max(0, lastFollowed.current + FOLLOW_INTERVAL_MS - performance.now()),
-		);
-		return () => clearTimeout(timer);
-	}, [due, content.type, lastFollowed]);
-
-	useEffect(() => {
-		if (!due || content.type !== "loading") return;
+		if (content.type !== "loading") return;
 		const controller = new AbortController();
 		async function load() {
 			try {
@@ -107,6 +82,6 @@ export function usePageContent(
 		}
 		void load();
 		return () => controller.abort();
-	}, [cache, cacheKey, crawlId, pageId, contentType, content.type, due]);
+	}, [cache, cacheKey, crawlId, pageId, contentType, content.type]);
 	return { content, retry: () => setContent({ type: "loading" }) };
 }
