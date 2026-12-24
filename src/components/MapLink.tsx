@@ -1,4 +1,4 @@
-import { type CSSProperties, memo } from "react";
+import { type CSSProperties, memo, useState } from "react";
 
 /** A link between two places on the map, in pixels, and how it looks. */
 interface MapLinkProps {
@@ -40,6 +40,7 @@ export const MapLink = memo(function MapLink({
  * Draws a new link from the parent to the page. Everything here moves by transforms alone, so the
  * browser draws without the main thread, which a crawl keeps busy. The curve runs steadily across
  * and down. A window that grows with the tip therefore shows exactly the part it has passed.
+ * The beam is gone once its light has faded, and the settled link stays.
  */
 export const MapBeam = memo(function MapBeam({
 	fromX,
@@ -49,6 +50,8 @@ export const MapBeam = memo(function MapBeam({
 	depth,
 	active,
 }: MapLinkProps) {
+	const [faded, setFaded] = useState(false);
+	if (faded) return null;
 	const across = Math.abs(toX - fromX);
 	const down = toY - fromY;
 	const style = {
@@ -59,7 +62,14 @@ export const MapBeam = memo(function MapBeam({
 		"--down": `${down}px`,
 	} as CSSProperties;
 	return (
-		<div className="map-beam" data-active={active} style={style}>
+		<div
+			className="map-beam"
+			data-active={active}
+			style={style}
+			onAnimationEnd={(event) => {
+				if (event.target === event.currentTarget) setFaded(true);
+			}}
+		>
 			<div className="beam-head">
 				<div className="beam-window">
 					<svg aria-hidden="true">
