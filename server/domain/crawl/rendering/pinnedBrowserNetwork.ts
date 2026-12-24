@@ -42,6 +42,20 @@ function removeDatagramNetwork(): void {
 }
 
 /**
+ * Runs in the page before its scripts. Stylesheets are answered with an empty one, which matches no
+ * hash. Scripts that load the styles of a lazy part with a hash would give up the part.
+ */
+function ignoreStylesheetHashes(): void {
+	const integrity = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, "integrity");
+	Object.defineProperty(HTMLLinkElement.prototype, "integrity", {
+		...integrity,
+		set(this: HTMLLinkElement, hash: string) {
+			if (!this.relList.contains("stylesheet")) integrity?.set?.call(this, hash);
+		},
+	});
+}
+
+/**
  * The crawled page's frame that sent a request. Undefined for a pop-up: Playwright has no page
  * for its first request yet, and another page for the later ones.
  */
@@ -74,7 +88,7 @@ export async function configurePinnedBrowserPage(
 	const { httpClient, signal, lifetime } = options;
 	const context = page.context();
 	const mainFrame = page.mainFrame();
-	const steps = [removeDatagramNetwork, attachOpenShadowRoots];
+	const steps = [removeDatagramNetwork, ignoreStylesheetHashes, attachOpenShadowRoots];
 	await context.addInitScript({ content: steps.map((step) => `(${step})();`).join("\n") });
 	let { allowLocalhost } = options;
 	const subrequests = createDynamicSubrequestAdmission();

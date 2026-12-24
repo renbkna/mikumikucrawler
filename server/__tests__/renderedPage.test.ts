@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { page, redirect, renderOnce, SITE } from "./crawlFixture.js";
 
 // What a page may do while Chromium renders it, seen from the site and from the saved result.
@@ -107,12 +108,18 @@ test("an open event stream and a stalled advertisement do not withhold the page'
 
 test("a stylesheet counts as loaded without being downloaded, so a lazy part of an app mounts", async () => {
 	const { text, requested } = await renderOnce({
-		// Bundlers load the styles of a lazy part first, across origins too, and drop it on an error.
+		// Bundlers load the styles of a lazy part first, across origins and with hashes too, and drop
+		// it on an error.
 		"/": () =>
 			shell(
 				`<script>
 					const styles = ["/part.css", "https://cdn.test/part.css"].map((href) => {
-						const link = Object.assign(document.createElement("link"), { rel: "stylesheet", crossOrigin: "", href });
+						const link = Object.assign(document.createElement("link"), {
+							rel: "stylesheet",
+							crossOrigin: "",
+							integrity: "sha256-${createHash("sha256").update("p{color:teal}").digest("base64")}",
+							href,
+						});
 						document.head.append(link);
 						return new Promise((resolve, reject) => Object.assign(link, { onload: resolve, onerror: reject }));
 					});

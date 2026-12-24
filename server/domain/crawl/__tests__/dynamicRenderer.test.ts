@@ -362,6 +362,7 @@ describe("dynamic renderer network contract", () => {
 		await routedPage({ fetch: async () => new Response("unused") }, {}, { browser });
 		const realm = {
 			Element: class {},
+			HTMLLinkElement: class {},
 			RTCPeerConnection: class {},
 			webkitRTCPeerConnection: class {},
 			WebTransport: class {},
