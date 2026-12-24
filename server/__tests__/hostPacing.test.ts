@@ -187,8 +187,7 @@ test.serial(
 		]);
 		expect(crawl.results()).toHaveLength(4);
 		expect(crawl.messages.filter((message) => message.includes("Postponed"))).toEqual([
-			`[Crawler] Postponed: ${SITE}/a — site.test asked to wait 120s`,
-			`[Crawler] Postponed: ${SITE}/b — site.test asked to wait 120s`,
+			"[Crawler] Postponed: site.test asked to wait 120s",
 		]);
 
 		expect(await crawl.finish()).toMatchObject({ status: "completed" });
@@ -225,12 +224,18 @@ test.serial(
 // docs/configuration.md: backoff can increase the page delay, and requests to one hostname leave
 // in the order they became ready.
 test.serial.each([
-	["HTTP 403", 403, {}, [1400, 1800, 2200, 2600, 3000]],
-	["HTTP 503 without Retry-After", 503, {}, [2000, 3000, 4000, 5000, 6000]],
-	["HTTP 429 with Retry-After: 2", 429, { "retry-after": "2" }, [3000, 5000, 7000, 9000, 11_000]],
+	["HTTP 403", 403, {}, [1400, 1800, 2200, 2600, 3000], []],
+	["HTTP 503 without Retry-After", 503, {}, [2000, 3000, 4000, 5000, 6000], []],
+	[
+		"HTTP 429 with Retry-After: 2",
+		429,
+		{ "retry-after": "2" },
+		[3000, 5000, 7000, 9000, 11_000],
+		["[Crawler] Postponed: site.test asked to wait 2s"],
+	],
 ])(
 	"pages in line keep their place when the first one gets %s",
-	async (_, status, headers, left) => {
+	async (_, status, headers, left, told) => {
 		const [first, ...others] = ["/0", "/1", "/2", "/3", "/4", "/5"] as const;
 		await using crawl = startQueuedCrawl(
 			{
@@ -247,7 +252,7 @@ test.serial.each([
 			[1000, first],
 			...others.map((path, n): [number, string] => [left[n] ?? 0, path]),
 		]);
-		expect(crawl.messages.filter((message) => message.includes("Postponed"))).toEqual([]);
+		expect(crawl.messages.filter((message) => message.includes("Postponed"))).toEqual(told);
 	},
 );
 

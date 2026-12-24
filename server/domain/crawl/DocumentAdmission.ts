@@ -34,11 +34,8 @@ export interface PageAttempt extends Acquisition, Position {
 
 /** The turn of a request will not come soon. A page that ends with it goes back to the queue. */
 export class AttemptPostponed extends Error {
-	constructor(
-		message = "The page gave up its turn",
-		readonly availableAt?: number,
-	) {
-		super(message);
+	constructor(readonly availableAt?: number) {
+		super("The page gave up its turn");
 		this.name = "AttemptPostponed";
 	}
 }
@@ -259,13 +256,8 @@ export class DocumentAdmission {
 		if (state.stopSignal.aborted) throw new AttemptPostponed();
 		const closed = departure.type === "closed";
 		const waitMs = closed ? Math.max(departure.until - Date.now(), 0) : departure.waitMs;
-		if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host))) {
-			if (!closed) throw new AttemptPostponed();
-			throw new AttemptPostponed(
-				`${host} asked to wait ${Math.ceil(waitMs / 1000)}s`,
-				departure.until,
-			);
-		}
+		if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host)))
+			throw new AttemptPostponed(closed ? departure.until : undefined);
 		const wake = AbortSignal.any([signal, state.stopSignal]);
 		await attempt.deadline.suspend(() =>
 			sleep(waitMs, undefined, { signal: wake }).catch(() => undefined),
@@ -275,9 +267,6 @@ export class DocumentAdmission {
 
 	/** Cancels the whole attempt, because its transport may be waiting on more than this request. */
 	private end(attempt: PageAttempt, refusal: Refusal): Error {
-		if (refusal instanceof AttemptPostponed && refusal.availableAt !== undefined) {
-			this.deps.eventSink.log(`[Crawler] Postponed: ${attempt.item.url} — ${refusal.message}`);
-		}
 		attempt.deadline.cancel(refusal);
 		return refusal;
 	}

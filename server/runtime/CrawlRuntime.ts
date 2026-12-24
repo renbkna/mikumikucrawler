@@ -77,15 +77,19 @@ export class CrawlRuntime {
 					queueLength: this.queue.pendingCount,
 				}),
 		});
-		const hosts = new HostSchedule(options.crawlDelay, {
-			records: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
-			onChanged: (record) => this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
-			onLineCleared: () => this.wakeScheduler?.(),
-		});
 		const eventSink = {
 			log: (message: string, level: CrawlLogLevel = "info") =>
 				this.record.publish("crawl.log", { message, level }),
 		};
+		const hosts = new HostSchedule(options.crawlDelay, {
+			records: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
+			onChanged: (record) => this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
+			onClosed: (host, until) => {
+				const seconds = Math.ceil((until - Date.now()) / 1000);
+				eventSink.log(`[Crawler] Postponed: ${host} asked to wait ${seconds}s`);
+			},
+			onLineCleared: () => this.wakeScheduler?.(),
+		});
 		const fetchService = new FetchService({
 			onAcquisition: (mode, url) => eventSink.log(`[${mode}] ${url}`),
 			logger: deps.logger,

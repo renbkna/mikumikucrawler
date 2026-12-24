@@ -40,6 +40,8 @@ export interface HostRequest extends Disposable {
 interface HostScheduleOptions {
 	records?: readonly DomainStateRecord[];
 	onChanged?: (record: DomainStateRecord) => void;
+	/** The server asked for no requests before a deadline, later than any it gave before. */
+	onClosed?: (host: string, until: number) => void;
 	/** A line ended before or after its estimated time, so pages of its host may start again. */
 	onLineCleared?: () => void;
 }
@@ -54,13 +56,15 @@ export class HostSchedule {
 	private readonly clocks = new Map<string, HostClock>();
 	private readonly lines = new Map<string, Set<HostRequest>>();
 	private readonly onChanged: HostScheduleOptions["onChanged"];
+	private readonly onClosed: HostScheduleOptions["onClosed"];
 	private readonly onLineCleared: HostScheduleOptions["onLineCleared"];
 
 	constructor(
 		private readonly pageDelayMs: number,
-		{ records = [], onChanged, onLineCleared }: HostScheduleOptions = {},
+		{ records = [], onChanged, onClosed, onLineCleared }: HostScheduleOptions = {},
 	) {
 		this.onChanged = onChanged;
+		this.onClosed = onClosed;
 		this.onLineCleared = onLineCleared;
 		for (const { delayKey, delayMs, nextAllowedAt } of records) {
 			const savedDelayMs = requireDelay(delayMs);
@@ -113,7 +117,8 @@ export class HostSchedule {
 		const delayMs = requireDelay(
 			Math.min(Math.max(current, requested ?? current * 2), DOMAIN_DELAY_CONSTANTS.MAX_MS),
 		);
-		const closedUntil = rateLimited && retryAfterMs !== undefined ? now + retryAfterMs : 0;
+		// Zero asks for no wait, like a missing field.
+		const closedUntil = rateLimited && retryAfterMs ? now + retryAfterMs : 0;
 		this.update(host, { delayMs, startAt: Math.max(now + delayMs, closedUntil), closedUntil });
 	}
 
@@ -196,6 +201,7 @@ export class HostSchedule {
 			}),
 		);
 		this.clocks.set(host, next);
+		if (next.closedUntil > current.closedUntil) this.onClosed?.(host, next.closedUntil);
 	}
 }
 
