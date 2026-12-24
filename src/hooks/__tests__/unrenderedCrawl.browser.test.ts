@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import type { Page } from "playwright";
 import {
 	crawlOptions,
@@ -14,6 +14,7 @@ import { withServedController } from "./controllerFixture.js";
 
 const launch = spyOn(BrowserHost.prototype, "connect");
 afterEach(() => launch.mockReset());
+afterAll(() => launch.mockRestore());
 
 const refuse = () => launch.mockRejectedValue(new Error("No Chromium executable found"));
 const notices = "toasts.filter(({ message }) => message.includes('JavaScript'))";
