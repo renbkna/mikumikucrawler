@@ -58,7 +58,7 @@ The week's usage ran out at about 03:45 UTC and stopped the last reviewers. No s
 - Look, colours, wording and launched features stay. Databases of 2.0.0 stay readable, so `server/storage/schema.sql` stays byte-identical: startup compares it exactly.
 - Local fixtures only. One heavy run at a time. `bun run verify` passes before a part counts as done.
 - From 20:55 to 01:35 UTC the work was split, asked for by a second Claude session ("Miku visuals night"), not by you directly: it owns `src/App.tsx`, `src/components`, `src/styles`, `index.html`, `public/` and the pictures. I own `server/`, `shared/`, `src/api`, `src/hooks` and the crawl logic. That session has ended, so its files are mine again. Nothing of its branch `claude/miku-miku-crawler-visuals-ogjbq8` is in this one.
-- Stop at 10:30 UTC on 24 December: push, write the report.
+- You resumed the work at about 11:20 UTC on 24 December, without an end time.
 
 ## Done
 
@@ -95,6 +95,7 @@ Every fix has a test that failed before it. A second agent tried to refute nearl
 - A page that only quotes the crash message of Next.js is saved. Before, it counted as a crashed page.
 - A site whose robots.txt redirects to a forbidden address is crawled. The redirect itself is still refused.
 - An address typed while the settings are being saved stays.
+- A page that gives up a slow service after a while and shows a saved copy is saved. Before, the given-up requests kept its places and it was lost.
 - A page with a lot of data in its scripts is no longer refused as too large while it is far below the limit.
 - Leftover downloads stop once a page is saved. Collapsed `<details>` are searchable.
 - Ctrl+C saves a running crawl while Chromium is open. Closing the terminal ends the server.
@@ -147,7 +148,6 @@ Every fix has a test that failed before it. A second agent tried to refute nearl
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
 2. Let a second agent check the changes named under "Unfinished" in the report.
 3. After a browser is lost in the middle of a crawl, an open tab learns it from Activity only, not from a notice.
-4. A request that a page's own script aborts keeps its place among the page's requests until its server answers. Read in the code, not reproduced.
 
 ## For you to decide
 
