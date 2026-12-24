@@ -212,7 +212,10 @@ export class CrawlManager {
 				httpClient,
 				enabled: options.dynamic,
 				host: this.browserHost,
-				onUnavailable: () => this.rememberRendering(crawlId, false),
+				onUnavailable: (warning) => {
+					this.rememberRendering(crawlId, false);
+					runtime.log(warning, "warn");
+				},
 			}),
 			acquirePdfWork: this.pdfWorkBudget.acquire,
 			onSettled: releaseOwnership,

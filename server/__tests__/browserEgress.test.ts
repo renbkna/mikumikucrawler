@@ -53,7 +53,8 @@ test("a hostile page cannot make Chromium itself connect to a private address", 
 		},
 	});
 	try {
-		expect(await renderer.initialize()).toBeUndefined();
+		await renderer.initialize();
+		expect(renderer.isEnabled()).toBe(true);
 		await renderPage(renderer, "https://hostile.test/");
 	} finally {
 		await renderer.close();
@@ -96,7 +97,8 @@ test("a page and its workers find every WebSocket unreachable, and none leaves C
 		},
 	});
 	try {
-		expect(await renderer.initialize()).toBeUndefined();
+		await renderer.initialize();
+		expect(renderer.isEnabled()).toBe(true);
 		const attempt = await renderPage(renderer, "https://hostile.test/");
 		// 1006 is what a page gets for any server that can't be reached.
 		expect(attempt).toMatchObject({

@@ -71,7 +71,7 @@ export interface DocumentRenderer {
 }
 
 export interface CrawlRenderer extends DocumentRenderer {
-	/** Returns what to tell the user when the browser cannot start. */
-	initialize(signal?: AbortSignal): Promise<string | undefined>;
+	/** Starts the browser, so that the run can say from its beginning whether it renders. */
+	initialize(signal?: AbortSignal): Promise<void>;
 	close(): Promise<void>;
 }

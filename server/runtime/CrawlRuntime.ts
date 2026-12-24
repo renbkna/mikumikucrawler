@@ -77,21 +77,17 @@ export class CrawlRuntime {
 					queueLength: this.queue.pendingCount,
 				}),
 		});
-		const eventSink = {
-			log: (message: string, level: CrawlLogLevel = "info") =>
-				this.record.publish("crawl.log", { message, level }),
-		};
 		const hosts = new HostSchedule(options.crawlDelay, {
 			records: this.resume ? deps.repos.crawlDomainState.listByCrawlId(id) : [],
 			onChanged: (record) => this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
 			onClosed: (host, until) => {
 				const seconds = Math.ceil((until - Date.now()) / 1000);
-				eventSink.log(`[Crawler] Postponed: ${host} asked to wait ${seconds}s`);
+				this.log(`[Crawler] Postponed: ${host} asked to wait ${seconds}s`);
 			},
 			onLineCleared: () => this.wakeScheduler?.(),
 		});
 		const fetchService = new FetchService({
-			onAcquisition: (mode, url) => eventSink.log(`[${mode}] ${url}`),
+			onAcquisition: (mode, url) => this.log(`[${mode}] ${url}`),
 			logger: deps.logger,
 			httpClient: deps.httpClient,
 			dynamicRenderer: deps.dynamicRenderer,
@@ -116,7 +112,7 @@ export class CrawlRuntime {
 			queue: this.queue,
 			fetchService,
 			robotsService: deps.robotsService,
-			eventSink,
+			eventSink: this,
 			logger: deps.logger,
 			localSeedUrl: deps.localSeedUrl,
 		});
@@ -175,6 +171,11 @@ export class CrawlRuntime {
 	start(): Promise<void> {
 		this.runPromise ??= this.run();
 		return this.runPromise;
+	}
+
+	/** Adds a line to the live log of the run. */
+	log(message: string, level: CrawlLogLevel = "info"): void {
+		this.record.publish("crawl.log", { message, level });
 	}
 
 	waitUntilSettled(): Promise<void> {
@@ -276,11 +277,9 @@ export class CrawlRuntime {
 		await this.seedInitialQueue();
 		signal.throwIfAborted();
 		if (this.queue.pendingCount > 0) {
-			const warning = await raceAbort(this.deps.dynamicRenderer.initialize(signal), signal);
-			signal.throwIfAborted();
-			if (warning) this.record.publish("crawl.log", { message: warning, level: "warn" });
+			await raceAbort(this.deps.dynamicRenderer.initialize(signal), signal);
 		}
-		// A fallback notification can synchronously initiate shutdown.
+		// A subscriber can end the run as soon as it is told that the browser did not start.
 		signal.throwIfAborted();
 		this.stage = "crawling";
 		const { stop } = this.state;
@@ -298,7 +297,7 @@ export class CrawlRuntime {
 	private finalizeRequestedLifecycle(): boolean {
 		if (!this.isActive) return true;
 		if (this.state.stop?.intent === "pause") {
-			this.record.publish("crawl.log", { message: this.state.stop.reason, level: "info" });
+			this.log(this.state.stop.reason);
 			this.record.publishProgress();
 		}
 		// A subscriber can turn the pause into another stop during either notification.

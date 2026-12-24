@@ -1299,7 +1299,8 @@ describe("dynamic renderer network contract", () => {
 			host: new BrowserHost(silentLogger, launch, () => 0),
 		});
 		try {
-			expect(await renderer.initialize()).toBeUndefined();
+			await renderer.initialize();
+			expect(renderer.isEnabled()).toBe(true);
 			connected = false;
 			expect(await renderPage(renderer, "https://www.youtube.com/watch?v=test")).toEqual({
 				type: "staticFallback",
@@ -1339,7 +1340,7 @@ describe("dynamic renderer network contract", () => {
 		expect(launch).toHaveBeenCalledTimes(1);
 		pendingBrowser.resolve(browser);
 
-		expect(await Promise.all([first, second])).toEqual([undefined, undefined]);
+		await Promise.all([first, second]);
 		expect(renderer.isEnabled()).toBe(true);
 		expect(browser.newContext).toHaveBeenCalledTimes(1);
 		expect(closeContext).toHaveBeenCalledTimes(1);
@@ -1390,16 +1391,14 @@ describe("dynamic renderer network contract", () => {
 			});
 		const first = client(),
 			second = client();
-		expect(await Promise.all([first.initialize(), second.initialize()])).toEqual([
-			undefined,
-			undefined,
-		]);
+		await Promise.all([first.initialize(), second.initialize()]);
+		expect([first.isEnabled(), second.isEnabled()]).toEqual([true, true]);
 		expect(launch).toHaveBeenCalledTimes(1);
 		await first.close();
 		expect(close).not.toHaveBeenCalled();
 		bytes = Number.MAX_SAFE_INTEGER;
 		const blocked = client();
-		expect(await blocked.initialize()).toContain("static");
+		await blocked.initialize();
 		expect(blocked.isEnabled()).toBe(false);
 		const open = mock(async () => ({}) as Page);
 		await expect(host.withPage(undefined, open, async () => true)).rejects.toThrow(
@@ -1612,7 +1611,8 @@ async function routedRenderer(httpClient: HttpClient) {
 		),
 	});
 	try {
-		expect(await renderer.initialize()).toBeUndefined();
+		await renderer.initialize();
+		expect(renderer.isEnabled()).toBe(true);
 	} catch (error) {
 		await renderer.close();
 		throw error;
@@ -2132,7 +2132,7 @@ test.each([
 		} finally {
 			await renderer.close();
 		}
-		expect(await renderer.initialize()).toBeUndefined();
+		await renderer.initialize();
 		expect(renderer.isEnabled()).toBe(false);
 	},
 );

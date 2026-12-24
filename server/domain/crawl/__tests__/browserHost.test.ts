@@ -111,7 +111,7 @@ test("launch failure disables rendering for the rest of that crawl and releases 
 			},
 		},
 	});
-	expect(await renderer.initialize()).toContain("static");
+	await renderer.initialize();
 	expect(renderer.isEnabled()).toBe(false);
 	expect(await renderPage(renderer, "https://example.com/")).toEqual({
 		type: "staticFallback",
@@ -214,7 +214,7 @@ test("cancelling one renderer during a shared launch releases only its own lease
 			},
 		});
 	const disabled = create(false);
-	expect(await disabled.initialize()).toBeUndefined();
+	await disabled.initialize();
 	expect(disabled.isEnabled()).toBe(false);
 	expect(await renderPage(disabled, "https://example.com/")).toEqual({
 		type: "staticFallback",
@@ -229,7 +229,7 @@ test("cancelling one renderer during a shared launch releases only its own lease
 	abort.abort(new Error("first stopped"));
 	await expect(withdrawn).rejects.toThrow("first stopped");
 	gate.resolve(browser);
-	expect(await remaining).toBeUndefined();
+	await remaining;
 	expect(second.isEnabled()).toBe(true);
 	expect(first.isEnabled()).toBe(false);
 	expect(launch).toHaveBeenCalledTimes(1);
@@ -296,7 +296,8 @@ test("canceling a stalled page creation closes its context and leaves the shared
 	});
 	const controller = new AbortController();
 	try {
-		expect(await renderer.initialize()).toBeUndefined();
+		await renderer.initialize();
+		expect(renderer.isEnabled()).toBe(true);
 		fixture.closeContext.mockClear();
 		fixture.newPage.mockImplementationOnce(async () => {
 			started.resolve();
@@ -340,7 +341,8 @@ test("a relaunch that is refused turns rendering off at once and leaves no Chrom
 			},
 		},
 	});
-	expect(await renderer.initialize()).toBeUndefined();
+	await renderer.initialize();
+	expect(renderer.isEnabled()).toBe(true);
 
 	connected = false;
 	bytes = Number.MAX_SAFE_INTEGER;

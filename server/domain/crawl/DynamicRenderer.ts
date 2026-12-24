@@ -44,8 +44,11 @@ export interface DynamicRendererDependencies {
 	logger: Logger;
 	httpClient: HttpClient;
 	host: BrowserHost;
-	/** The browser did not start, or not again. The rest of the crawl goes on without rendering. */
-	onUnavailable?: () => void;
+	/**
+	 * The browser did not start, or not again, and the rest of the crawl goes on without rendering.
+	 * Called at most once, with what to tell the user.
+	 */
+	onUnavailable?: (warning: string) => void;
 }
 
 type RendererState =
@@ -59,7 +62,7 @@ export class DynamicRenderer implements CrawlRenderer {
 	private readonly logger: Logger;
 	private readonly httpClient: HttpClient;
 	private readonly host: BrowserHost;
-	private readonly onUnavailable: () => void;
+	private readonly onUnavailable: (warning: string) => void;
 	private state: RendererState;
 
 	constructor(deps: DynamicRendererDependencies) {
@@ -74,26 +77,29 @@ export class DynamicRenderer implements CrawlRenderer {
 		return this.state.phase !== "off";
 	}
 
-	async initialize(signal?: AbortSignal): Promise<string | undefined> {
-		if (!this.isEnabled()) return undefined;
+	async initialize(signal?: AbortSignal): Promise<void> {
+		if (!this.isEnabled()) return;
 		signal?.throwIfAborted();
 
 		using _closeOnAbort = onAbort(signal, () => void this.close());
 		try {
 			await this.connect(signal);
 			signal?.throwIfAborted();
-			return undefined;
 		} catch (err) {
 			signal?.throwIfAborted();
 			await this.goOnWithoutBrowser("launch", err);
-			return "Falling back to static crawling: dynamic renderer failed to start";
 		}
 	}
 
 	private async goOnWithoutBrowser(failed: "launch" | "relaunch", reason: unknown): Promise<void> {
-		await this.turnOff();
-		this.logger.warn(`Failed to ${failed} Playwright: ${getErrorMessage(reason)}`);
-		this.onUnavailable();
+		// Off already if another page found out first, or if the run has closed the renderer.
+		const isNews = this.isEnabled();
+		const released = this.turnOff();
+		if (isNews) {
+			this.logger.warn(`Failed to ${failed} Playwright: ${getErrorMessage(reason)}`);
+			this.onUnavailable("Falling back to static crawling: dynamic renderer failed to start");
+		}
+		await released;
 	}
 
 	/** Makes sure that an open renderer has a running browser, launched again if it went away. */
