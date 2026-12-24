@@ -2,7 +2,7 @@
 
 ## Report
 
-Version 2.0.0 crawls well on ordinary sites, but many things could end or falsify a crawl. About 150 commits on `claude/miku-crawler-v2-solidity-74qm8h` fix what I found. Look, wording and features are unchanged, and databases of 2.0.0 open as before.
+Version 2.0.0 crawls well on ordinary sites, but many things could end or falsify a crawl. About 300 commits on `claude/miku-crawler-v2-solidity-74qm8h` fix what I found. Look, wording and features are unchanged, and databases of 2.0.0 open as before.
 
 **What works now that didn't before, and how to try it**
 
@@ -36,7 +36,7 @@ The full list is under "Done".
 | Rendered crawl, work per page in the server  | 40 ms            | 19 ms                                               |
 | Tests                                        | 1,023            | 1,740                                               |
 
-The look is the same: screenshots of 2.0.0 and now, on a phone and a wide window, differ only in a measured "2 ms" against "3 ms".
+The look is the same: screenshots of 2.0.0 and now, on a phone and a wide window, differ only in a measured "2 ms" against "3 ms". One movement changed: see decision 15.
 
 New and old versions work together: the new frontend completes a crawl on a 2.0.0 server, and the old one on the new server. The demo's two halves can be deployed in any order.
 
@@ -62,7 +62,7 @@ The week's usage ran out at about 03:45 UTC and stopped the last reviewers. No s
 
 ## Done
 
-Every fix has a test that failed before it. A second agent tried to refute each lane, and what it found was fixed too.
+Every fix has a test that failed before it. A second agent tried to refute nearly all of it, and what it found was fixed too. The report names what was not checked.
 
 **Crawls that no longer break**
 
@@ -165,6 +165,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 12. **Closed web components** are read like open ones, because a visitor sees them as well.
 13. **Redirect loops** now fail at once with "Too many redirects". That wording is new. Before, they were retried and ended as "Document request failed".
 14. **The notice when the server can't render** now reaches every tab: "Tip: Try disabling JavaScript crawling in settings for better performance". It doesn't say what is wrong. I recommend "This server can't render JavaScript. Pages are saved as they were sent."
+15. **Faint lines on a large map** (more than 14 results) jump to their new place instead of gliding for 0.4 s. Nodes and the highlighted path still glide. If more than 12 pages arrive at once, only the newest 12 lines are drawn as beams. This is part of what removed the stalls. I recommend keeping it.
+
 ## Known limits
 
 - Pages sent as XHTML lose text that scripts put into web components, as in 2.0.0. Such pages are rare.
