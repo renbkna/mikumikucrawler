@@ -32,7 +32,9 @@ The full list is under "Done".
 | Memory of server and readers in a long crawl | 235–260 MB, flat | 250–270 MB, flat                                    |
 | Search for "the" in 200 large pages          | 913 ms           | 34 ms                                               |
 | Live map, main-thread time for 200 pages     | 4.3 s            | 3.3 s                                               |
-| Tests                                        | 1,023            | 1,650                                               |
+| Tests                                        | 1,023            | 1,680                                               |
+
+New and old versions work together: the new frontend completes a crawl on a 2.0.0 server, and the old one on the new server. The demo's two halves can be deployed in any order.
 
 **What failed or is not proved**
 
@@ -78,6 +80,9 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - Pages built from web components are saved with the text and links inside them. Before, rendering lost all of it.
 - Advertisement hosts that never answer no longer keep a page from loading its own scripts.
 - A page could write files of any size to the server's disk by starting made-up downloads. They are refused now.
+- A tab shows the end of a crawl at once. Before, it could show "Running" without a connection for a moment.
+- The notice that a server can't render reaches the tab. Before, it was sent before the tab listened.
+- Launching a crawl on a full disk deletes the oldest finished crawls or says that the disk is full. Exports survive a pause of the network.
 - Leftover downloads stop once a page is saved. Collapsed `<details>` are searchable.
 - Ctrl+C saves a running crawl while Chromium is open. Closing the terminal ends the server.
 
@@ -166,6 +171,21 @@ Being fixed now, in two lanes. This list is the work order.
 8. **Shorter paths.** When one shows up, "Found on" switches to the page of the shorter path, because the map draws a page below its source. I recommend keeping it.
 9. **A tab that is reloaded during a crawl** can't find that crawl again, because Saved crawls lists only paused and interrupted ones. The data stays in the database. I recommend remembering the shown crawl in the browser and reopening it. That is a new feature, so I left it.
 10. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
+11. **Limits I chose.** Reading a document may take 512 MiB, or 350 MiB on a machine of that size. A rendered page may have 20 requests open at once, 4 per site. A page may leave its document 10 times. Page contents can be read 400 times a minute, so that arrow keys work in the inspector. A stalled download is cut after two minutes, before after ten seconds. I recommend all of them.
+12. **Closed web components** are read like open ones, because a visitor sees them as well.
+13. **Redirect loops** are retried and end as "Document request failed". I recommend failing at once with "Too many redirects", which is a new wording.
+14. **The notice when the server can't render** now reaches every tab: "Tip: Try disabling JavaScript crawling in settings for better performance". It doesn't say what is wrong. I recommend "This server can't render JavaScript. Pages are saved as they were sent."
+## Known limits
+
+- A web page that redirects by script after it loaded can be lost when the page delay is 4 s or more.
+- Pages sent as XHTML lose text that scripts put into web components. Being fixed.
+- A page whose header is a web component and whose article arrives by timer alone can be saved without the article.
+- A script from a server that never answers costs a page 10 s. The page is then saved as it was sent.
+- Several `X-Robots-Tag` lines arrive joined into one, and such a line can be misread.
+- PDF pages that are mostly right-to-left are laid out from the left.
+- The database file can exceed `MAX_STORAGE_MB` slightly.
+- The benchmark's crawl and rendering scenarios need Linux.
+- On phones of 320 px a notice covers the map's zoom buttons while it is shown.
 
 ## Learned
 
