@@ -1,5 +1,5 @@
 import { ArrowUp, X } from "lucide-react";
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import type { CrawledPage, CrawlResult, SearchResult } from "../../shared/contracts";
 import { MAX_SEARCH_QUERY_LENGTH } from "../../shared/contracts/search";
 import { UI_LIMITS } from "../constants";
@@ -98,14 +98,19 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 		setPinned(null);
 		if (searching) onSearchChange("");
 	}
-	const select = (url: string) => {
-		setPinned(url);
-		if (searchQuery && !pages.some((page) => page.url === url && searching)) onSearchChange("");
-		if (matchMedia("(max-width: 800px)").matches) {
-			inspector.current?.focus();
-			inspector.current?.scrollIntoView({ block: "start" });
-		}
-	};
+	// The map and the inspector redraw when this changes, so it depends on nothing a live event brings.
+	const select = useCallback(
+		(url: string) => {
+			setPinned(url);
+			if (searchQuery && !(searching && searchResults.some((result) => result.url === url)))
+				onSearchChange("");
+			if (matchMedia("(max-width: 800px)").matches) {
+				inspector.current?.focus();
+				inspector.current?.scrollIntoView({ block: "start" });
+			}
+		},
+		[searchQuery, searching, searchResults, onSearchChange],
+	);
 	const emptyDetail =
 		!selected && finished
 			? (logs.find((log) => log.level === "error")?.message ??
@@ -135,7 +140,6 @@ export const CrawledPagesSection = memo(function CrawledPagesSection({
 				{tab === "Explorer" ? (
 					<DiscoveryMap
 						results={results}
-						pages={byUrl}
 						target={target}
 						selected={current?.url ?? selected?.url}
 						finished={finished}

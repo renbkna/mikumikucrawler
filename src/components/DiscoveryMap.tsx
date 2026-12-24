@@ -8,8 +8,8 @@ import {
 	Plus,
 	SkipForward,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CrawledPage, CrawlResult } from "../../shared/contracts";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CrawlResult } from "../../shared/contracts";
 import { type BadgeArt, heartArt, wingArt } from "./rootArt";
 
 export function redirected(result: CrawlResult) {
@@ -131,12 +131,17 @@ interface MapProps {
 	results: readonly CrawlResult[];
 	target: string;
 	selected: string | undefined;
-	pages: ReadonlyMap<string, CrawledPage>;
 	finished: boolean;
 	onSelect: (url: string) => void;
 }
 
-export function DiscoveryMap({ results, target, selected, pages, finished, onSelect }: MapProps) {
+export const DiscoveryMap = memo(function DiscoveryMap({
+	results,
+	target,
+	selected,
+	finished,
+	onSelect,
+}: MapProps) {
 	const scene = useMemo(() => layoutResults(results, target), [results, target]);
 	const [hint, setHint] = useState<string | null>(null);
 	useEffect(() => {
@@ -229,7 +234,6 @@ export function DiscoveryMap({ results, target, selected, pages, finished, onSel
 						const Icon = nodeIcon(result);
 						// Let CSS trim only the prefix so the domain ending or page identifier survives.
 						const tail = root ? Math.min(7, label.length - label.lastIndexOf(".") - 1) : 4;
-						const saved = pages.get(result.url);
 						return (
 							<button
 								key={result.url}
@@ -239,7 +243,6 @@ export function DiscoveryMap({ results, target, selected, pages, finished, onSel
 								data-outcome={result.outcome}
 								data-root={root}
 								data-path={route.has(result.url)}
-								data-page-id={saved?.id}
 								aria-label={`Inspect ${result.url} · ${result.outcome}`}
 								aria-pressed={selected === result.url}
 								data-hint={hint === result.url}
@@ -312,4 +315,4 @@ export function DiscoveryMap({ results, target, selected, pages, finished, onSel
 			</div>
 		</div>
 	);
-}
+});

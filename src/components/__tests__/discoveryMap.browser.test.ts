@@ -1,0 +1,109 @@
+import { expect, test } from "bun:test";
+import type { Page } from "playwright";
+import { withBrowserProbe } from "../../__tests__/browserFixture.js";
+import { compiledAppStyles } from "../../__tests__/compiledAppStyles";
+
+const entry = `
+import React from "react";
+import { createRoot } from "react-dom/client";
+import App from ${JSON.stringify(new URL("../../App.tsx", import.meta.url).pathname)};
+const site = "https://example.com/";
+const counters = { pagesScanned: 0, successCount: 0, failureCount: 0, skippedCount: 0,
+	linksFound: 0, mediaFiles: 0, totalDataKb: 0 };
+const queue = { activeRequests: 1, queueLength: 1, elapsedTime: 1, pagesPerSecond: 1 };
+// Drawing a result in the map or the inspector reads its outcome.
+window.drawn = 0;
+const counted = (result) => new Proxy(result, {
+	get(target, key) { if (key === "outcome") window.drawn++; return target[key]; },
+});
+window.emit = (type, payload) => window.handlers.onEvent({
+	type, payload, crawlId: window.run.id,
+	sequence: ++window.run.eventSequence, timestamp: "2026-01-01T00:00:00.000Z",
+});
+window.log = (message) => emit("crawl.log", { message, level: "info" });
+window.progress = (result) => {
+	if (result) counters.pagesScanned = ++counters.successCount;
+	emit("crawl.progress", { counters: { ...counters }, queue: { ...queue, elapsedTime: ++queue.elapsedTime },
+		stopReason: null, ...(result ? { result: counted(result) } : {}) });
+};
+// A saved page arrives as two events, exactly as the server sends them.
+window.save = (path, parent, depth) => {
+	const url = site + path;
+	emit("crawl.page", { id: counters.successCount + 1, url, title: url, domain: "example.com",
+		contentType: "text/html", details: {}, pageCount: counters.successCount + 1 });
+	progress({ url, parentUrl: parent === null ? null : site + parent, depth, outcome: "success",
+		statusCode: 200, redirectUrl: null, responseMs: 1, effectiveUrl: url, reason: null,
+		retries: 0, linksFound: 1 });
+};
+createRoot(document.getElementById("root")).render(React.createElement(App));
+`;
+
+const crawls = `
+export async function listResumableCrawls() { return { ok: true, data: [] }; }
+export async function createCrawl(id, options) {
+	window.run = { id, options, target: options.target, status: "running", stopReason: null, eventSequence: 0,
+		counters: { pagesScanned: 0, successCount: 0, failureCount: 0, skippedCount: 0,
+			linksFound: 0, mediaFiles: 0, totalDataKb: 0 } };
+	return { ok: true, data: structuredClone(run) };
+}
+export async function getCrawlRecoverySnapshot() {
+	return { ok: true, data: { crawl: { ...structuredClone(run), eventSequence: 0 }, pages: [], results: [], pageCount: 0 } };
+}
+export function subscribeToCrawlEvents(id, handlers) { window.handlers = handlers; return { close() {} }; }
+export function stopCrawl() {}
+export function resumeCrawl() {}
+export function deleteCrawl() {}
+export function downloadCrawlExport() {}
+`;
+
+const pages = `
+export async function getPageContent() { return { ok: true, data: { content: null, effectiveUrl: "https://example.com/" } }; }
+`;
+
+const nodeFor = (page: Page, path: string) =>
+	page.getByRole("button", { name: `Inspect https://example.com/${path} · success`, exact: true });
+
+/** Runs a live crawl of a home page and `children` pages below it. */
+function withLiveMap(children: number, run: (page: Page) => Promise<void>) {
+	return withBrowserProbe(
+		{
+			entry,
+			resolveDir: new URL("../..", import.meta.url).pathname,
+			replacements: [
+				{ filter: /\/src\/api\/crawls\.ts$/, contents: crawls },
+				{ filter: /\/src\/api\/pages\.ts$/, contents: pages },
+			],
+			ready: "!!document.querySelector('#target-url')",
+		},
+		async (page) => {
+			await page.emulateMedia({ reducedMotion: "reduce" });
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await page.addStyleTag({ content: compiledAppStyles });
+			await page.locator("#target-url").fill("example.com");
+			await page.getByRole("button", { name: /Quick launch/ }).click();
+			await page.waitForFunction("!!window.handlers");
+			await page.evaluate(
+				`save("", null, 0); for (let i = 0; i < ${children}; i++) save("p" + i, "", 1)`,
+			);
+			await page.locator(".map-node").nth(children).waitFor();
+			await run(page);
+		},
+	);
+}
+
+test("log lines and counters arriving during a crawl leave the map alone", async () => {
+	await withLiveMap(30, async (page) => {
+		const status = page.locator(".ticker");
+		await page.evaluate("log('Before')");
+		await status.getByText("Before").waitFor();
+		await page.evaluate(
+			"drawn = 0; for (let i = 0; i < 5; i++) { log('Line ' + i); progress(); } log('After')",
+		);
+		await status.getByText("After").waitFor();
+		expect(await page.evaluate("drawn")).toBe(0);
+
+		await page.evaluate("save('new', '', 1)");
+		await nodeFor(page, "new").waitFor();
+		expect(await page.evaluate<number>("drawn")).toBeGreaterThan(0);
+	});
+});
