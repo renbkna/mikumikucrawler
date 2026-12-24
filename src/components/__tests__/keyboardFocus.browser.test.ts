@@ -63,3 +63,21 @@ test("the inspector keeps the focus while the pages in it change", async () => {
 		expect(await focused(page), "the focus was elsewhere").toBe("Activity");
 	});
 });
+
+test("what the server refuses in Saved crawls is announced there", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await button(page, "Pause crawl").click();
+		await button(page, "Resume crawl").waitFor();
+		await button(page, "Saved crawls").click();
+		const dialog = page.getByRole("dialog");
+		const resume = button(page, /^Resume session/);
+		await resume.waitFor();
+		await page.evaluate("server.refuse='No room for this crawl'");
+		await resume.press("Enter");
+		await dialog.getByRole("alert").getByText("No room for this crawl").waitFor();
+		await page.evaluate("server.refuse='Database is busy'");
+		await button(page, "Refresh session list").click();
+		await dialog.getByRole("alert").getByText("Database is busy").waitFor();
+	});
+});

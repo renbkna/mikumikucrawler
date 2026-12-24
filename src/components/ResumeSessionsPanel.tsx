@@ -99,7 +99,10 @@ export function ResumeSessionsPanel({
 			<div className="space-y-3">
 				{/* Error state */}
 				{fetchError && (
-					<div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium">
+					<div
+						role="alert"
+						className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium"
+					>
 						{fetchError}
 					</div>
 				)}
