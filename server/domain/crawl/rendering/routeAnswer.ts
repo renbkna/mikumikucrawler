@@ -2,7 +2,7 @@ import { documentKind } from "../../../../shared/documentKind.js";
 import {
 	type HttpClient,
 	isOutboundPolicyError,
-	REDIRECT_STATUS_CODES,
+	redirectLocation,
 } from "../../../outbound/HttpClient.js";
 import { maxProcessableDocumentBytes } from "../../../processors/contentTypes.js";
 import { onAbort } from "../../../utils/abort.js";
@@ -184,10 +184,7 @@ async function decideAnswer(
 			: { authorize: authorizeSubrequest }),
 	});
 	const contentType = response.headers.get("content-type") ?? "";
-	const isBrowserRedirect =
-		document !== undefined &&
-		REDIRECT_STATUS_CODES.has(response.status) &&
-		response.headers.has("location");
+	const isBrowserRedirect = document !== undefined && redirectLocation(response) !== null;
 	if (!isBrowserRedirect) document?.onStatus(response.status);
 	const isDocument = request.resourceType() === "document";
 	const kind = isDocument ? documentKind(contentType) : null;

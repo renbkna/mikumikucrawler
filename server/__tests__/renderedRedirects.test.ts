@@ -94,6 +94,30 @@ test("the status and robots header of the destination decide, not the redirect",
 	expect(hidden.result).toMatchObject({ outcome: "skip", reason: "Page requested noindex" });
 });
 
+test("a redirect that names no address fails the page at once and ends its download", async () => {
+	let downloads = 0;
+	const { result, requested } = await renderOnce({
+		"/": () =>
+			new Response(
+				new ReadableStream({
+					start() {
+						downloads++;
+					},
+					cancel() {
+						downloads--;
+					},
+				}),
+				{ status: 302, headers: { location: "", "content-type": "text/html" } },
+			),
+	});
+	expect({ requested, downloads }).toEqual({ requested: ["/"], downloads: 0 });
+	expect(result).toMatchObject({
+		outcome: "failure",
+		statusCode: 302,
+		reason: "Server returned HTTP 302",
+	});
+});
+
 test("a redirect to a page with an unregistered success status is rendered", async () => {
 	const { result, text, requested } = await renderOnce({
 		"/": () => redirect("/fine"),

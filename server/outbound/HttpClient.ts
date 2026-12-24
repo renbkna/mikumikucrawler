@@ -12,7 +12,7 @@ import { SingleFlight } from "../utils/singleFlight.js";
 const RESOLUTION_TTL_MS = 5 * 60 * 1000;
 const RESOLUTION_CACHE_MAX_ENTRIES = 512;
 const MAX_REDIRECT_HOPS = 10;
-export const REDIRECT_STATUS_CODES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+const REDIRECT_STATUS_CODES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 const ORIGIN_BOUND_HEADERS = ["authorization", "proxy-authorization"];
 
 type DnsLookupRecord = { address: string; family: number };
@@ -212,7 +212,7 @@ export class PinnedHttpClient implements HttpClient {
 			for (const setCookie of response.headers.getSetCookie()) {
 				await cookies.setCookie(setCookie, url.href, { ignoreError: true });
 			}
-			const location = REDIRECT_STATUS_CODES.has(response.status) && redirectLocation(response);
+			const location = redirectLocation(response);
 			if (!location) return withEffectiveUrl(response, url.href);
 
 			await disposeResponseBody(response);
@@ -263,13 +263,17 @@ export class PinnedHttpClient implements HttpClient {
 }
 
 /**
- * The Location of a response. Servers that forget to escape it write its bytes as they are, mostly
- * UTF-8. Headers give one character for each byte, and browsers ask for exactly these bytes.
+ * Where a response redirects to. Null also for a redirect without an address, which browsers show
+ * like any other answer. Servers that forget to escape the address write its bytes as they are,
+ * mostly UTF-8. Headers give one character for each byte, and browsers ask for exactly these bytes.
  */
-function redirectLocation({ headers }: Response): string | undefined {
-	return headers
-		.get("location")
-		?.replace(/[\x80-\xff]/g, (byte) => `%${byte.charCodeAt(0).toString(16).toUpperCase()}`);
+export function redirectLocation({ status, headers }: Response): string | null {
+	const location = REDIRECT_STATUS_CODES.has(status) && headers.get("location");
+	if (!location) return null;
+	return location.replace(
+		/[\x80-\xff]/g,
+		(byte) => `%${byte.charCodeAt(0).toString(16).toUpperCase()}`,
+	);
 }
 
 /** The cookies of one request and its redirects, beginning with those that the caller sends. */
