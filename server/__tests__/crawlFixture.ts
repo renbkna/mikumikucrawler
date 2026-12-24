@@ -1,20 +1,25 @@
 import type { CrawlOptions } from "../../shared/contracts/index.js";
-import { PinnedHttpClient } from "../outbound/HttpClient.js";
+import { DefaultResolver, PinnedHttpClient } from "../outbound/HttpClient.js";
 import { CrawlManager } from "../runtime/CrawlManager.js";
 import { EventStream } from "../runtime/EventStream.js";
 import type { Storage } from "../storage/db.js";
-import { createCrawlOptionsFixture, silentLogger, waitFor } from "./runtimeFixture.js";
+import { raceAbort } from "../utils/abort.js";
+import { createCrawlOptionsFixture, silentLogger, unanswered, waitFor } from "./runtimeFixture.js";
 import { createInMemoryStorage } from "./storageFixture.js";
 
 /**
  * An in-process site for whole crawls: the real manager, runtime, pipeline, robots policy, pinned
- * HTTP client (redirects, headers) and SQLite storage. Only DNS and sockets are replaced, by a
- * public-address resolver and a routing fetch.
+ * HTTP client (redirects, headers) and SQLite storage. Only DNS and sockets are replaced: every
+ * name has the same public address, and a routing fetch answers there.
  */
 export const SITE = "https://site.test";
 const PUBLIC_ADDRESS = "93.184.216.34";
 
-export type SiteRoute = (request: { headers: Headers }) => Response | Promise<Response>;
+/** `signal` aborts when the crawler drops the connection. */
+export type SiteRoute = (request: {
+	headers: Headers;
+	signal: AbortSignal;
+}) => Response | Promise<Response>;
 /** Keys are paths on SITE, or absolute URLs for any other origin. */
 export type SiteRoutes = Record<string, SiteRoute>;
 
@@ -29,6 +34,16 @@ export const link = (path: string, rel = "") =>
 
 export const redirect = (location: string, status = 302) =>
 	new Response(null, { status, headers: { location } });
+
+/** A route that never answers, and how many requests wait there. */
+export function silentRoute() {
+	const waiting = { connections: 0 };
+	const route: SiteRoute = (request) => {
+		waiting.connections++;
+		return unanswered(request).finally(() => waiting.connections--);
+	};
+	return Object.assign(waiting, { route });
+}
 
 /** A redirect to a page whose body breaks off after its headers. */
 export const interruptedRoutes: SiteRoutes = {
@@ -45,8 +60,10 @@ export const interruptedRoutes: SiteRoutes = {
 };
 
 function createSiteClient(routes: SiteRoutes, requested: string[]) {
-	const resolver = { resolveHost: async () => [PUBLIC_ADDRESS] };
+	const resolver = new DefaultResolver(async () => [{ address: PUBLIC_ADDRESS, family: 4 }]);
 	return new PinnedHttpClient(resolver, async (pinnedUrl, init) => {
+		const { signal } = init;
+		if (!signal) throw new Error("The crawler sent a request that it cannot cancel");
 		const url = new URL(pinnedUrl);
 		const headers = new Headers(init.headers);
 		if (url.hostname !== PUBLIC_ADDRESS) throw new Error(`Unpinned request to ${url}`);
@@ -54,7 +71,9 @@ function createSiteClient(routes: SiteRoutes, requested: string[]) {
 		const path = url.pathname + url.search;
 		const key = origin === SITE ? path : origin + path;
 		requested.push(key);
-		return (await routes[key]?.({ headers })) ?? new Response("not found", { status: 404 });
+		const answer = (async () => routes[key]?.({ headers, signal }))();
+		// A real request fails when it is aborted, whatever the server still does.
+		return (await raceAbort(answer, signal)) ?? new Response("not found", { status: 404 });
 	});
 }
 
@@ -108,7 +127,9 @@ export async function renderOnce(routes: SiteRoutes, overrides: Partial<CrawlOpt
 			...overrides,
 		}),
 	);
-	await settled(storage, id, "completed", 25_000);
+	const run = await ended(scenario, id);
+	if (run?.status !== "completed")
+		throw new Error(`The crawl ended as ${run?.status}: ${run?.stopReason}`);
 	const [result] = storage.repos.crawlItems.listResults(id);
 	const [saved] = storage.repos.pages.iterateForExport(id);
 	const source = saved ? storage.repos.pages.getContentById(id, saved.id)?.content : null;
@@ -123,11 +144,14 @@ export function storedPaths(storage: Storage, crawlId: string): string[] {
 }
 
 /** The saved crawl once its runtime is gone, whatever status that left behind. */
-export async function ended({ manager }: Pick<Scenario, "manager">, crawlId: string) {
-	return waitFor(
-		() => manager.get(crawlId),
-		() => !manager.hasLiveRuntime(crawlId),
-	);
+export async function ended(
+	{ manager, eventStream }: Pick<Scenario, "manager" | "eventStream">,
+	crawlId: string,
+) {
+	// The live stream of a crawl closes as soon as nothing publishes to it any more.
+	if (manager.hasLiveRuntime(crawlId))
+		await new Promise<void>((gone) => eventStream.subscribe(crawlId, () => {}, gone));
+	return manager.get(crawlId);
 }
 
 export async function settled(storage: Storage, crawlId: string, status: string, timeoutMs = 5000) {

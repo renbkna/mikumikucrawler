@@ -20,10 +20,10 @@ let requested: string[] = [];
 const site = Bun.serve({
 	hostname: "127.0.0.1",
 	port: 0,
-	fetch: async ({ url, headers }) => {
-		const { pathname } = new URL(url);
+	fetch: async (request) => {
+		const { pathname } = new URL(request.url);
 		requested.push(pathname);
-		return (await routes[pathname]?.({ headers })) ?? new Response("not found", { status: 404 });
+		return (await routes[pathname]?.(request)) ?? new Response("not found", { status: 404 });
 	},
 });
 afterAll(() => site.stop(true));
