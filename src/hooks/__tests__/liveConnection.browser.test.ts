@@ -284,3 +284,24 @@ test("failed terminal gap recovery retries after the stream closes", async () =>
 		await page.waitForFunction("c.storedPageCount===1");
 	});
 }, 15000);
+
+test("an outage is reported once, however often the tab asks, and so is the next one", async () => {
+	await withController(async (page) => {
+		await startExample(page);
+		await page.evaluate("handlers.onOpen()");
+		await page.waitForFunction("c.connectionState === 'connected'");
+		await page.clock.install();
+		const reports =
+			"toasts.filter(({ message }) => message.startsWith('Could not refresh')).length";
+		for (const outage of [1, 2]) {
+			await page.evaluate(
+				"window.asked = snapshotCalls.length; window.failSnapshot = true; handlers.onError()",
+			);
+			while ((await page.evaluate<number>("snapshotCalls.length - asked")) < 4)
+				await page.clock.runFor(5_000);
+			expect(await page.evaluate(reports)).toBe(outage);
+			await page.evaluate("window.failSnapshot = false; handlers.onOpen()");
+			await page.waitForFunction("c.connectionState === 'connected'");
+		}
+	});
+}, 20_000);

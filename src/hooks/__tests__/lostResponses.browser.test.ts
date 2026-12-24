@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Page } from "playwright";
-import { crawlOptions, page as sitePage } from "../../../server/__tests__/crawlFixture.js";
+import { crawlOptions, settled, page as sitePage } from "../../../server/__tests__/crawlFixture.js";
 import {
 	pauseExample,
 	type Scenario,
@@ -21,9 +21,24 @@ async function loseNextResponse(page: Page, path: string) {
 	);
 }
 
+/** Delivers the next matching request to the server, whose answer a proxy in front of it loses. */
+async function answerBadGateway(page: Page, path: string) {
+	await page.route(
+		path,
+		async (route) => {
+			await route.fetch();
+			await route.fulfill({ status: 502, contentType: "text/html", body: "Bad Gateway" });
+		},
+		{ times: 1 },
+	);
+}
+
 const errors = "toasts.filter(({ type }) => type === 'error')";
 
-test("a resumed crawl is shown running when only the answer was lost", async () => {
+test.each([
+	["the connection breaks", loseNextResponse],
+	["a proxy answers for the server", answerBadGateway],
+])("a resumed crawl is shown running when %s before the answer arrives", async (_, loseAnswer) => {
 	const finish = Promise.withResolvers<void>();
 	const routes = {
 		"/": async () => {
@@ -38,7 +53,7 @@ test("a resumed crawl is shown running when only the answer was lost", async () 
 			stopReason: "Pause requested",
 			eventSequence: 0,
 		});
-		await loseNextResponse(page, "**/resume");
+		await loseAnswer(page, "**/resume");
 		try {
 			const resumed = await page.evaluate(`c.resumeCrawl(${JSON.stringify(id)})`);
 
@@ -160,6 +175,32 @@ test("retrying a launch that never got an answer cannot start a second crawl", a
 		expect(storage.repos.crawlRuns.list({ limit: 10 }).map(({ id }) => id)).toEqual([
 			attempts[0] as string,
 		]);
+	});
+});
+
+test("a launch whose crawl ended meanwhile stays the same launch until its result is read", async () => {
+	const routes = { "/": () => sitePage("Home", "Saved page") };
+	await withServedController(routes, async (page, { storage }) => {
+		await page.evaluate(`c.setCrawlOptions(${JSON.stringify(crawlOptions())})`);
+		await page.waitForFunction("c.target !== ''");
+		const attempts: string[] = [];
+		page.on("request", (request) => {
+			if (request.method() === "POST") attempts.push(request.postDataJSON().id);
+		});
+		const failSnapshots = (times: number) =>
+			page.route("**/snapshot", (route) => route.abort("connectionreset"), { times });
+		await loseNextResponse(page, "**/api/crawls");
+		await failSnapshots(1);
+		expect(await page.evaluate("c.startCrawl()")).toBe("failed");
+		await settled(storage, attempts[0] as string, "completed");
+
+		// The server answers with the ended crawl, but its result cannot be read yet.
+		await failSnapshots(1);
+		expect(await page.evaluate("c.startCrawl()")).toBe("failed");
+		expect(await page.evaluate("c.startCrawl()")).toBe("started");
+		await page.waitForFunction("c.runPhase === 'completed' && c.storedPageCount === 1");
+		expect(attempts).toEqual(Array.from({ length: 3 }, () => attempts[0] as string));
+		expect(storage.repos.crawlRuns.list({ limit: 10 })).toHaveLength(1);
 	});
 });
 
