@@ -1,6 +1,6 @@
 import { LRUCache } from "lru-cache";
 import { useEffect, useState } from "react";
-import { documentKind } from "../../shared/documentKind";
+import { documentKind, isXhtml } from "../../shared/documentKind";
 import { getApiErrorMessage } from "../api/errors";
 import { getPageContent } from "../api/pages";
 import { inspectHtml } from "./pageDocument";
@@ -36,7 +36,8 @@ function storedPage(source: string | null, effectiveUrl: string, contentType?: s
 		: source?.trimStart().startsWith("<");
 	if (!source || !html) return { type: "loaded", source, document: null };
 	try {
-		return { type: "loaded", source, document: inspectHtml(source, effectiveUrl) };
+		const xhtml = contentType !== undefined && isXhtml(contentType);
+		return { type: "loaded", source, document: inspectHtml(source, effectiveUrl, xhtml) };
 	} catch (error) {
 		return {
 			type: "loaded",

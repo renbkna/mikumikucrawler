@@ -1,5 +1,5 @@
 import type { CheerioAPI } from "cheerio";
-import { DRAWING_NOTES, hiddenInlineStyle } from "../../shared/reading.js";
+import { DRAWING_NOTES, declaresShadowRoot, hiddenInlineStyle } from "../../shared/reading.js";
 import { withoutLineBreakMarks } from "../../shared/text.js";
 
 // Pages can nest as deep as they are long, because an element that is never closed holds the rest
@@ -16,31 +16,19 @@ const BLOCK_ELEMENTS = new Set(
 	),
 );
 
-// Elements that can have a shadow root by the DOM standard, besides those with a hyphen in the name.
-const SHADOW_HOSTS = new Set(
-	"article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span".split(
-		" ",
-	),
-);
-
-function declaresShadowRoot(node: PageNode): node is PageElement {
-	return (
-		node.type === "tag" &&
-		node.name === "template" &&
-		// The HTML parser keeps the content apart in a fragment. In XHTML no template declares one.
-		node.children[0]?.type === "root" &&
-		/^(?:open|closed)$/i.test(node.attribs.shadowrootmode ?? "")
-	);
-}
-
 /**
  * The template that a browser turns into the shadow root of an element, and shows there. It leaves
  * every other one in the document, unseen.
  */
 function shadowRootOf({ name, children }: PageElement): PageElement | undefined {
-	return SHADOW_HOSTS.has(name) || name.includes("-")
-		? children.find(declaresShadowRoot)
-		: undefined;
+	return children.find(
+		(node): node is PageElement =>
+			node.type === "tag" &&
+			node.name === "template" &&
+			// The HTML parser keeps the content apart in a fragment. In XHTML no template declares one.
+			node.children[0]?.type === "root" &&
+			declaresShadowRoot(name, node.attribs.shadowrootmode),
+	);
 }
 
 /** The text that a node holds itself. */

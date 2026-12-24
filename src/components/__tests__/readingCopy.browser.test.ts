@@ -1,0 +1,115 @@
+import { expect, test } from "bun:test";
+import { load } from "cheerio";
+import type { Page } from "playwright";
+import {
+	shadow,
+	shadowRootPages,
+	unseenTemplates,
+} from "../../../server/processors/__tests__/shadowRootPages";
+import { processLinks } from "../../../server/processors/extractionUtils";
+import type { DocumentLink } from "../../../shared/links";
+import { withBrowserProbe } from "../../__tests__/browserFixture.js";
+
+// The Reader and the Links of the inspector, made from the saved source of one page.
+const ADDRESS = "https://example.com/docs/";
+const probe = {
+	entry: `
+		import {inspectHtml} from ${JSON.stringify(new URL("../pageDocument.ts", import.meta.url).pathname)};
+		window.inspect=(source,xhtml=false)=>inspectHtml(source,${JSON.stringify(ADDRESS)},xhtml);
+		window.show=async(source,xhtml)=>{
+			const frame=document.createElement("iframe");
+			frame.srcdoc=inspect(source,xhtml).reader;
+			const loaded=new Promise(resolve=>frame.onload=resolve);
+			document.getElementById("root").replaceChildren(frame);
+			await loaded;
+		};
+	`,
+	resolveDir: import.meta.dir,
+	ready: "!!window.inspect",
+};
+
+/** Shows the reading copy of a page and returns its text on one line. */
+async function readerText(page: Page, source: string, xhtml = false) {
+	await page.evaluate(`show(${JSON.stringify(source)},${xhtml})`);
+	const text = await page.frameLocator("iframe").locator("body").innerText();
+	return text.replace(/\s+/g, " ").trim();
+}
+
+const linksOf = (page: Page, source: string, xhtml = false) =>
+	page.evaluate<DocumentLink[]>(`inspect(${JSON.stringify(source)},${xhtml}).links`);
+
+test("the reading copy keeps the direction and the language that the page gives its text", async () => {
+	await withBrowserProbe(probe, async (page) => {
+		const text = page.frameLocator("iframe").locator("p");
+		for (const source of [
+			'<html dir="rtl" lang="ar"><body><p>مرحبا</p></body></html>',
+			'<html><body dir="rtl" lang="ar"><main><p>مرحبا</p></main></body></html>',
+			'<html dir="ltr" lang="en"><body><div dir="rtl" lang="ar"><main><p>مرحبا</p></main></div></body></html>',
+			'<main dir="rtl" lang="ar"><p>مرحبا</p></main>',
+		]) {
+			await page.evaluate(`show(${JSON.stringify(source)})`);
+			expect(
+				await text.evaluate((p) => [getComputedStyle(p).direction, p.matches(":lang(ar)")]),
+				source,
+			).toEqual(["rtl", true]);
+		}
+		// The page writes this value, so it must stay a value.
+		const hostile = `<html lang='"><h1>Injected</h1>'><body><p>Text</p></body></html>`;
+		expect(await readerText(page, hostile)).toBe("Text");
+	});
+});
+
+test("a page that its author hides until a script has run can be read", async () => {
+	await withBrowserProbe(probe, async (page) => {
+		expect(await readerText(page, '<body style="opacity:0" hidden><p>Text</p></body>')).toBe(
+			"Text",
+		);
+	});
+});
+
+test("an XHTML page is read by the rules of XML", async () => {
+	const xhtml = (head: string, body: string) =>
+		`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Manual</title>${head}</head><body>${body}</body></html>`;
+	const manual = xhtml(
+		'<script src="/menu.js"/>',
+		`<p>Start with <a href="chapter">chapter one</a></p><![CDATA[a < b <img src="x"/> ]]><x-a>${shadow("<p>Row</p>")}<p>End</p></x-a>`,
+	);
+	await withBrowserProbe(probe, async (page) => {
+		expect(await readerText(page, manual, true)).toBe(
+			'Start with chapter one a < b <img src="x"/> End',
+		);
+		expect(await linksOf(page, manual, true)).toEqual([
+			{ url: `${ADDRESS}chapter`, nofollow: false },
+		]);
+		const broken = xhtml("", '<p>First<br><a href="chapter">chapter one</a></p><p>Last</p>');
+		expect(await readerText(page, broken, true)).toBe("First chapter one Last");
+		expect(await linksOf(page, broken, true)).toHaveLength(1);
+	});
+});
+
+test("the reading copy shows shadow roots as the browser and the crawler read them", async () => {
+	await withBrowserProbe(probe, async (page) => {
+		for (const [name, markup, text] of shadowRootPages)
+			expect(await readerText(page, markup), name).toBe(text);
+		for (const [where, markup] of unseenTemplates)
+			expect(await readerText(page, markup), where).toBe("Text");
+		const nested = `<x-a>${shadow(`${shadow("<p>Row</p>")}<main><x-b>${shadow("<p>Inner</p><slot></slot>")}<x-c>${shadow("<slot></slot>")}Deep</x-c></x-b><slot></slot></main>`)}<x-d>${shadow("<p>Own</p>")}</x-d></x-a>`;
+		expect(await readerText(page, nested)).toBe("Inner Deep Own");
+	});
+});
+
+test("Links has the anchors that the crawler follows out of shadow roots", async () => {
+	const a = (name: string) => `<a href="${name}">${name}</a>`;
+	const source = `${a("before")}<x-a>${shadow(`${a("root")}<x-b>${shadow(a("inner"))}</x-b><template>${a("inert")}</template>`)}${a("unslotted")}</x-a><template>${a("kept")}</template>${a("after")}`;
+	await withBrowserProbe(probe, async (page) => {
+		const links = await linksOf(page, source);
+		expect(links.map(({ url }) => url.replace(ADDRESS, ""))).toEqual([
+			"before",
+			"root",
+			"inner",
+			"unslotted",
+			"after",
+		]);
+		expect(links).toEqual(processLinks(load(source), ADDRESS));
+	});
+});

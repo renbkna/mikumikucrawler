@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { documentLinks, resolveDocumentBase } from "../../shared/links";
-import { hiddenInlineStyle, INACTIVE_CONTENT } from "../../shared/reading";
+import { declaresShadowRoot, hiddenInlineStyle, INACTIVE_CONTENT } from "../../shared/reading";
 import { normalizeCanonicalHttpUrl } from "../../shared/url";
 
 // Keep the reading copy in an opaque sandbox. Only our typography and embedded
@@ -16,7 +16,7 @@ h1,h2{font-size:clamp(1.35rem,3.8vw,1.8rem)}
 h2{border-top:1px solid #e1ccda;padding-top:.85em}
 h3,h4,h5,h6{font-size:1.13rem;color:#006960}
 p,li,blockquote{margin:.4em 0 .85em}
-blockquote{border-left:4px solid #53efdc;padding-left:1rem}
+blockquote{border-inline-start:4px solid #53efdc;padding-inline-start:1rem}
 pre,code{font: .9em/1.55 ui-monospace,monospace;background:#ffeeef;border-radius:.35rem}
 pre{white-space:pre-wrap;padding:1em}
 img{max-width:100%;height:auto}
@@ -27,8 +27,79 @@ h2.first{border:0;padding:0;margin-top:0}body > :first-child{margin-top:0}
 @media(max-width:500px){body{padding:1rem .15rem;font-size:.95rem}}
 </style>`;
 
-function reader(fragment: DocumentFragment) {
-	fragment
+/** Reads a saved page without running or loading anything of it. */
+function parsePage(source: string, xhtml: boolean): Document {
+	const parser = new DOMParser();
+	if (xhtml) {
+		const page = parser.parseFromString(source, "application/xhtml+xml");
+		// Browsers refuse a page that breaks the syntax of XML. The HTML parser still finds its text.
+		if (page.body && !page.querySelector("parsererror")) {
+			// A CDATA section would be a comment in the reading copy, which is HTML.
+			const sections = page.createTreeWalker(page, NodeFilter.SHOW_CDATA_SECTION);
+			const texts: Node[] = [];
+			while (sections.nextNode()) texts.push(sections.currentNode);
+			for (const text of texts) text.parentNode?.replaceChild(new Text(text.nodeValue ?? ""), text);
+			// In XHTML no template declares a shadow root.
+			for (const template of page.querySelectorAll("template")) template.remove();
+			return page;
+		}
+	}
+	return parser.parseFromString(source, "text/html");
+}
+
+/** The elements inside `root` that have a shadow root in a browser, with the template it comes from. */
+function shadowRootsInside(root: ParentNode): Map<Element, HTMLTemplateElement> {
+	const shadowRoots = new Map<Element, HTMLTemplateElement>();
+	for (const template of root.querySelectorAll("template")) {
+		const host = template.parentElement;
+		if (
+			host &&
+			!shadowRoots.has(host) &&
+			declaresShadowRoot(host.localName, template.getAttribute("shadowrootmode"))
+		)
+			shadowRoots.set(host, template);
+	}
+	return shadowRoots;
+}
+
+/** The anchors of a page and of its shadow roots in document order, as the crawler reads them. */
+function anchorsInside(root: ParentNode): Element[] {
+	const shadowRoots = new Set<Element>(shadowRootsInside(root).values());
+	return Array.from(root.querySelectorAll("a[href],template")).flatMap((element) => {
+		if (!(element instanceof HTMLTemplateElement)) return element;
+		return shadowRoots.has(element) ? anchorsInside(element.content) : [];
+	});
+}
+
+/** Makes the page hold what a browser shows: shadow roots, with the children that fill their slots. */
+function showShadowRoots(root: ParentNode) {
+	for (const [host, template] of shadowRootsInside(root)) {
+		// A child of another host is shown already, together with the root around it.
+		if (template.parentElement !== host) continue;
+		template.remove();
+		const { content } = template;
+		const own = Array.from(host.childNodes).filter(
+			(node) => node instanceof Element || node instanceof Text,
+		);
+		const filling = Map.groupBy(own, (node) =>
+			node instanceof Element ? (node.getAttribute("slot") ?? "") : "",
+		);
+		for (const slot of content.querySelectorAll("slot")) {
+			const name = slot.getAttribute("name") ?? "";
+			const nodes = filling.get(name);
+			if (!nodes) continue;
+			slot.replaceChildren();
+			for (const node of nodes) slot.append(node);
+			// Another slot of this name shows its default.
+			filling.delete(name);
+		}
+		showShadowRoots(content);
+		host.replaceChildren(content);
+	}
+}
+
+function reader({ body }: Document) {
+	body
 		.querySelectorAll(
 			INACTIVE_CONTENT +
 				",nav,aside,footer,button,select,iframe,object,embed,[role=navigation],[role=banner],[role=search],[role=contentinfo]",
@@ -36,17 +107,17 @@ function reader(fragment: DocumentFragment) {
 		.forEach((node) => {
 			node.remove();
 		});
-	for (const element of fragment.querySelectorAll("[style]"))
+	for (const element of body.querySelectorAll("[style]"))
 		if (hiddenInlineStyle(element.getAttribute("style") ?? "")) element.remove();
-	const articles = fragment.querySelectorAll("article");
+	const articles = body.querySelectorAll("article");
 	const main =
-		fragment.querySelector("main,[role=main]") ?? (articles.length === 1 ? articles[0] : null);
-	const content = main?.textContent.trim() ? main : fragment;
+		body.querySelector("main,[role=main]") ?? (articles.length === 1 ? articles[0] : null);
+	const content = main?.textContent.trim() ? main : body;
 	for (const image of content.querySelectorAll("img")) {
 		if (!/^data:image\//i.test(image.getAttribute("src") ?? "")) image.replaceWith(image.alt);
 	}
 	const clean = DOMPurify.sanitize(content, {
-		RETURN_DOM: true,
+		RETURN_DOM_FRAGMENT: true,
 		ALLOWED_TAGS:
 			"main article section header div p h1 h2 h3 h4 h5 h6 blockquote br hr ol ul li dl dt dd figure figcaption img table thead tbody tfoot tr th td caption pre code kbd strong b i em u small s sup sub mark time details summary".split(
 				" ",
@@ -58,29 +129,32 @@ function reader(fragment: DocumentFragment) {
 	if (!clean) throw new Error("Cannot prepare a reading copy of this page.");
 	const first = clean.querySelector("h1,h2,h3,p,pre,table,ul,ol");
 	if (first?.localName === "h2") first.classList.add("first");
-	return clean.textContent?.trim() || clean.querySelector("img")
-		? readerHead + clean.innerHTML
-		: null;
+	if (!clean.textContent?.trim() && !clean.querySelector("img")) return null;
+	const copy = new DOMParser().parseFromString(readerHead, "text/html");
+	// The content can inherit them from any element around it.
+	for (const name of ["dir", "lang"]) {
+		const inherited = content.closest(`[${name}]`)?.getAttribute(name);
+		if (inherited) copy.documentElement.setAttribute(name, inherited);
+	}
+	copy.body.append(clean);
+	return `<!doctype html>${copy.documentElement.outerHTML}`;
 }
 
-export function inspectHtml(source: string, effectiveUrl: string) {
+export function inspectHtml(source: string, effectiveUrl: string, xhtml: boolean) {
 	// A base element changes link resolution, never the document's own origin.
 	const documentUrl = normalizeCanonicalHttpUrl(effectiveUrl);
 	if ("error" in documentUrl) throw new Error(documentUrl.error);
 	const origin = new URL(documentUrl.url).origin;
-	// Template contents are inert, including relative URLs. Read links before
-	// removing site navigation from the reading copy.
-	const template = document.createElement("template");
-	template.innerHTML = source;
-	const fragment = template.content;
+	const page = parsePage(source, xhtml);
 	const base = resolveDocumentBase(
 		effectiveUrl,
-		fragment.querySelector("base[href]")?.getAttribute("href"),
+		page.querySelector("base[href]")?.getAttribute("href"),
 	);
-	const { links, truncated } = documentLinks(
-		fragment.querySelectorAll("a[href]"),
-		base,
-		(el, key) => el.getAttribute(key),
+	// Read links before removing site navigation from the reading copy, and before shadow roots
+	// replace the children that they don't show.
+	const { links, truncated } = documentLinks(anchorsInside(page), base, (el, key) =>
+		el.getAttribute(key),
 	);
-	return { origin, reader: reader(fragment), links, truncated };
+	showShadowRoots(page);
+	return { origin, reader: reader(page), links, truncated };
 }

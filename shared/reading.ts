@@ -22,3 +22,15 @@ export function hiddenInlineStyle(style: string): boolean {
 		style,
 	);
 }
+
+// Elements that can have a shadow root by the DOM standard, besides those with a hyphen in the name.
+const SHADOW_HOSTS = new Set(
+	"article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span".split(
+		" ",
+	),
+);
+
+/** Whether a template with this `shadowrootmode` is the shadow root of the element that holds it. */
+export function declaresShadowRoot(host: string, mode: string | null | undefined): boolean {
+	return (SHADOW_HOSTS.has(host) || host.includes("-")) && /^(?:open|closed)$/i.test(mode ?? "");
+}

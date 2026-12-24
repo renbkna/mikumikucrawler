@@ -23,7 +23,7 @@ the inspector follows the newest saved page. select a page in **Pages** to pin i
 even if it later drops out of the search results. **Follow latest** clears the search and returns to the newest page.
 
 - **Reader** displays saved HTML offline with embedded images, without site scripts or external styles.
-- **Links** filters internal and external links. **Captured** marks URLs in the crawl’s page list. the inspector reads the first 1,000 anchors with an `href` outside inert templates. it resolves relative links against the final URL after redirects and any document base.
+- **Links** filters internal and external links. **Captured** marks URLs in the crawl’s page list. the inspector reads the first 1,000 anchors with an `href`, those in declarative shadow roots included. it leaves out every other template. it resolves relative links against the final URL after redirects and any document base.
 - **Source** lets you search and copy saved HTML or JSON. **Find** searches just the open source. if the editor can't load, plain text and copying still work.
 
 **Open original** opens the requested URL in a new tab.
