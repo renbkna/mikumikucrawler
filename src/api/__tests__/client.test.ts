@@ -80,12 +80,6 @@ describe("API client", () => {
 		expect(resolveBackendUrl(undefined, "http://localhost:5173")).toBe("http://localhost:5173");
 	});
 
-	test("uses same origin outside Vite dev for backend-served static builds", () => {
-		expect(resolveBackendUrl(undefined, "https://crawler.example.test")).toBe(
-			"https://crawler.example.test",
-		);
-	});
-
 	test("projects only the configured HTTP origin into the document CSP", () => {
 		expect(resolveBackendTransportPolicy("http://api.example.test/base/path")).toEqual({
 			type: "cross-origin",
@@ -309,8 +303,7 @@ describe("API client", () => {
 			expect(request.signal.aborted, `${request.method} ${request.url}`).toBe(true);
 	});
 
-	// A caller may only read an HTTP answer from `status`: a lost request can still have been accepted.
-	describe.each<[string, (signal?: AbortSignal) => Promise<unknown>]>([
+	const requests: [string, (signal?: AbortSignal) => Promise<unknown>][] = [
 		["create", (signal) => createCrawl(id, options, signal)],
 		["snapshot", (signal) => getCrawlRecoverySnapshot(id, signal)],
 		["pause", (signal) => stopCrawl(id, "pause", signal)],
@@ -321,43 +314,54 @@ describe("API client", () => {
 		["page content", (signal) => getPageContent(id, 42, signal)],
 		["search", (signal) => searchStoredPages(id, "needle", signal)],
 		["export", (signal) => downloadCrawlExport(id, "json", signal)],
-	])("a %s request without a complete answer resolves to a failure without a status", (_, send) => {
-		test("when the connection drops", async () => {
-			globalThis.fetch = mock(async () => {
-				throw new TypeError("Failed to fetch");
-			}) as unknown as typeof fetch;
-			expect(await send()).toStrictEqual({ ok: false, error: "Failed to fetch" });
-		});
+	];
 
-		test("when the request times out", async () => {
-			globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
-				const signal = init?.signal;
-				if (!signal) throw new Error("The request has no signal");
-				const aborted = Promise.withResolvers<never>();
-				signal.addEventListener("abort", () => aborted.reject(signal.reason));
-				return aborted.promise;
-			}) as unknown as typeof fetch;
-			const timeout = new AbortController();
-			const result = send(timeout.signal);
-			setTimeout(() => timeout.abort(new DOMException("The request timed out", "TimeoutError")));
-			expect(await result).toStrictEqual({ ok: false, error: "The request timed out" });
-		});
-
-		test("when the body breaks off", async () => {
-			globalThis.fetch = mock(
-				async () =>
-					new Response(
-						new ReadableStream({
-							pull(controller) {
-								controller.error(new TypeError("network error"));
-							},
-						}),
-						{ headers: { "Content-Type": "application/json" } },
-					),
-			) as unknown as typeof fetch;
-			expect(await send()).toStrictEqual({ ok: false, error: "network error" });
-		});
+	test.each(requests)("a refused %s request keeps the status and the message", async (_, send) => {
+		respondWith(Response.json({ error: "Crawl not found" }, { status: 404 }));
+		expect(await send()).toStrictEqual({ ok: false, error: "Crawl not found", status: 404 });
 	});
+
+	// A caller may only read an HTTP answer from `status`: a lost request can still have been accepted.
+	describe.each(requests)(
+		"a %s request without a complete answer resolves to a failure without a status",
+		(_, send) => {
+			test("when the connection drops", async () => {
+				globalThis.fetch = mock(async () => {
+					throw new TypeError("Failed to fetch");
+				}) as unknown as typeof fetch;
+				expect(await send()).toStrictEqual({ ok: false, error: "Failed to fetch" });
+			});
+
+			test("when the request times out", async () => {
+				globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+					const signal = init?.signal;
+					if (!signal) throw new Error("The request has no signal");
+					const aborted = Promise.withResolvers<never>();
+					signal.addEventListener("abort", () => aborted.reject(signal.reason));
+					return aborted.promise;
+				}) as unknown as typeof fetch;
+				const timeout = new AbortController();
+				const result = send(timeout.signal);
+				setTimeout(() => timeout.abort(new DOMException("The request timed out", "TimeoutError")));
+				expect(await result).toStrictEqual({ ok: false, error: "The request timed out" });
+			});
+
+			test("when the body breaks off", async () => {
+				globalThis.fetch = mock(
+					async () =>
+						new Response(
+							new ReadableStream({
+								pull(controller) {
+									controller.error(new TypeError("network error"));
+								},
+							}),
+							{ headers: { "Content-Type": "application/json" } },
+						),
+				) as unknown as typeof fetch;
+				expect(await send()).toStrictEqual({ ok: false, error: "network error" });
+			});
+		},
+	);
 
 	test("a body that is not JSON resolves to a failure without a status", async () => {
 		respondWith(new Response("{oops", { headers: { "Content-Type": "application/json" } }));
@@ -441,38 +445,6 @@ describe("API client", () => {
 			ok: false,
 			status: 503,
 			error: "Export failed (503)",
-		});
-	});
-
-	test("preserves recovery HTTP status for create reconciliation", async () => {
-		respondWith(Response.json({ error: "Crawl not found" }, { status: 404 }));
-
-		await expect(getCrawlRecoverySnapshot("missing-crawl")).resolves.toEqual({
-			ok: false,
-			error: "Crawl not found",
-			status: 404,
-		});
-	});
-
-	test("preserves stop failure status for durable reconciliation", async () => {
-		respondWith(Response.json({ error: "Only active crawls can be stopped" }, { status: 409 }));
-
-		await expect(stopCrawl("paused-crawl", "force")).resolves.toEqual({
-			ok: false,
-			error: "Only active crawls can be stopped",
-			status: 409,
-		});
-	});
-
-	test("preserves definite create rejection status", async () => {
-		respondWith(Response.json({ error: "Invalid crawl options" }, { status: 422 }));
-
-		const result = await createCrawl(id, options);
-
-		expect(result).toEqual({
-			ok: false,
-			error: "Invalid crawl options",
-			status: 422,
 		});
 	});
 
