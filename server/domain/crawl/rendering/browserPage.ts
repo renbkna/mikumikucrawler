@@ -237,7 +237,8 @@ export async function extractRenderedSnapshot(
 	page: Page,
 	deadline: AcquisitionDeadline,
 ): Promise<RenderedSnapshot | "tooLarge"> {
-	return runPageStage({
+	const maxBytes = REQUEST_CONSTANTS.MAX_TEXT_DOCUMENT_BYTES;
+	const snapshot = await runPageStage({
 		page,
 		deadline,
 		limitMs: DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS.SNAPSHOT,
@@ -248,71 +249,27 @@ export async function extractRenderedSnapshot(
 					if (!root) {
 						return { content: "", effectiveUrl: window.location.href };
 					}
-					// Bound the walk before serialization. Count the resulting markup literally
-					// because the browser has already escaped it.
-					let remaining = maxBytes;
+					// Bounds the source before it is built: each UTF-16 unit of a name or value takes at least
+					// one byte there, and at most six characters once it is escaped.
+					let units = 0;
 					let visitedNodes = 0;
 					const shadowRoots: ShadowRoot[] = [];
 					const texts: Text[] = [];
-					const charge = (value: string, mode: "text" | "attribute" | "markup" = "text") => {
-						// Charge one byte per code unit up front. Only escapes and non-ASCII text cost more.
-						let budget = remaining - value.length;
-						if (budget < 0) return false;
-						for (let index = 0; index < value.length; index++) {
-							const code = value.charCodeAt(index);
-							if (code <= 0x7f) {
-								if (mode === "markup") continue;
-								if (code === 0x26) budget -= 4;
-								else if (code === 0x3c || code === 0x3e) budget -= 3;
-								else if (mode === "attribute" && code === 0x22) budget -= 5;
-								else continue;
-							} else if (code <= 0x7ff) budget--;
-							else {
-								budget -= 2;
-								// A pair occupies four bytes, including the two already charged.
-								if (
-									code >= 0xd800 &&
-									code <= 0xdbff &&
-									value.charCodeAt(index + 1) >= 0xdc00 &&
-									value.charCodeAt(index + 1) <= 0xdfff
-								)
-									index++;
-							}
-							if (budget < 0) return false;
-						}
-						remaining = budget;
-						return true;
-					};
 					const stack: Node[] = [root];
-					while (stack.length > 0) {
-						const node = stack.pop();
-						if (!node) break;
-						visitedNodes += 1;
-						if (visitedNodes > maxNodes) return "tooLarge" as const;
+					for (let node = stack.pop(); node; node = stack.pop()) {
+						units += node.nodeValue?.length ?? 0;
 						if (node.nodeType === Node.ELEMENT_NODE) {
 							const element = node as Element;
-							remaining -= 5;
-							if (!charge(element.tagName) || !charge(element.tagName)) {
-								return "tooLarge" as const;
-							}
-							for (const attribute of element.attributes) {
-								remaining -= 4;
-								if (!charge(attribute.name)) return "tooLarge" as const;
-								if (!charge(attribute.value, "attribute")) return "tooLarge" as const;
-							}
+							units += element.tagName.length;
+							for (const { name, value } of element.attributes) units += name.length + value.length;
 							if (element.shadowRoot) {
 								shadowRoots.push(element.shadowRoot);
 								stack.push(element.shadowRoot);
 							}
-						} else if (node.nodeType === Node.COMMENT_NODE) {
-							remaining -= 7;
-							if (!charge(node.nodeValue ?? "")) return "tooLarge" as const;
-						} else {
-							if (!charge(node.nodeValue ?? "")) return "tooLarge" as const;
-							if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim())
-								texts.push(node as Text);
-						}
-						if (remaining < 0) return "tooLarge" as const;
+						} else if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim())
+							texts.push(node as Text);
+						visitedNodes += 1;
+						if (visitedNodes > maxNodes || units > maxBytes) return "tooLarge" as const;
 						for (let index = node.childNodes.length - 1; index >= 0; index--) {
 							const child = node.childNodes[index];
 							if (child) stack.push(child);
@@ -329,10 +286,8 @@ export async function extractRenderedSnapshot(
 						return tags.slice(0, inside) + root.getHTML({ shadowRoots }) + tags.slice(inside);
 					};
 					const content = serialize();
-					remaining = maxBytes;
-					// At most three UTF-8 bytes per UTF-16 code unit.
-					if (content.length * 3 > maxBytes && !charge(content, "markup"))
-						return "tooLarge" as const;
+					// Its bytes are counted once it has left the page.
+					if (content.length > maxBytes) return "tooLarge" as const;
 
 					// The source is taken and the page is given up, so what follows may change it. A second
 					// source is only needed if a parser would read what the browser does not show: text that
@@ -380,10 +335,9 @@ export async function extractRenderedSnapshot(
 						effectiveUrl: window.location.href,
 					};
 				},
-				{
-					maxBytes: REQUEST_CONSTANTS.MAX_TEXT_DOCUMENT_BYTES,
-					maxNodes: REQUEST_CONSTANTS.MAX_HTML_NODES,
-				},
+				{ maxBytes, maxNodes: REQUEST_CONSTANTS.MAX_HTML_NODES },
 			),
 	});
+	if (snapshot === "tooLarge" || Buffer.byteLength(snapshot.content) > maxBytes) return "tooLarge";
+	return snapshot;
 }

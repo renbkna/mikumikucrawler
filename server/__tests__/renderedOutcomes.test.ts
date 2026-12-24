@@ -122,6 +122,26 @@ test.each([
 	expect(source ? Buffer.byteLength(source) : null).toBe(extra ? null : LIMIT);
 });
 
+// Chromium writes the text of these elements as it is, and no end tag for a line break. What it
+// does escape grows: each of these signs takes four bytes in ordinary text.
+const signs = "<".repeat(600 * 1024);
+test.each([
+	["data in a script", `<script type="application/json">"${signs}"</script>`, "success"],
+	["a style", `<style>/* ${signs} */</style>`, "success"],
+	["a comment", `<!-- ${signs} -->`, "success"],
+	["line breaks", `${"<br>".repeat(45_000)}${"a".repeat(1_900_000)}`, "success"],
+	["ordinary text", `<p>${signs}</p>`, "failure"],
+])("a page with much %s is measured as Chromium writes it", async (_, body, outcome) => {
+	const content = `<html><head></head><body><main>Leeks</main>${body}</body></html>`;
+	const { result, source } = await renderOnce({ "/": () => html(content) });
+	expect(result).toMatchObject({
+		outcome,
+		reason: outcome === "failure" ? `Response too large for ${SITE}/` : null,
+	});
+	// Compared as a whole, because a failed comparison would print both.
+	expect(source === (outcome === "failure" ? null : content)).toBeTrue();
+});
+
 test("a page that asks its visitor something goes on without an answer", async () => {
 	const { text } = await renderOnce({
 		"/": () =>
