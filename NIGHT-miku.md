@@ -46,13 +46,12 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 
 The branch itself is complete and passes the gate. What was still being written when the week's usage ran out is saved as patch files in `night-unfinished/`. None of it is needed for the branch to work. Delete the folder if you don't want to go on with it.
 
-| Patch                             | What it does                                                                                                                                                    | State                    |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `clientfix.patch`                 | A snapshot leaves out whether a crawl was rendered when a restarted server doesn't know. A tab that follows a crawl learns that the browser was lost on the way | Half written             |
-| `renderfix.patch`                 | Splits the 2,129-line test of the renderer by subject                                                                                                           | Half written, tests only |
-| `vismap.patch`, `vispanels.patch` | Last touches to how the map's lines are drawn and to a keyboard test                                                                                            | Small, not checked       |
+| Patch             | What it does                                          | State                    |
+| ----------------- | ----------------------------------------------------- | ------------------------ |
+| `renderfix.patch` | Splits the 2,129-line test of the renderer by subject | Half written, tests only |
+| `vismap.patch`    | Last touches to how the lines of the map are drawn    | Small, not checked       |
 
-Not checked by a second agent yet: the newest changes to the link map, the panels, redirect loops, waiting sites and the rendering time limits. They pass all tests.
+Not checked by a second agent yet: the newest changes to the link map, redirect loops, waiting sites and the rendering time limits. They pass all tests.
 
 **What is next:** see "Next". **What I need from you:** see "For you to decide". Each item has a recommendation, and none is urgent.
 
@@ -190,6 +189,9 @@ Nearly all of this is fixed now. This list was the work order.
 14. **The notice when the server can't render** now reaches every tab: "Tip: Try disabling JavaScript crawling in settings for better performance". It doesn't say what is wrong. I recommend "This server can't render JavaScript. Pages are saved as they were sent."
 ## Known limits
 
+- Pages sent as XHTML lose text that scripts put into web components, as in 2.0.0. Such pages are rare.
+- Export stays available for a crawl that another tab deleted, and then says "Crawl not found".
+- After a server restart, the app can't tell whether an older crawl was rendered.
 - A page whose header is a web component and whose article arrives by timer alone can be saved without the article.
 - A script from a server that never answers costs a page 10 s. The page is then saved as it was sent.
 - Several `X-Robots-Tag` lines arrive joined into one, and such a line can be misread.
