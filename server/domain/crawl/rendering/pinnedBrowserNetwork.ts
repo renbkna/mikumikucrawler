@@ -104,12 +104,17 @@ export async function configurePinnedBrowserPage(
 	};
 	/** The first request of the main frame's last navigation, which stands for all its redirects. */
 	let navigating: Request | undefined;
+	/** Ends the answer to a subrequest, so that its place is free for the next. */
+	const endAnswer = new WeakMap<Request, () => void>();
 	const answerRequest = async (route: PausedRoute, request: Request) => {
 		const frame = requestingFrame(request, page);
 		if (!frame) return route.abort("failed");
 		// Documents in other frames are subrequests, not the crawled document.
 		if (request.resourceType() !== "document" || frame !== mainFrame) {
-			const { lifetime, budget } = main.load;
+			const { lifetime: load, budget } = main.load;
+			const givenUp = new AbortController();
+			endAnswer.set(request, () => givenUp.abort());
+			const lifetime = AbortSignal.any([load, givenUp.signal]);
 			await fulfillRouteWithPinnedHttpClient(route, { ...shared, lifetime, budget });
 			return;
 		}
@@ -126,6 +131,8 @@ export async function configurePinnedBrowserPage(
 		}
 	};
 	page.on("requestfailed", (request) => {
+		// The page gave it up, or the frame that asked is gone.
+		endAnswer.get(request)?.();
 		if (request === navigating) main.cancel();
 	});
 	page.on("framenavigated", (frame) => {

@@ -118,3 +118,33 @@ test("a page that goes on ends what its last document waited for, and has every 
 	expect(text).toBe("All parts are here.");
 	expect({ most, open }).toEqual({ most: 4, open: 0 });
 });
+
+test.each([
+	["the page's script gives up", false],
+	["an embedded part made before it was removed", true],
+])("a request that %s is ended, and leaves its place to the next", async (_, embedded) => {
+	let open = 0;
+	const live: SiteRoute = async (request) => {
+		open++;
+		return unanswered(request).finally(() => open--);
+	};
+	const ask = (signal?: string) => `for (const index of [0, 1, 2, 3])
+		fetch("/live?" + index, { signal: ${signal} }).catch(() => {});`;
+	const { result, text } = await renderOnce({
+		"/": () =>
+			html(`${embedded ? '<iframe src="/part"></iframe>' : ""}<script>
+				${embedded ? "" : ask("AbortSignal.timeout(400)")}
+				setTimeout(async () => {
+					document.querySelector("iframe")?.remove();
+					const answer = await fetch("/saved");
+					document.querySelector("main").textContent = await answer.text();
+				}, 900);
+			</script>`),
+		"/part": () => html(`<script>${ask()}</script>`),
+		...Object.fromEntries([0, 1, 2, 3].map((index) => [`/live?${index}`, live])),
+		"/saved": () => new Response("The saved copy of the news."),
+	});
+	expect(result).toMatchObject({ outcome: "success" });
+	expect(text).toBe("The saved copy of the news.");
+	expect(open).toBe(0);
+});
