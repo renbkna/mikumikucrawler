@@ -21,18 +21,20 @@ Start with `bun install --frozen-lockfile`. Every command below runs local test 
 
 The full list is under "Done".
 
-**Measured**, this container, old and new alternating three times:
+**Measured** at 03:40 UTC in this container, old and new alternating three times (search and tests once):
 
 | What                                         | 2.0.0            | Now                                                 |
 | -------------------------------------------- | ---------------- | --------------------------------------------------- |
-| Static crawl, 200 hosts                      | 155 pages/s      | 177 pages/s                                         |
-| Work per page in the server itself           | 15.7 ms          | 2.6 ms (reading documents moved to other processes) |
-| Work per page in total                       | 15.7 ms          | 13.6 ms                                             |
-| Rendered crawl                               | 8 pages/s        | 8 pages/s                                           |
-| Memory of server and readers in a long crawl | 235–260 MB, flat | 250–270 MB, flat                                    |
+| Static crawl, 200 hosts                      | 177 pages/s      | 203 pages/s                                         |
+| Work per page in the server itself           | 14.2 ms          | 2.2 ms (reading documents moved to other processes) |
+| Work per page in total                       | 14.2 ms          | 12.1 ms                                             |
+| Rendered crawl                               | 11.0 pages/s     | 11.5 pages/s                                        |
+| Memory of server and readers in a long crawl | 245–270 MB, flat | 245–265 MB, flat                                    |
 | Search for "the" in 200 large pages          | 913 ms           | 34 ms                                               |
-| Live map, main-thread time for 200 pages     | 4.3 s            | 3.3 s                                               |
-| Tests                                        | 1,023            | 1,740                                               |
+| Live map, main-thread time for 200 pages     | 2.9 s            | 2.3 s                                               |
+| Live map, longest stall                      | 350–500 ms       | 83–117 ms                                           |
+| Rendered crawl, work per page in the server  | 40 ms            | 19 ms                                               |
+| Tests                                        | 1,023            | 1,720                                               |
 
 The look is the same: screenshots of 2.0.0 and now, on a phone and a wide window, differ only in a measured "2 ms" against "3 ms".
 
@@ -42,11 +44,11 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 
 - The part "what a hostile page can do to the server" was stopped by the model provider's safety filter as a search of its own. The faults fixed there came from the other nine searches and from reviews. It deserves a look by a person.
 - No Docker image was built here, and nothing was tried on macOS or Windows.
-- The rendered crawl is not faster: nearly all its time is Chromium.
+- The rendered crawl is hardly faster: nearly all its time is Chromium.
 
 **Unfinished:** nothing on this branch. The branch `claude/miku-crawler-v2-solidity-74qm8h-unfinished-vismap` held one map change for a few minutes. It is finished and in here now, so you can delete that branch.
 
-Being corrected: a second agent found four small faults in how the Reader shows saved pages (text from `<noscript>`, broken XHTML, a rare shape of SVG, the language of XHTML pages). Not checked by a second agent yet: redirect loops, waiting sites and the rendering time limits. They pass all tests.
+Not checked by a second agent yet: the time limits of rendered pages and the split of the renderer's tests. They pass all tests.
 
 **What is next:** see "Next". **What I need from you:** see "For you to decide". Each item has a recommendation, and none is urgent.
 
@@ -129,46 +131,19 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - Dependencies moved to releases that are at least 7 days old. Two overrides give cheerio a parse5 without a known fault that lost pages with broken characters.
 - `bun run bench`: a generated 200-host site, crawled end to end, rendered, then watched live in the real UI. `--root` measures another checkout.
 
+**The map, the inspector and the keyboard**
+
+- The link map no longer redraws for every log line, scrolls once per frame, and draws its links without holding up the page. Its longest stall fell to about a quarter.
+- The node with the keyboard focus stays in sight while results arrive. Zoom buttons keep the focus at their limits.
+- The Reader can be reached and scrolled with the keyboard. It keeps right-to-left direction and language, and shows XHTML pages and web components.
+- Buttons keep the focus while the server works, and a second press does nothing. The focus no longer falls to nowhere when a view, a page or a dialog goes.
+- A screen reader hears what Saved crawls refuses, and "1 page saved" instead of "1 pages".
+- The settings stay usable at 400 % zoom. In high-contrast themes a pressed button looks pressed.
+
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Let a second agent try to refute the newest changes, listed under "Unfinished".
-3. Measure again. The figures above are from about 01:00 UTC, before the last changes to the link map, which should have made it smoother.
-4. Read README.md and docs/ once more against the code.
-
-## Faults in the visible files
-
-Nearly all of this is fixed now. This list was the work order.
-
-- Map stalls in a fast live crawl. The cause is the drawing animation of the links (`trace-link`, `trace-tip` in `explorer.css`), which repaints every new path on the main thread. Rendering in React is not the problem: batching the events changed nothing measurable, so I dropped that. Measured with `bun run bench map` on a busy machine:
-
-  | Live 200-page crawl        | Animated | `prefers-reduced-motion` |
-  | -------------------------- | -------- | ------------------------ |
-  | Frame gap, 95th percentile | 450 ms   | 33 ms                    |
-  | Longest gap                | 800 ms   | 83 ms                    |
-  | Style recalculation        | 1,966 ms | 298 ms                   |
-
-  Animating `opacity` or `transform` instead of `stroke-dashoffset`, or animating only the newest few links at a time, would fix it.
-
-- Keyboard, screen reader and zoom. Each fault was reproduced in Chromium with a failing test, then checked by a second agent, which also tried the fix below in a private copy:
-  - **Reader can't be scrolled with the keyboard.** Tab skips the sandboxed frame. End `readerHead` in `pageDocument.ts` with `<body tabindex="0">` and add `body:focus-visible{outline:3px solid …;outline-offset:-3px}`. Keep `sandbox=""`.
-  - **The inspector drops the focus with every page it follows.** `PageInspector.tsx` is keyed by page. In the keyed part, let the layout-effect cleanup record whether it held the focus, and let the replacement focus the section with `preventScroll`. The issue details need the same.
-  - **Saved crawls: a refused resume is never announced.** Add `role="alert"` to the error box, `ResumeSessionsPanel.tsx` line 101.
-  - Buttons that turn `disabled` while focused lose the focus: Pause, Force stop, Resume (`App.tsx`), both launch buttons and the URL field (`CrawlerForm.tsx`), zoom (`DiscoveryMap.tsx`), Delete and Resume (`ResumeSessionsPanel.tsx`). Use `aria-disabled` with a guard in the handler, `readOnly` for the field, and extend the `:disabled` styles.
-  - **New crawl**, resuming the shown crawl and a dialog the app withdraws all leave the focus on the page body. One rule in `App.tsx` covers them: when `workspace`, `inIntro` or `dialog` changes, nothing is open and the body has the focus, focus the main heading. **Clear page search** should focus the field.
-  - Settings at 400 % zoom shrink to a strip 12 px high. `grid-template-rows: auto minmax(8rem, 1fr) auto` in `settings.css` is enough.
-  - The map scrolls a focused node away when its layout changes. Scroll to `document.activeElement` when it is inside the map. Don't keep the focused URL in state: that broke mouse clicks.
-  - `.link-view` needs a `scroll-padding-top` as high as its sticky bar.
-  - In forced colours pressed buttons look unpressed. One shared rule for `button[aria-pressed="true"]:not(.map-node, .edition)` with system colours fixes it.
-- The inspector requests the content of every new page while it follows. On a fast crawl that alone used up the limit of 100 requests a minute, and **Pause crawl** was refused. I separate the limits on the server. `usePageContent.ts` should also wait about 2 s between pages it only follows, and load a page the user selects at once.
-
-- A fake clock in a browser test now stands still until the test moves it (`browserFixture.ts`). It used to run on in real time, which made `ToastRegion.browser.test.ts` fail in a third of the runs under load. If a new test of yours waits for something after `page.clock.install()`, advance the clock with `runFor`.
-- The Reader drops `dir` and `lang` of the page's `<html>` and `<body>`, so Arabic and Hebrew pages read from left to right (`pageDocument.ts`).
-- One saved page is labelled "1 pages saved". `server/__tests__/heldSite.ts` waits for that text, so change both.
-- The Reader and the Links tab leave out `<template shadowrootmode>`, though the crawler now saves that text and follows those links.
-- `PageInspector.tsx` shows `text/html, text/html` for a page whose server sends the type twice. `parseContentType` in `shared/documentKind` gives the one type.
-- `inspectHtml` in `pageDocument.ts` parses XHTML sources as HTML, so a self-closing script swallows the page in Reader and Links. `isXhtml` in `shared/documentKind.ts` tells them apart. Links in `<template shadowrootmode>` are missing from the Links view.
-- When a search refresh is refused, the hook now keeps the last results and reports the error. The status line shows only the error.
+2. Running: six small faults that the writers found on the way, such as Export staying available for a deleted crawl, and a second look at the rendering time limits.
 
 ## For you to decide
 
