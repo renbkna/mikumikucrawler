@@ -40,7 +40,7 @@ export interface HostRequest extends Disposable {
 interface HostScheduleOptions {
 	records?: readonly DomainStateRecord[];
 	onChanged?: (record: DomainStateRecord) => void;
-	/** The server asked for no requests before a deadline, later than any it gave before. */
+	/** Pages wait because the server of their host asked for no requests before a deadline. */
 	onClosed?: (host: string, until: number) => void;
 	/** A line ended before or after its estimated time, so pages of its host may start again. */
 	onLineCleared?: () => void;
@@ -55,6 +55,8 @@ interface HostScheduleOptions {
 export class HostSchedule {
 	private readonly clocks = new Map<string, HostClock>();
 	private readonly lines = new Map<string, Set<HostRequest>>();
+	/** Until when the listener knows that a host is closed. */
+	private readonly reportedUntil = new Map<string, number>();
 	private readonly onChanged: HostScheduleOptions["onChanged"];
 	private readonly onClosed: HostScheduleOptions["onClosed"];
 	private readonly onLineCleared: HostScheduleOptions["onLineCleared"];
@@ -80,16 +82,23 @@ export class HostSchedule {
 				lastLeftAt: Number.NEGATIVE_INFINITY,
 				closedUntil: nextAllowedAt,
 			});
+			// This may be a page delay instead of a deadline, but those are too short to be news.
+			this.reportedUntil.set(delayKey, Date.now());
 		}
 	}
 
 	/**
-	 * Reports the deadlines that a resumed crawl took over. Its records don't tell them from page
-	 * delays, but no page delay is this long.
+	 * Reports the closed hosts that something waits for, once each. A deadline that moves by a
+	 * minute at most is no news: answers to requests that were in flight together do that.
 	 */
-	reportRestored(now = Date.now()): void {
-		for (const [host, { closedUntil }] of this.clocks)
-			if (closedUntil - now > DOMAIN_DELAY_CONSTANTS.MAX_MS) this.onClosed?.(host, closedUntil);
+	reportClosed(isAwaited: (host: string, until: number) => boolean, now = Date.now()): void {
+		for (const [host, { closedUntil }] of this.clocks) {
+			const reportedUntil = this.reportedUntil.get(host) ?? Number.NEGATIVE_INFINITY;
+			const isNews = closedUntil > reportedUntil + DOMAIN_DELAY_CONSTANTS.MAX_MS;
+			if (closedUntil <= now || !isNews || !isAwaited(host, closedUntil)) continue;
+			this.reportedUntil.set(host, closedUntil);
+			this.onClosed?.(host, closedUntil);
+		}
 	}
 
 	getDelay(host: string): number {
@@ -210,7 +219,6 @@ export class HostSchedule {
 			}),
 		);
 		this.clocks.set(host, next);
-		if (next.closedUntil > current.closedUntil) this.onClosed?.(host, next.closedUntil);
 	}
 }
 

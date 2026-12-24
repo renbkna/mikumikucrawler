@@ -255,6 +255,7 @@ export class DocumentAdmission {
 		const { state, hosts } = this.deps;
 		if (state.stopSignal.aborted) throw new AttemptPostponed();
 		const closed = departure.type === "closed";
+		if (closed) hosts.reportClosed((closedHost) => closedHost === host);
 		const waitMs = closed ? Math.max(departure.until - Date.now(), 0) : departure.waitMs;
 		if (!isWorthWaiting(waitMs, closed, attempt.contacted, hosts.getDelay(host)))
 			throw new AttemptPostponed(closed ? departure.until : undefined);

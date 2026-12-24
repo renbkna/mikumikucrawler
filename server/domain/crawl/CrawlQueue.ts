@@ -210,6 +210,16 @@ export class CrawlQueue {
 		return { item: null, waitMs: Number.isFinite(minimumWait) ? minimumWait : 0 };
 	}
 
+	/** Whether a page without a running attempt waits for a host that is closed until a deadline. */
+	isWaitingFor(host: string, until: number): boolean {
+		for (const { url, domain, availableAt } of this.pending.values()) {
+			if (this.activeItems.has(url)) continue;
+			// A page that a redirect leads there belongs to another host. It has only the deadline.
+			if (domain === host || availableAt >= until) return true;
+		}
+		return false;
+	}
+
 	/** What the queue knows by now about the page of a running attempt. Nothing once discarded. */
 	private requireActiveItem(item: QueueItem): QueueItem | undefined {
 		if (this.activeItems.get(item.url) !== item) {

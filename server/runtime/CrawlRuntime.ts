@@ -234,6 +234,7 @@ export class CrawlRuntime {
 	private async dispatch(): Promise<void> {
 		while (true) {
 			if (this.activeTaskFailure) throw this.activeTaskFailure;
+			this.hosts.reportClosed((host, until) => this.queue.isWaitingFor(host, until));
 			let waitMs = 0;
 			if (!this.state.stop && this.queue.activeCount < this.initial.options.maxConcurrentRequests) {
 				const ready = this.queue.nextReady();
@@ -291,7 +292,6 @@ export class CrawlRuntime {
 			// A renderer that never had work to start stays available; only a failed start disables it.
 			dynamicRendering: this.deps.dynamicRenderer.isEnabled(),
 		});
-		this.hosts.reportRestored();
 		this.record.publishProgress();
 	}
 

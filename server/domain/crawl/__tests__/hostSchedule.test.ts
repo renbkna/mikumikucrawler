@@ -148,6 +148,29 @@ describe("delays a site asks for", () => {
 		expect(hosts.enter(HOST).tryLeave(4999)).toEqual({ type: "closed", until: 5000 });
 	});
 
+	test("a closed host is reported while something waits for it, and again when it asks for much more time", () => {
+		const reports: Array<[host: string, until: number]> = [];
+		const hosts = new HostSchedule(200, { onClosed: (...report) => reports.push(report) });
+		const refuse = (retryAfterMs: number, now: number) => {
+			hosts.backOff(HOST, { statusCode: 429, retryAfterMs }, now);
+			hosts.reportClosed((host) => host === HOST, now);
+		};
+		hosts.close("unwanted.example", 90_000);
+		hosts.backOff(HOST, { statusCode: 429, retryAfterMs: 2000 }, 1000);
+		hosts.reportClosed(() => false, 1000);
+		hosts.reportClosed((host) => host === HOST, 3000);
+		expect(reports).toEqual([]);
+
+		refuse(2000, 3000);
+		refuse(2000, 3001);
+		refuse(86_400_000, 3002);
+		refuse(86_400_000, 3003);
+		expect(reports).toEqual([
+			[HOST, 5000],
+			[HOST, 86_403_002],
+		]);
+	});
+
 	test("a later refusal cannot shorten a deadline", () => {
 		const hosts = new HostSchedule(200);
 		hosts.backOff(HOST, { statusCode: 503, retryAfterMs: 30_000 }, 0);
