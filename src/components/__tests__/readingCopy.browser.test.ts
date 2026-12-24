@@ -69,14 +69,14 @@ test("a page that its author hides until a script has run can be read", async ()
 
 test("an XHTML page is read by the rules of XML", async () => {
 	const xhtml = (head: string, body: string) =>
-		`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Manual</title>${head}</head><body>${body}</body></html>`;
+		`<?xml version="1.0" encoding="iso-8859-1"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Manual</title>${head}</head><body>${body}</body></html>`;
 	const manual = xhtml(
 		'<script src="/menu.js"/>',
-		`<p>Start with <a href="chapter">chapter one</a></p><![CDATA[a < b <img src="x"/> ]]><x-a>${shadow("<p>Row</p>")}<p>End</p></x-a>`,
+		`<p>Début: <a href="chapter">chapter one</a></p><![CDATA[a < b <img src="x"/> ]]><x-a>${shadow("<p>Row</p>")}<p>End</p></x-a>`,
 	);
 	await withBrowserProbe(probe, async (page) => {
 		expect(await readerText(page, manual, true)).toBe(
-			'Start with chapter one a < b <img src="x"/> End',
+			'Début: chapter one a < b <img src="x"/> End',
 		);
 		expect(await linksOf(page, manual, true)).toEqual([
 			{ url: `${ADDRESS}chapter`, nofollow: false },
