@@ -367,6 +367,10 @@ describe("API client", () => {
 				Response.json({ message: "no Route matched with those values" }, { status: 404 }),
 				Response.json({ error: { code: "429", message: "Slow down" } }, { status: 429 }),
 				Response.json({ code: 507, error: "Application failed to respond" }, { status: 507 }),
+				Response.json(
+					{ timestamp: 1, status: 503, error: "Service Unavailable", path: "/api" },
+					{ status: 503 },
+				),
 				new Response(null, { status: 409 }),
 			]) {
 				respondWith(page);

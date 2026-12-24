@@ -7,11 +7,14 @@ export const API_LIST_LIMIT_BOUNDS = {
 } as const;
 
 /** Every refusal and every failure of the API. An error of another shape comes from something in front of it. */
-export const ApiErrorSchema = t.Object({
-	error: t.String(),
-	code: t.Optional(t.String()),
-	details: t.Optional(t.Array(t.Object({ path: t.String(), message: t.String() }))),
-});
+export const ApiErrorSchema = t.Object(
+	{
+		error: t.String(),
+		code: t.Optional(t.String()),
+		details: t.Optional(t.Array(t.Object({ path: t.String(), message: t.String() }))),
+	},
+	{ additionalProperties: false },
+);
 
 export type ApiError = Static<typeof ApiErrorSchema>;
 
