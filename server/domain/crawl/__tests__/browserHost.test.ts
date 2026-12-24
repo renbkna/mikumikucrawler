@@ -1,11 +1,12 @@
 import { expect, mock, spyOn, test } from "bun:test";
-import type { Browser, LaunchOptions } from "playwright";
+import type { Browser, LaunchOptions, Page } from "playwright";
 import { silentLogger } from "../../../__tests__/runtimeFixture.js";
 import * as browserConfig from "../../../config/browser.js";
 import { config } from "../../../config/env.js";
 import { createBrowserMemoryReader } from "../browserMemory.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
 import { BrowserHost } from "../rendering/BrowserHost.js";
+import { openBrowserPageWithRetry } from "../rendering/browserPage.js";
 import { renderPage } from "./fetchFixture.js";
 
 const current = "/sys/fs/cgroup/memory.current";
@@ -148,6 +149,15 @@ test("the MiB threshold gates both a cold launch and sharing an already warm bro
 		bytes++;
 		await expect(host.connect()).rejects.toThrow("memory threshold");
 		expect(launch).toHaveBeenCalledTimes(1);
+
+		// It can be reached between the start of a page's turn and its opening.
+		const open = mock(async () => ({}) as Page);
+		await expect(host.withPage(undefined, open, async () => true)).rejects.toThrow(
+			"memory threshold",
+		);
+		expect(open).not.toHaveBeenCalled();
+		bytes--;
+		expect(await host.withPage(undefined, open, async () => true)).toBe(true);
 	} finally {
 		await release();
 	}
@@ -359,4 +369,137 @@ test("a relaunch that is refused turns rendering off at once and leaves no Chrom
 	expect(renderer.isEnabled()).toBe(false);
 	expect(launch).toHaveBeenCalledTimes(1);
 	await expect(host.connect()).rejects.toThrow("no active crawls");
+});
+
+test.each([
+	[
+		"Chromium lost it",
+		new Error("newPage failed\nCause: Target page, context or browser has been closed."),
+		2,
+	],
+	["it took too long", new DOMException("Acquisition timed out", "TimeoutError"), 2],
+	["of a mistake", new Error("unexpected"), 1],
+])("a page that does not open because %s is tried again at most once", async (_, error, tries) => {
+	const open = mock(async (): Promise<Page> => {
+		throw error;
+	});
+	const onRetry = mock(() => undefined);
+	await expect(openBrowserPageWithRetry(open, onRetry)).rejects.toThrow(error.message);
+	expect(open).toHaveBeenCalledTimes(tries);
+	expect(onRetry).toHaveBeenCalledTimes(tries - 1);
+});
+
+test("no more pages render at once than the server allows", async () => {
+	const limit = config.browser.pageLimit;
+	const host = new BrowserHost(silentLogger, undefined, () => 0);
+	let open = 0;
+	let most = 0;
+	const gate = Promise.withResolvers<void>();
+	const full = Promise.withResolvers<void>();
+	const renders = Array.from({ length: limit + 2 }, () =>
+		host.withPage(
+			undefined,
+			async () => ({}) as Page,
+			async () => {
+				most = Math.max(most, ++open);
+				if (open === limit) full.resolve();
+				await gate.promise;
+				open--;
+			},
+		),
+	);
+	await full.promise;
+	await Bun.sleep(0);
+	gate.resolve();
+	await Promise.all(renders);
+	expect({ most, open }).toEqual({ most: limit, open: 0 });
+});
+
+test("a page that opens after its crawl gave up is closed before the next one opens", async () => {
+	const pendingPage = Promise.withResolvers<Page>();
+	const disposed = Promise.withResolvers<void>();
+	const close = mock(async () => disposed.resolve());
+	const controller = new AbortController();
+	const host = new BrowserHost(silentLogger, undefined, () => 0);
+	const opening = Promise.withResolvers<void>();
+	const acquisition = host.withPage(
+		controller.signal,
+		() =>
+			openBrowserPageWithRetry(
+				() => {
+					opening.resolve();
+					return pendingPage.promise;
+				},
+				mock(() => undefined),
+				controller.signal,
+				{ isCurrent: () => true, close },
+			),
+		async () => {
+			throw new Error("Cannot render a late page");
+		},
+	);
+	await opening.promise;
+	controller.abort(new Error("document deadline"));
+	await expect(acquisition).rejects.toThrow("document deadline");
+	const next = mock(async () => ({}) as Page);
+	const waiting = host.withPage(undefined, next, async () => true);
+	await Bun.sleep(0);
+	expect(next).not.toHaveBeenCalled();
+	pendingPage.resolve({} as Page);
+	await disposed.promise;
+	await expect(waiting).resolves.toBe(true);
+	expect(close).toHaveBeenCalledTimes(1);
+});
+
+test("a page that opens after its renderer was closed is closed too", async () => {
+	const page = {} as Page;
+	const opened = Promise.withResolvers<Page>();
+	let isCurrent = true;
+	const close = mock(async () => undefined);
+	const opening = openBrowserPageWithRetry(() => opened.promise, mock(), undefined, {
+		isCurrent: () => isCurrent,
+		close,
+	});
+	isCurrent = false;
+	opened.resolve(page);
+
+	await expect(opening).rejects.toThrow("ownership ended");
+	expect(close).toHaveBeenCalledWith(page);
+});
+
+test("a replacement browser waits for the retired launch and its asynchronous close", async () => {
+	const pending = Promise.withResolvers<Browser>();
+	const closing = Promise.withResolvers<void>();
+	const closed = Promise.withResolvers<void>();
+	const retired = {
+		close: async () => {
+			closing.resolve();
+			await closed.promise;
+		},
+	} as unknown as Browser;
+	const next = {
+		newContext: async () => ({ newPage: async () => ({}), close: async () => {} }),
+		close: mock(async () => {}),
+		isConnected: () => true,
+	} as unknown as Browser;
+	const launch = mock(async () => next);
+	launch.mockImplementationOnce(() => pending.promise);
+	const host = new BrowserHost(silentLogger, launch, () => 0);
+	await expect(host.connect()).rejects.toThrow("no active crawls");
+	const retire = host.retain();
+	const previous = host.connect();
+	const rejection = previous.catch((error: unknown) => error);
+	await retire();
+	const release = host.retain();
+	const current = host.connect();
+	pending.resolve(retired);
+	await closing.promise;
+	expect(launch).toHaveBeenCalledTimes(1);
+	closed.resolve();
+	expect(await rejection).toBeInstanceOf(Error);
+	expect(await current).toBe(next);
+	await retire();
+	expect(next.close).not.toHaveBeenCalled();
+	await release();
+	expect(next.close).toHaveBeenCalledTimes(1);
 });

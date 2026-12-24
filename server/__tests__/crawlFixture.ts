@@ -16,10 +16,9 @@ export const SITE = "https://site.test";
 const PUBLIC_ADDRESS = "93.184.216.34";
 
 /** `signal` aborts when the crawler drops the connection. */
-export type SiteRoute = (request: {
-	headers: Headers;
-	signal: AbortSignal;
-}) => Response | Promise<Response>;
+export type SiteRoute = (
+	request: Pick<Request, "method" | "headers" | "text" | "signal">,
+) => Response | Promise<Response>;
 /** Keys are paths on SITE, or absolute URLs for any other origin. */
 export type SiteRoutes = Record<string, SiteRoute>;
 
@@ -71,7 +70,9 @@ function createSiteClient(routes: SiteRoutes, requested: string[]) {
 		const path = url.pathname + url.search;
 		const key = origin === SITE ? path : origin + path;
 		requested.push(key);
-		const answer = (async () => routes[key]?.({ headers, signal }))();
+		const { method = "GET", body = null } = init;
+		const text = () => new Response(body).text();
+		const answer = (async () => routes[key]?.({ method, headers, text, signal }))();
 		// A real request fails when it is aborted, whatever the server still does.
 		return (await raceAbort(answer, signal)) ?? new Response("not found", { status: 404 });
 	});

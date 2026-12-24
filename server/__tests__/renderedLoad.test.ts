@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { renderOnce, SITE, type SiteRoute, type SiteRoutes } from "./crawlFixture.js";
+import { redirect, renderOnce, SITE, type SiteRoute, type SiteRoutes } from "./crawlFixture.js";
 import { unanswered } from "./runtimeFixture.js";
 
 // What a rendered page asks of the sites it loads from, and what it gets when some don't answer.
@@ -40,7 +40,7 @@ test.each<[string, SiteRoute]>([
 	expect(result?.responseMs).toBeLessThan(4_000);
 });
 
-test("a site is never asked for more than four things of a page at once, on all its hosts", async () => {
+test("a site is never asked for more than four things of a page at once, on all its hosts and through redirects", async () => {
 	let open = 0;
 	let most = 0;
 	const fourOpen = Promise.withResolvers<void>();
@@ -53,10 +53,8 @@ test("a site is never asked for more than four things of a page at once, on all 
 		open--;
 		return new Response("", { headers: { "access-control-allow-origin": "*" } });
 	};
-	const urls = Array.from({ length: 5 }, (_, index) => [
-		`${SITE}/part-${index}`,
-		`https://cdn.site.test/part-${index}`,
-	]).flat();
+	const indexes = [0, 1, 2, 3, 4];
+	const urls = indexes.flatMap((index) => [`${SITE}/part-${index}`, `https://go.test/${index}`]);
 	const routes: SiteRoutes = {
 		"/": () =>
 			html(`<script>
@@ -65,7 +63,14 @@ test("a site is never asked for more than four things of a page at once, on all 
 				});
 			</script>`),
 	};
-	for (const url of urls) routes[url.replace(SITE, "")] = answer;
+	for (const index of indexes) {
+		const moved = `https://cdn.site.test/part-${index}`;
+		Object.assign(routes, {
+			[`/part-${index}`]: answer,
+			[`https://go.test/${index}`]: () => redirect(moved),
+			[moved]: answer,
+		});
+	}
 	const { text } = await renderOnce(routes);
 	expect(text).toBe("All parts are here.");
 	expect(most).toBe(4);
