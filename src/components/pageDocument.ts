@@ -30,11 +30,24 @@ h2.first{border:0;padding:0;margin-top:0}body > :first-child{margin-top:0}
 body:focus-visible{outline:3px solid #006960;outline-offset:-3px}
 </style><body tabindex="0">`;
 
+/** Reads a page as a browser that runs scripts does, for which the content of a noscript is no markup. */
+function parseHtml(source: string): Document {
+	// This parser runs no scripts, so it would take that content for a part of the page and might not
+	// find where it ends. Every parser treats noframes the way a browser with scripts treats noscript.
+	const page = new DOMParser().parseFromString(
+		source.replace(/<(\/?)noscript(?=[\s/>])/gi, "<$1noframes"),
+		"text/html",
+	);
+	// In a text field a tag is text that the page shows, such as a snippet to copy.
+	for (const field of page.querySelectorAll("textarea"))
+		field.textContent = field.textContent.replace(/<(\/?)noframes(?=[\s/>])/gi, "<$1noscript");
+	return page;
+}
+
 /** Reads a saved page without running or loading anything of it. */
 function parsePage(source: string, xhtml: boolean): Document {
-	const parser = new DOMParser();
 	if (xhtml) {
-		const page = parser.parseFromString(source, "application/xhtml+xml");
+		const page = new DOMParser().parseFromString(source, "application/xhtml+xml");
 		// Browsers refuse a page that breaks the syntax of XML. The HTML parser still finds its text.
 		if (page.body && !page.querySelector("parsererror")) {
 			// A CDATA section would be a comment in the reading copy, which is HTML.
@@ -47,7 +60,7 @@ function parsePage(source: string, xhtml: boolean): Document {
 			return page;
 		}
 	}
-	return parser.parseFromString(source, "text/html");
+	return parseHtml(source);
 }
 
 /** The elements inside `root` that have a shadow root in a browser, with the template it comes from. */

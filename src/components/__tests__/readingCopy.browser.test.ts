@@ -7,6 +7,7 @@ import {
 	unseenTemplates,
 } from "../../../server/processors/__tests__/shadowRootPages";
 import { processLinks } from "../../../server/processors/extractionUtils";
+import { extractHtml } from "../../../server/processors/htmlExtraction";
 import type { DocumentLink } from "../../../shared/links";
 import { withBrowserProbe } from "../../__tests__/browserFixture.js";
 
@@ -37,6 +38,12 @@ async function readerText(page: Page, source: string, xhtml = false) {
 
 const linksOf = (page: Page, source: string, xhtml = false) =>
 	page.evaluate<DocumentLink[]>(`inspect(${JSON.stringify(source)},${xhtml}).links`);
+
+/** What the crawler reads in the page, for comparison. */
+function crawled(source: string, xhtml = false) {
+	const { mainContent, links } = extractHtml({ source, xhtml, url: ADDRESS, countMedia: false });
+	return { text: mainContent, links };
+}
 
 test("the reading copy keeps the direction and the language that the page gives its text", async () => {
 	await withBrowserProbe(probe, async (page) => {
@@ -84,6 +91,26 @@ test("an XHTML page is read by the rules of XML", async () => {
 		const broken = xhtml("", '<p>First<br><a href="chapter">chapter one</a></p><p>Last</p>');
 		expect(await readerText(page, broken, true)).toBe("First chapter one Last");
 		expect(await linksOf(page, broken, true)).toHaveLength(1);
+	});
+});
+
+test("a page keeps out what it holds for browsers without scripts", async () => {
+	const notice = '<div>Please enable JavaScript <a href="help">Help</a></div>';
+	const page = (head: string, body = "") =>
+		`<html><head><title>Title</title>${head}</head><body>${body}<p>Text <a href="a">a</a></p></body></html>`;
+	const quoted = '<noscript><img src="count.gif"></noscript>';
+	await withBrowserProbe(probe, async (browser) => {
+		for (const [source, text] of [
+			[page(`<noscript>${notice}</noscript>`), "Text a"],
+			[page("", `<noscript>${notice}</noscript>`), "Text a"],
+			[page("", "<NoScript class='x'><p>Please enable JavaScript</NoScript >"), "Text a"],
+			[page("", `<textarea>${quoted}</textarea>`), `${quoted} Text a`],
+		] as const) {
+			const crawler = crawled(source);
+			expect(crawler.text, source).toBe(text);
+			expect(await readerText(browser, source), source).toBe(text);
+			expect(await linksOf(browser, source), source).toEqual(crawler.links);
+		}
 	});
 });
 
