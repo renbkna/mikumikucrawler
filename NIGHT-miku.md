@@ -32,7 +32,7 @@ The full list is under "Done".
 | Memory of server and readers in a long crawl | 235–260 MB, flat | 250–270 MB, flat                                    |
 | Search for "the" in 200 large pages          | 913 ms           | 34 ms                                               |
 | Live map, main-thread time for 200 pages     | 4.3 s            | 3.3 s                                               |
-| Tests                                        | 1,023            | 1,680                                               |
+| Tests                                        | 1,023            | 1,740                                               |
 
 New and old versions work together: the new frontend completes a crawl on a 2.0.0 server, and the old one on the new server. The demo's two halves can be deployed in any order.
 
@@ -42,7 +42,19 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 - No Docker image was built here, and nothing was tried on macOS or Windows.
 - The rendered crawl is not faster: nearly all its time is Chromium.
 
-**What is left** is under "Next", **what I need from you** under "For you to decide". Each item has a recommendation; 1 is the only urgent one.
+**Unfinished, and where it is**
+
+The branch itself is complete and passes the gate. What was still being written when the week's usage ran out is saved as patch files in `night-unfinished/`. None of it is needed for the branch to work. Delete the folder if you don't want to go on with it.
+
+| Patch                             | What it does                                                                                                                                                    | State                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `clientfix.patch`                 | A snapshot leaves out whether a crawl was rendered when a restarted server doesn't know. A tab that follows a crawl learns that the browser was lost on the way | Half written             |
+| `renderfix.patch`                 | Splits the 2,129-line test of the renderer by subject                                                                                                           | Half written, tests only |
+| `vismap.patch`, `vispanels.patch` | Last touches to how the map's lines are drawn and to a keyboard test                                                                                            | Small, not checked       |
+
+Not checked by a second agent yet: the newest changes to the link map, the panels, redirect loops, waiting sites and the rendering time limits. They pass all tests.
+
+**What is next:** see "Next". **What I need from you:** see "For you to decide". Each item has a recommendation, and none is urgent.
 
 ## Rules I keep
 
@@ -122,12 +134,13 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 ## Next
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
-2. Running: the link map (it redraws for every log line, and its drawing animation stalls fast crawls); keyboard, screen reader, zoom and reading copy; a last review of the combined state, whose confirmed findings are fixed as they come.
-3. Then: split the largest test files of the crawl itself, measure again, docs.
+2. Let a second agent try to refute the newest changes, listed under "Unfinished". Finish or drop the patches in `night-unfinished/`.
+3. Measure again. The figures above are from about 01:00 UTC, before the last changes to the link map, which should have made it smoother.
+4. Read README.md and docs/ once more against the code.
 
 ## Faults in the visible files
 
-Being fixed now, in two lanes. This list is the work order.
+Nearly all of this is fixed now. This list was the work order.
 
 - Map stalls in a fast live crawl. The cause is the drawing animation of the links (`trace-link`, `trace-tip` in `explorer.css`), which repaints every new path on the main thread. Rendering in React is not the problem: batching the events changed nothing measurable, so I dropped that. Measured with `bun run bench map` on a busy machine:
 
@@ -173,12 +186,10 @@ Being fixed now, in two lanes. This list is the work order.
 10. **A crawl that no longer exists on the server** shows as stopped in its open tab, with its results and "Crawl not found".
 11. **Limits I chose.** Reading a document may take 512 MiB, or 350 MiB on a machine of that size. A rendered page may have 20 requests open at once, 4 per site. A page may leave its document 10 times. Page contents can be read 400 times a minute, so that arrow keys work in the inspector. A stalled download is cut after two minutes, before after ten seconds. I recommend all of them.
 12. **Closed web components** are read like open ones, because a visitor sees them as well.
-13. **Redirect loops** are retried and end as "Document request failed". I recommend failing at once with "Too many redirects", which is a new wording.
+13. **Redirect loops** now fail at once with "Too many redirects". That wording is new. Before, they were retried and ended as "Document request failed".
 14. **The notice when the server can't render** now reaches every tab: "Tip: Try disabling JavaScript crawling in settings for better performance". It doesn't say what is wrong. I recommend "This server can't render JavaScript. Pages are saved as they were sent."
 ## Known limits
 
-- A web page that redirects by script after it loaded can be lost when the page delay is 4 s or more.
-- Pages sent as XHTML lose text that scripts put into web components. Being fixed.
 - A page whose header is a web component and whose article arrives by timer alone can be saved without the article.
 - A script from a server that never answers costs a page 10 s. The page is then saved as it was sent.
 - Several `X-Robots-Tag` lines arrive joined into one, and such a line can be misread.

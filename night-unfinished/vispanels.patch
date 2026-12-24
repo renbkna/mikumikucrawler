@@ -1,0 +1,66 @@
+diff --git a/src/components/__tests__/keyboardFocus.browser.test.ts b/src/components/__tests__/keyboardFocus.browser.test.ts
+index d6fc8a3..7317804 100644
+--- a/src/components/__tests__/keyboardFocus.browser.test.ts
++++ b/src/components/__tests__/keyboardFocus.browser.test.ts
+@@ -14,24 +14,17 @@ const TARGET = "https://example.com/";
+ test("Tab reaches the Reader, which scrolls with the keyboard and lets go again", async () => {
+ 	await withMonitor(async (page) => {
+ 		await launchCrawl(page);
+-		// The frame has a process of its own, so the focus arrives there and leaves it a moment later.
+-		const reached = (element: string) =>
+-			page.waitForFunction((selector) => document.activeElement?.matches(selector), element);
+ 		await button(page, "Source").focus();
+ 		await page.keyboard.press("Tab");
+-		await reached("iframe");
+-		const body = page.frameLocator("iframe").locator("body");
++		// The frame has a process of its own, so the focus arrives there and leaves it a moment later.
++		const body = page.frameLocator("iframe").locator("body:focus-visible");
++		await body.waitFor();
+ 		expect(await body.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("solid");
+ 		await page.keyboard.press("PageDown");
+-		await body.evaluate(
+-			() =>
+-				new Promise<void>((resolve) => {
+-					const check = () => (scrollY > 0 ? resolve() : requestAnimationFrame(check));
+-					check();
+-				}),
+-		);
++		// No callback runs in a sandboxed frame, so the test asks again itself.
++		while ((await body.evaluate(() => scrollY)) === 0) await Bun.sleep(20);
+ 		await page.keyboard.press("Tab");
+-		await reached(".summary button");
++		await page.waitForFunction("document.activeElement?.localName === 'button'");
+ 		expect(await focused(page)).toBe("Show stats");
+ 	});
+ });
+@@ -92,11 +85,20 @@ test("what the server refuses in Saved crawls is announced there", async () => {
+ 	});
+ });
+ 
++/** Waits for the server to get a command, and for the browser to show what that changed. */
++async function untilWorking(page: Page) {
++	await page.waitForFunction("server.commands.length>0");
++	// A browser takes the focus from a disabled control with the next frame.
++	await page.evaluate(
++		() => new Promise((shown) => requestAnimationFrame(() => requestAnimationFrame(shown))),
++	);
++}
++
+ /** Presses a button twice while the server has not answered yet, then lets it answer. */
+ async function pressTwice(page: Page, name: string | RegExp, key = "Enter") {
+ 	await page.evaluate("hold()");
+ 	await button(page, name).press(key);
+-	await page.waitForFunction("server.commands.length>0");
++	await untilWorking(page);
+ 	await page.keyboard.press(key);
+ 	await page.evaluate("answer()");
+ }
+@@ -116,7 +118,7 @@ test("a launch button and the URL field keep the focus when the server refuses t
+ 
+ 		await page.evaluate("hold()");
+ 		await field.press("Enter");
+-		await page.waitForFunction("server.commands.length>0");
++		await untilWorking(page);
+ 		await page.keyboard.type("x");
+ 		await page.evaluate("answer()");
+ 		await page.getByRole("button", { name: quick, disabled: false }).waitFor();

@@ -1,0 +1,667 @@
+diff --git a/docs/usage.md b/docs/usage.md
+index 5cf4982..83b31d0 100644
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -49,7 +49,8 @@ again. if it already runs, the monitor opens it.
+ 
+ after a disconnect, `GET /api/crawls/:id/snapshot` returns the crawl state,
+ saved page summaries, URL results and, as `dynamicRendering`, whether its latest run renders
+-JavaScript. stop and resume return the same snapshot format.
++JavaScript. that field is missing if the server has restarted since that run. stop and resume
++return the same snapshot format.
+ 
+ ## export
+ 
+diff --git a/server/__tests__/lostBrowser.test.ts b/server/__tests__/lostBrowser.test.ts
+new file mode 100644
+index 0000000..26a7d28
+--- /dev/null
++++ b/server/__tests__/lostBrowser.test.ts
+@@ -0,0 +1,48 @@
++import { expect, spyOn, test } from "bun:test";
++import type { Browser } from "playwright";
++import type { CrawlEventEnvelope } from "../../shared/contracts/index.js";
++import { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
++import { crawlOptions, ended, link, page, startScenario, storedPaths } from "./crawlFixture.js";
++
++test.each(["does not start", "goes away in the middle"])(
++	"the live log of a crawl whose browser %s says once that it goes on without it",
++	async (failure) => {
++		let running = failure !== "does not start";
++		// It can't open a page, so every page is read without it from the beginning.
++		const browser = {
++			isConnected: () => running,
++			newContext: () => Promise.reject(new Error("no page")),
++		};
++		using connect = spyOn(BrowserHost.prototype, "connect");
++		connect.mockImplementation(async () => {
++			if (!running) throw new Error("Chromium did not start");
++			return browser as unknown as Browser;
++		});
++		await using scenario = startScenario({
++			"/": () => {
++				running = false;
++				// The next two pages both need the browser before either learns that it is gone.
++				const relaunch = Promise.withResolvers<never>();
++				let needed = 0;
++				connect.mockImplementation(() => {
++					if (++needed === 2) relaunch.reject(new Error("Chromium did not start"));
++					return relaunch.promise;
++				});
++				return page("Home", link("/a") + link("/b"));
++			},
++			"/a": () => page("A", "First page"),
++			"/b": () => page("B", "Second page"),
++		});
++		const id = crypto.randomUUID();
++		const events: CrawlEventEnvelope[] = [];
++		scenario.eventStream.subscribe(id, (event) => events.push(event));
++		scenario.manager.create(id, crawlOptions({ dynamic: true, respectRobots: false }));
++
++		expect(await ended(scenario, id)).toMatchObject({ status: "completed" });
++		expect(storedPaths(scenario.storage, id)).toEqual(["/", "/a", "/b"]);
++		const warnings = events.flatMap(({ type, payload }) =>
++			type === "crawl.log" && payload.level === "warn" ? [payload.message] : [],
++		);
++		expect(warnings).toEqual(["Falling back to static crawling: dynamic renderer failed to start"]);
++	},
++);
+diff --git a/server/api/__tests__/savedCrawls.test.ts b/server/api/__tests__/savedCrawls.test.ts
+index efb058f..b21e930 100644
+--- a/server/api/__tests__/savedCrawls.test.ts
++++ b/server/api/__tests__/savedCrawls.test.ts
+@@ -123,6 +123,16 @@ test("a snapshot says that the latest run lost its browser, and the next run sta
+ 	expect(await resumed.json()).toMatchObject({ dynamicRendering: true });
+ });
+ 
++test("a snapshot leaves open whether a run before the last restart rendered", async () => {
++	await using api = startApi();
++	const { crawlRuns } = api.storage.repos;
++	crawlRuns.createRun("earlier", { ...crawlBody, dynamic: true });
++	crawlRuns.transition("earlier", "paused", { stopReason: null, eventSequence: 7 });
++	const snapshot = await (await api.get("/api/crawls/earlier/snapshot")).json();
++	expect(snapshot).toMatchObject({ crawl: { status: "paused", options: { dynamic: true } } });
++	expect(snapshot).not.toHaveProperty("dynamicRendering");
++});
++
+ test("a crawl that runs or has ended cannot be resumed", async () => {
+ 	const site = holdSite();
+ 	await using api = startApi(site);
+diff --git a/server/api/crawls.ts b/server/api/crawls.ts
+index 6369e88..e825ba0 100644
+--- a/server/api/crawls.ts
++++ b/server/api/crawls.ts
+@@ -83,9 +83,10 @@ function createCrawlRecoverySnapshot(
+ 	repos: Pick<StorageRepos, "pages" | "crawlItems">,
+ ): CrawlRecoverySnapshot {
+ 	const pageSnapshot = repos.pages.listSnapshot(crawl.id);
++	const dynamicRendering = crawlManager.rendersJavaScript(crawl.id);
+ 	return {
+ 		crawl,
+-		dynamicRendering: crawlManager.rendersJavaScript(crawl),
++		...(dynamicRendering === undefined ? {} : { dynamicRendering }),
+ 		results: repos.crawlItems.listResults(crawl.id),
+ 		pages: pageSnapshot.pages,
+ 		pageCount: pageSnapshot.count,
+diff --git a/server/domain/crawl/DynamicRenderer.ts b/server/domain/crawl/DynamicRenderer.ts
+index 8eb5045..ccbef16 100644
+--- a/server/domain/crawl/DynamicRenderer.ts
++++ b/server/domain/crawl/DynamicRenderer.ts
+@@ -44,8 +44,11 @@ export interface DynamicRendererDependencies {
+ 	logger: Logger;
+ 	httpClient: HttpClient;
+ 	host: BrowserHost;
+-	/** The browser did not start, or not again. The rest of the crawl goes on without rendering. */
+-	onUnavailable?: () => void;
++	/**
++	 * The browser did not start, or not again, and the rest of the crawl goes on without rendering.
++	 * Called at most once, with what to tell the user.
++	 */
++	onUnavailable?: (warning: string) => void;
+ }
+ 
+ type RendererState =
+@@ -59,7 +62,7 @@ export class DynamicRenderer implements CrawlRenderer {
+ 	private readonly logger: Logger;
+ 	private readonly httpClient: HttpClient;
+ 	private readonly host: BrowserHost;
+-	private readonly onUnavailable: () => void;
++	private readonly onUnavailable: (warning: string) => void;
+ 	private state: RendererState;
+ 
+ 	constructor(deps: DynamicRendererDependencies) {
+@@ -74,26 +77,29 @@ export class DynamicRenderer implements CrawlRenderer {
+ 		return this.state.phase !== "off";
+ 	}
+ 
+-	async initialize(signal?: AbortSignal): Promise<string | undefined> {
+-		if (!this.isEnabled()) return undefined;
++	async initialize(signal?: AbortSignal): Promise<void> {
++		if (!this.isEnabled()) return;
+ 		signal?.throwIfAborted();
+ 
+ 		using _closeOnAbort = onAbort(signal, () => void this.close());
+ 		try {
+ 			await this.connect(signal);
+ 			signal?.throwIfAborted();
+-			return undefined;
+ 		} catch (err) {
+ 			signal?.throwIfAborted();
+ 			await this.goOnWithoutBrowser("launch", err);
+-			return "Falling back to static crawling: dynamic renderer failed to start";
+ 		}
+ 	}
+ 
+ 	private async goOnWithoutBrowser(failed: "launch" | "relaunch", reason: unknown): Promise<void> {
+-		await this.turnOff();
+-		this.logger.warn(`Failed to ${failed} Playwright: ${getErrorMessage(reason)}`);
+-		this.onUnavailable();
++		// Off already if another page found out first, or if the run has closed the renderer.
++		const isNews = this.isEnabled();
++		const released = this.turnOff();
++		if (isNews) {
++			this.logger.warn(`Failed to ${failed} Playwright: ${getErrorMessage(reason)}`);
++			this.onUnavailable("Falling back to static crawling: dynamic renderer failed to start");
++		}
++		await released;
+ 	}
+ 
+ 	/** Makes sure that an open renderer has a running browser, launched again if it went away. */
+diff --git a/server/domain/crawl/__tests__/browserEgress.test.ts b/server/domain/crawl/__tests__/browserEgress.test.ts
+index 2d13b78..0d11ac1 100644
+--- a/server/domain/crawl/__tests__/browserEgress.test.ts
++++ b/server/domain/crawl/__tests__/browserEgress.test.ts
+@@ -53,7 +53,8 @@ test("a hostile page cannot make Chromium itself connect to a private address",
+ 		},
+ 	});
+ 	try {
+-		expect(await renderer.initialize()).toBeUndefined();
++		await renderer.initialize();
++		expect(renderer.isEnabled()).toBe(true);
+ 		await renderer.render("https://hostile.test/", unrestrictedNavigation);
+ 	} finally {
+ 		await renderer.close();
+@@ -96,7 +97,8 @@ test("a page and its workers find every WebSocket unreachable, and none leaves C
+ 		},
+ 	});
+ 	try {
+-		expect(await renderer.initialize()).toBeUndefined();
++		await renderer.initialize();
++		expect(renderer.isEnabled()).toBe(true);
+ 		const attempt = await renderer.render("https://hostile.test/", unrestrictedNavigation);
+ 		// 1006 is what a page gets for any server that can't be reached.
+ 		expect(attempt).toMatchObject({
+diff --git a/server/domain/crawl/__tests__/browserHost.test.ts b/server/domain/crawl/__tests__/browserHost.test.ts
+index 8cf5344..560c333 100644
+--- a/server/domain/crawl/__tests__/browserHost.test.ts
++++ b/server/domain/crawl/__tests__/browserHost.test.ts
+@@ -111,7 +111,7 @@ test("launch failure disables rendering for the rest of that crawl and releases
+ 			},
+ 		},
+ 	});
+-	expect(await renderer.initialize()).toContain("static");
++	await renderer.initialize();
+ 	expect(renderer.isEnabled()).toBe(false);
+ 	expect(await renderer.render("https://example.com/", unrestrictedNavigation)).toEqual({
+ 		type: "staticFallback",
+@@ -214,7 +214,7 @@ test("cancelling one renderer during a shared launch releases only its own lease
+ 			},
+ 		});
+ 	const disabled = create(false);
+-	expect(await disabled.initialize()).toBeUndefined();
++	await disabled.initialize();
+ 	expect(disabled.isEnabled()).toBe(false);
+ 	expect(await disabled.render("https://example.com/", unrestrictedNavigation)).toEqual({
+ 		type: "staticFallback",
+@@ -229,7 +229,7 @@ test("cancelling one renderer during a shared launch releases only its own lease
+ 	abort.abort(new Error("first stopped"));
+ 	await expect(withdrawn).rejects.toThrow("first stopped");
+ 	gate.resolve(browser);
+-	expect(await remaining).toBeUndefined();
++	await remaining;
+ 	expect(second.isEnabled()).toBe(true);
+ 	expect(first.isEnabled()).toBe(false);
+ 	expect(launch).toHaveBeenCalledTimes(1);
+@@ -296,7 +296,8 @@ test("canceling a stalled page creation closes its context and leaves the shared
+ 	});
+ 	const controller = new AbortController();
+ 	try {
+-		expect(await renderer.initialize()).toBeUndefined();
++		await renderer.initialize();
++		expect(renderer.isEnabled()).toBe(true);
+ 		fixture.closeContext.mockClear();
+ 		fixture.newPage.mockImplementationOnce(async () => {
+ 			started.resolve();
+@@ -342,7 +343,8 @@ test("a relaunch that is refused turns rendering off at once and leaves no Chrom
+ 			},
+ 		},
+ 	});
+-	expect(await renderer.initialize()).toBeUndefined();
++	await renderer.initialize();
++	expect(renderer.isEnabled()).toBe(true);
+ 
+ 	connected = false;
+ 	bytes = Number.MAX_SAFE_INTEGER;
+diff --git a/server/domain/crawl/__tests__/dynamicRenderer.test.ts b/server/domain/crawl/__tests__/dynamicRenderer.test.ts
+index 0095d16..bd8d2e5 100644
+--- a/server/domain/crawl/__tests__/dynamicRenderer.test.ts
++++ b/server/domain/crawl/__tests__/dynamicRenderer.test.ts
+@@ -1286,7 +1286,8 @@ describe("dynamic renderer network contract", () => {
+ 			host: new BrowserHost(silentLogger, launch, () => 0),
+ 		});
+ 		try {
+-			expect(await renderer.initialize()).toBeUndefined();
++			await renderer.initialize();
++			expect(renderer.isEnabled()).toBe(true);
+ 			connected = false;
+ 			expect(
+ 				await renderer.render("https://www.youtube.com/watch?v=test", unrestrictedNavigation),
+@@ -1328,7 +1329,7 @@ describe("dynamic renderer network contract", () => {
+ 		expect(launch).toHaveBeenCalledTimes(1);
+ 		pendingBrowser.resolve(browser);
+ 
+-		expect(await Promise.all([first, second])).toEqual([undefined, undefined]);
++		await Promise.all([first, second]);
+ 		expect(renderer.isEnabled()).toBe(true);
+ 		expect(browser.newContext).toHaveBeenCalledTimes(1);
+ 		expect(closeContext).toHaveBeenCalledTimes(1);
+@@ -1379,16 +1380,14 @@ describe("dynamic renderer network contract", () => {
+ 			});
+ 		const first = client(),
+ 			second = client();
+-		expect(await Promise.all([first.initialize(), second.initialize()])).toEqual([
+-			undefined,
+-			undefined,
+-		]);
++		await Promise.all([first.initialize(), second.initialize()]);
++		expect([first.isEnabled(), second.isEnabled()]).toEqual([true, true]);
+ 		expect(launch).toHaveBeenCalledTimes(1);
+ 		await first.close();
+ 		expect(close).not.toHaveBeenCalled();
+ 		bytes = Number.MAX_SAFE_INTEGER;
+ 		const blocked = client();
+-		expect(await blocked.initialize()).toContain("static");
++		await blocked.initialize();
+ 		expect(blocked.isEnabled()).toBe(false);
+ 		const open = mock(async () => ({}) as Page);
+ 		await expect(host.withPage(undefined, open, async () => true)).rejects.toThrow(
+@@ -1601,7 +1600,8 @@ async function routedRenderer(httpClient: HttpClient) {
+ 		),
+ 	});
+ 	try {
+-		expect(await renderer.initialize()).toBeUndefined();
++		await renderer.initialize();
++		expect(renderer.isEnabled()).toBe(true);
+ 	} catch (error) {
+ 		await renderer.close();
+ 		throw error;
+@@ -2123,7 +2123,7 @@ test.each([
+ 		} finally {
+ 			await renderer.close();
+ 		}
+-		expect(await renderer.initialize()).toBeUndefined();
++		await renderer.initialize();
+ 		expect(renderer.isEnabled()).toBe(false);
+ 	},
+ );
+diff --git a/server/domain/crawl/rendering/contracts.ts b/server/domain/crawl/rendering/contracts.ts
+index 0837f6f..0738c3f 100644
+--- a/server/domain/crawl/rendering/contracts.ts
++++ b/server/domain/crawl/rendering/contracts.ts
+@@ -67,7 +67,7 @@ export interface DocumentRenderer {
+ }
+ 
+ export interface CrawlRenderer extends DocumentRenderer {
+-	/** Returns what to tell the user when the browser cannot start. */
+-	initialize(signal?: AbortSignal): Promise<string | undefined>;
++	/** Starts the browser, so that the run can say from its beginning whether it renders. */
++	initialize(signal?: AbortSignal): Promise<void>;
+ 	close(): Promise<void>;
+ }
+diff --git a/server/runtime/CrawlManager.ts b/server/runtime/CrawlManager.ts
+index 3262e3b..9cc6850 100644
+--- a/server/runtime/CrawlManager.ts
++++ b/server/runtime/CrawlManager.ts
+@@ -25,7 +25,7 @@ import { CrawlRuntime } from "./CrawlRuntime.js";
+ import type { EventStream } from "./EventStream.js";
+ 
+ const SETTLEMENT_RETRY_MS = 1_000;
+-const REMEMBERED_UNRENDERED_CRAWLS = 1_000;
++const MAX_REMEMBERED_RUNS = 1_000;
+ 
+ interface CreateCrawlManagerOptions {
+ 	logger: Logger;
+@@ -82,8 +82,8 @@ export class CrawlManager {
+ 	private readonly robotsService: RobotsService;
+ 	private readonly pdfWorkBudget = new WorkPermitPool(1);
+ 	private readonly runtimes = new Map<string, CrawlRuntime>();
+-	/** Crawls whose latest run went on without a browser. A tab may read one only after its end. */
+-	private readonly unrenderedCrawls = new Set<string>();
++	/** Whether the latest run of a crawl renders. A tab may ask only after its end. */
++	private readonly rendering = new Map<string, boolean>();
+ 
+ 	constructor(private readonly deps: CreateCrawlManagerOptions) {
+ 		this.browserHost = new BrowserHost(deps.logger);
+@@ -142,16 +142,17 @@ export class CrawlManager {
+ 		return this.runtimes.get(crawlId)?.isActive === true;
+ 	}
+ 
+-	/** Whether the crawl's latest run renders. A restarted server knows only what was requested. */
+-	rendersJavaScript({ id, options }: CrawlSummary): boolean {
+-		return options.dynamic && !this.unrenderedCrawls.has(id);
++	/** Whether the crawl's latest run renders, unless that ran before a restart or too long ago. */
++	rendersJavaScript(crawlId: string): boolean | undefined {
++		return this.rendering.get(crawlId);
+ 	}
+ 
+-	private rememberUnrendered(crawlId: string): void {
+-		this.unrenderedCrawls.add(crawlId);
+-		if (this.unrenderedCrawls.size <= REMEMBERED_UNRENDERED_CRAWLS) return;
+-		const [oldest] = this.unrenderedCrawls;
+-		if (oldest !== undefined) this.unrenderedCrawls.delete(oldest);
++	private rememberRendering(crawlId: string, renders: boolean): void {
++		this.rendering.delete(crawlId);
++		this.rendering.set(crawlId, renders);
++		if (this.rendering.size <= MAX_REMEMBERED_RUNS) return;
++		const [oldest] = this.rendering.keys();
++		if (oldest !== undefined) this.rendering.delete(oldest);
+ 	}
+ 
+ 	get activeRuntimeCount(): number {
+@@ -211,7 +212,10 @@ export class CrawlManager {
+ 				httpClient,
+ 				enabled: options.dynamic,
+ 				host: this.browserHost,
+-				onUnavailable: () => this.rememberUnrendered(crawlId),
++				onUnavailable: (warning) => {
++					this.rememberRendering(crawlId, false);
++					runtime.log(warning, "warn");
++				},
+ 			}),
+ 			acquirePdfWork: this.pdfWorkBudget.acquire,
+ 			onSettled: releaseOwnership,
+@@ -220,7 +224,7 @@ export class CrawlManager {
+ 		return {
+ 			discard: releaseOwnership,
+ 			start: () => {
+-				this.unrenderedCrawls.delete(crawlId);
++				this.rememberRendering(crawlId, options.dynamic);
+ 				void runtime
+ 					.start()
+ 					.catch((error) => this.settleFailedRuntime(crawlId, runtime, error, releaseOwnership));
+diff --git a/server/runtime/CrawlRuntime.ts b/server/runtime/CrawlRuntime.ts
+index a66c60a..a1d8235 100644
+--- a/server/runtime/CrawlRuntime.ts
++++ b/server/runtime/CrawlRuntime.ts
+@@ -82,12 +82,8 @@ export class CrawlRuntime {
+ 			onChanged: (record) => this.withStorage(() => deps.repos.crawlDomainState.upsert(id, record)),
+ 			onLineCleared: () => this.wakeScheduler?.(),
+ 		});
+-		const eventSink = {
+-			log: (message: string, level: CrawlLogLevel = "info") =>
+-				this.record.publish("crawl.log", { message, level }),
+-		};
+ 		const fetchService = new FetchService({
+-			onAcquisition: (mode, url) => eventSink.log(`[${mode}] ${url}`),
++			onAcquisition: (mode, url) => this.log(`[${mode}] ${url}`),
+ 			logger: deps.logger,
+ 			httpClient: deps.httpClient,
+ 			dynamicRenderer: deps.dynamicRenderer,
+@@ -112,7 +108,7 @@ export class CrawlRuntime {
+ 			queue: this.queue,
+ 			fetchService,
+ 			robotsService: deps.robotsService,
+-			eventSink,
++			eventSink: this,
+ 			logger: deps.logger,
+ 			localSeedUrl: deps.localSeedUrl,
+ 		});
+@@ -173,6 +169,11 @@ export class CrawlRuntime {
+ 		return this.runPromise;
+ 	}
+ 
++	/** Adds a line to the live log of the run. */
++	log(message: string, level: CrawlLogLevel = "info"): void {
++		this.record.publish("crawl.log", { message, level });
++	}
++
+ 	waitUntilSettled(): Promise<void> {
+ 		return this.runPromise ?? Promise.resolve();
+ 	}
+@@ -274,11 +275,9 @@ export class CrawlRuntime {
+ 		await this.seedInitialQueue();
+ 		signal.throwIfAborted();
+ 		if (this.queue.pendingCount > 0) {
+-			const warning = await raceAbort(this.deps.dynamicRenderer.initialize(signal), signal);
+-			signal.throwIfAborted();
+-			if (warning) this.record.publish("crawl.log", { message: warning, level: "warn" });
++			await raceAbort(this.deps.dynamicRenderer.initialize(signal), signal);
+ 		}
+-		// A fallback notification can synchronously initiate shutdown.
++		// A subscriber can end the run as soon as it is told that the browser did not start.
+ 		signal.throwIfAborted();
+ 		this.stage = "crawling";
+ 		const { stop } = this.state;
+@@ -296,7 +295,7 @@ export class CrawlRuntime {
+ 	private finalizeRequestedLifecycle(): boolean {
+ 		if (!this.isActive) return true;
+ 		if (this.state.stop?.intent === "pause") {
+-			this.record.publish("crawl.log", { message: this.state.stop.reason, level: "info" });
++			this.log(this.state.stop.reason);
+ 			this.record.publishProgress();
+ 		}
+ 		// A subscriber can turn the pause into another stop during either notification.
+diff --git a/server/runtime/__tests__/crawlManager.test.ts b/server/runtime/__tests__/crawlManager.test.ts
+index f1d1a79..a088545 100644
+--- a/server/runtime/__tests__/crawlManager.test.ts
++++ b/server/runtime/__tests__/crawlManager.test.ts
+@@ -2137,10 +2137,7 @@ describe("crawl manager contract", () => {
+ 			let enabled = true;
+ 			let initializations = 0;
+ 			const started: boolean[] = [];
+-			const warnings: string[] = [];
+ 			eventStream.subscribe(crawlId, (event) => {
+-				if (event.type === "crawl.log" && event.payload.level === "warn")
+-					warnings.push(event.payload.message);
+ 				if (event.type === "crawl.started") started.push(event.payload.dynamicRendering);
+ 			});
+ 			const runtime = runtimeFor(storage, crawlId, eventStream, successfulHtmlHttpClient, {
+@@ -2148,9 +2145,7 @@ describe("crawl manager contract", () => {
+ 					isEnabled: () => enabled,
+ 					initialize: async () => {
+ 						initializations += 1;
+-						if (!scenario.startFails) return undefined;
+-						enabled = false;
+-						return "Falling back to static crawling";
++						enabled = !scenario.startFails;
+ 					},
+ 					render: async (targetUrl) => ({ type: "staticFallback", targetUrl }),
+ 					close: async () => {},
+@@ -2159,7 +2154,6 @@ describe("crawl manager contract", () => {
+ 
+ 			await runtime.start();
+ 
+-			expect(warnings).toEqual(scenario.startFails ? ["Falling back to static crawling"] : []);
+ 			expect({ scenario: scenario.name, started, initializations }).toEqual({
+ 				scenario: scenario.name,
+ 				started: [scenario.expected],
+@@ -2372,7 +2366,7 @@ test.each(["force", "shutdown"] as const)(
+ 		const id = "launching";
+ 		storage.repos.crawlRuns.createRun(id, { ...createOptions(), dynamic: true });
+ 		const started = Promise.withResolvers<void>();
+-		const launch = Promise.withResolvers<undefined>();
++		const launch = Promise.withResolvers<void>();
+ 		const stream = trackedEventStream();
+ 		const frames: string[] = [];
+ 		stream.subscribe(id, (event) => frames.push(event.type));
+diff --git a/shared/__tests__/httpContracts.test.ts b/shared/__tests__/httpContracts.test.ts
+index 71f5ea4..651c5c9 100644
+--- a/shared/__tests__/httpContracts.test.ts
++++ b/shared/__tests__/httpContracts.test.ts
+@@ -195,19 +195,21 @@ const result = {
+ 	outcome: "success",
+ };
+ 
++const recoverySnapshot = {
++	crawl: {
++		...crawl,
++		status: "running",
++		eventSequence: 2,
++		counters: { ...crawl.counters, pagesScanned: 1, successCount: 1 },
++	},
++	pageCount: 1,
++	pages: [page],
++	results: [result],
++	dynamicRendering: true,
++};
++
+ test("recovery preserves complete page projections and rejects impossible counts or outcomes", () => {
+-	const snapshot = {
+-		crawl: {
+-			...crawl,
+-			status: "running",
+-			eventSequence: 2,
+-			counters: { ...crawl.counters, pagesScanned: 1, successCount: 1 },
+-		},
+-		pageCount: 1,
+-		pages: [page],
+-		results: [result],
+-		dynamicRendering: true,
+-	};
++	const snapshot = recoverySnapshot;
+ 	expect(isCrawlRecoverySnapshot(snapshot)).toBe(true);
+ 	expect(isCrawlRecoverySnapshot({ ...snapshot, pageCount: 0 })).toBe(false);
+ 	for (const patch of [
+@@ -239,6 +241,22 @@ test("recovery preserves complete page projections and rejects impossible counts
+ 	).toBe(false);
+ });
+ 
++// The live demo and its API are deployed apart, so a new frontend meets an older API for a while.
++test("a snapshot and a page event of a 2.0.0 API are read", () => {
++	const { dynamicRendering, ...snapshot } = recoverySnapshot;
++	expect(dynamicRendering).toBe(true);
++	expect(isCrawlRecoverySnapshot(snapshot)).toBe(true);
++	expect(
++		isCrawlEventEnvelope({
++			type: "crawl.page",
++			crawlId: "live",
++			sequence: 1,
++			timestamp: new Date(0).toISOString(),
++			payload: { ...page, pageCount: 1, parentUrl: target },
++		}),
++	).toBe(true);
++});
++
+ test("live page data cannot carry original source or exceed the compact metadata limits", () => {
+ 	const live = {
+ 		id: 1,
+@@ -259,6 +277,7 @@ test("live page data cannot carry original source or exceed the compact metadata
+ 		{ content: "source" },
+ 		{ title: "x".repeat(2049) },
+ 		{ description: "x".repeat(2049) },
++		{ parentUrl: "x".repeat(2001) },
+ 	]) {
+ 		expect(isPageEvent({ ...live, ...patch })).toBe(false);
+ 	}
+diff --git a/shared/contracts/schemas.ts b/shared/contracts/schemas.ts
+index 9872cd8..2f8292e 100644
+--- a/shared/contracts/schemas.ts
++++ b/shared/contracts/schemas.ts
+@@ -129,6 +129,8 @@ export const QueueStatsSchema = t.Object({
+ export const CrawlPageDataSchema = t.Object(
+ 	{
+ 		url: t.String(),
++		/** Only an API of 2.0.0 sends it. The parent that counts is in the page's CrawlResult. */
++		parentUrl: t.Optional(t.String({ maxLength: MAX_URL_LENGTH })),
+ 		title: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
+ 		description: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
+ 		contentType: t.Optional(t.String()),
+@@ -198,7 +200,8 @@ export const CrawlRecoverySnapshotSchema = t.Object({
+ 	crawl: CrawlSummarySchema,
+ 	pages: snapshotPages,
+ 	pageCount: nonNegativeInteger(),
+-	dynamicRendering,
++	/** Left out when the server doesn't know: that run was before a restart, or the API is a 2.0.0. */
++	dynamicRendering: t.Optional(dynamicRendering),
+ });
+ 
+ export const CrawlStartedPayloadSchema = t.Object({
+diff --git a/src/hooks/__tests__/crawlSelection.test.ts b/src/hooks/__tests__/crawlSelection.test.ts
+index 724acf4..5d3af60 100644
+--- a/src/hooks/__tests__/crawlSelection.test.ts
++++ b/src/hooks/__tests__/crawlSelection.test.ts
+@@ -1,4 +1,5 @@
+ import { expect, test } from "bun:test";
++import type { CrawlRecoverySnapshot } from "../../../shared/contracts/index.js";
+ import {
+ 	canStartCommand,
+ 	crawlProgress,
+@@ -71,6 +72,20 @@ test.each([
+ 	},
+ );
+ 
++test("a snapshot warns only if it says that a crawl which asked for rendering has none", () => {
++	const { dynamicRendering, ...silent } = snapshot({ options: { ...options, dynamic: true } });
++	const warnings = (read: CrawlRecoverySnapshot) =>
++		reduce(active({ activeCrawlOptions: read.crawl.options }), {
++			type: "crawlRecoverySnapshotSynchronized",
++			snapshot: read,
++		}).effects.length;
++	expect(dynamicRendering).toBe(true);
++	expect(warnings({ ...silent, dynamicRendering: true })).toBe(0);
++	expect(warnings({ ...silent, dynamicRendering: false })).toBe(1);
++	// A restarted server and one of 2.0.0 leave it open.
++	expect(warnings(silent)).toBe(0);
++});
++
+ test("a new selection starts empty, at the sequence of the selected crawl", () => {
+ 	const prior = active({
+ 		lastSequence: 80,
+diff --git a/src/hooks/__tests__/liveConnection.browser.test.ts b/src/hooks/__tests__/liveConnection.browser.test.ts
+index 1ef799c..0490e37 100644
+--- a/src/hooks/__tests__/liveConnection.browser.test.ts
++++ b/src/hooks/__tests__/liveConnection.browser.test.ts
+@@ -98,6 +98,23 @@ test("a launch and a resume read the saved crawl once, when their stream has ope
+ 	});
+ });
+ 
++test("a crawl whose stream neither opens nor fails is read again every five seconds", async () => {
++	await withController(async (page) => {
++		await page.evaluate("c.handleTargetChange('https://example.com/')");
++		await page.waitForFunction("c.target === 'https://example.com/'");
++		await page.clock.install();
++		expect(await page.evaluate("c.startCrawl()")).toBe("started");
++		await page.waitForFunction("c.runPhase === 'running'");
++		for (const saved of [1, 2]) {
++			await page.evaluate(`savedPages = ${saved}`);
++			await page.clock.runFor(5_000);
++			await page.waitForFunction(`c.storedPageCount === ${saved}`);
++			expect(await page.evaluate("snapshotCalls.length")).toBe(saved);
++		}
++		expect(await page.evaluate("c.connectionState")).toBe("connecting");
++	});
++});
++
+ test("a crawl that ends is never shown running without its connection", async () => {
+ 	const finish = Promise.withResolvers<void>();
+ 	const routes = {
+diff --git a/src/hooks/crawlControllerReducer.ts b/src/hooks/crawlControllerReducer.ts
+index ca7eb1f..dccea87 100644
+--- a/src/hooks/crawlControllerReducer.ts
++++ b/src/hooks/crawlControllerReducer.ts
+@@ -86,9 +86,13 @@ function withoutEffects(state: CrawlControllerState): ControllerStateTransition
+ /** Events and snapshots both report whether the run renders. The first one to deny it is passed on. */
+ function reportRendering(
+ 	state: CrawlControllerState,
+-	dynamicRendering: boolean,
++	dynamicRendering: boolean | undefined,
+ ): ControllerStateTransition {
+-	if (dynamicRendering || !state.activeCrawlOptions?.dynamic || state.staticFallbackNoticed) {
++	if (
++		dynamicRendering !== false ||
++		!state.activeCrawlOptions?.dynamic ||
++		state.staticFallbackNoticed
++	) {
+ 		return withoutEffects(state);
+ 	}
+ 	return {
