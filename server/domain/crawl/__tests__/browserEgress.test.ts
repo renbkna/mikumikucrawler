@@ -1,5 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { mkdtempDisposable, readdir } from "node:fs/promises";
 import net, { type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { type BrowserContextOptions, chromium } from "playwright";
 import { htmlDocumentResponse, silentLogger } from "../../../__tests__/runtimeFixture.js";
 import { OutboundPolicyError } from "../../../outbound/HttpClient.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
@@ -107,22 +111,31 @@ test("a page and its workers find every WebSocket unreachable, and none leaves C
 });
 
 test("a page cannot fill the server's disk with downloads that its scripts make up", async () => {
-	const host = new BrowserHost(silentLogger);
+	await using downloads = await mkdtempDisposable(join(tmpdir(), "downloads-"));
+	const host = new BrowserHost(silentLogger, (options) =>
+		chromium.launch({ ...options, downloadsPath: downloads.path }),
+	);
 	const release = host.retain();
 	try {
 		const browser = await host.connect();
-		const page = await browser.newPage(createDynamicBrowserContextOptions());
-		const [download] = await Promise.all([
-			page.waitForEvent("download"),
-			page.evaluate(() => {
-				const link = document.createElement("a");
-				link.download = "large.bin";
-				link.href = URL.createObjectURL(new Blob([new Uint8Array(1024)]));
-				link.click();
-			}),
-		]);
-		// Null means that the whole file was written.
-		expect(await download.failure()).not.toBeNull();
+		const download = async (options: BrowserContextOptions) => {
+			const page = await browser.newPage(options);
+			const [started] = await Promise.all([
+				page.waitForEvent("download"),
+				page.evaluate(() => {
+					const link = document.createElement("a");
+					link.download = "large.bin";
+					link.href = URL.createObjectURL(new Blob([new Uint8Array(1024)]));
+					link.click();
+				}),
+			]);
+			return started;
+		};
+		await download(createDynamicBrowserContextOptions());
+		// Playwright does not say when Chromium has dropped a download. A later one that is accepted
+		// shows that the first had its time, and where its file would be.
+		const accepted = await (await download({ acceptDownloads: true })).path();
+		expect(await readdir(downloads.path)).toEqual([basename(accepted)]);
 	} finally {
 		await release();
 	}
