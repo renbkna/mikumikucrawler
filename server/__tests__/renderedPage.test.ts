@@ -15,6 +15,9 @@ const shell = (body: string) =>
 const script = (source: string) =>
 	new Response(source, { headers: { "content-type": "application/javascript" } });
 
+const hashOf = (content: string) =>
+	`sha256-${createHash("sha256").update(content).digest("base64")}`;
+
 test("a page is laid out for a desktop window", async () => {
 	const { text } = await renderOnce({
 		"/": () =>
@@ -113,13 +116,12 @@ test("a stylesheet counts as loaded without being downloaded, so a lazy part of 
 		"/": () =>
 			shell(
 				`<script>
-					const styles = ["/part.css", "https://cdn.test/part.css"].map((href) => {
-						const link = Object.assign(document.createElement("link"), {
-							rel: "stylesheet",
-							crossOrigin: "",
-							integrity: "sha256-${createHash("sha256").update("p{color:teal}").digest("base64")}",
-							href,
-						});
+					const integrity = "${hashOf("p{color:teal}")}";
+					const styles = [
+						{ rel: "stylesheet", crossOrigin: "", integrity, href: "/part.css" },
+						{ integrity, crossOrigin: "", rel: "stylesheet", href: "https://cdn.test/part.css" },
+					].map((properties) => {
+						const link = Object.assign(document.createElement("link"), properties);
 						document.head.append(link);
 						return new Promise((resolve, reject) => Object.assign(link, { onload: resolve, onerror: reject }));
 					});
@@ -131,6 +133,33 @@ test("a stylesheet counts as loaded without being downloaded, so a lazy part of 
 	});
 	expect(text).toContain("The lazily loaded article.");
 	expect(requested).toEqual(["/"]);
+});
+
+test("a script that a page preloads with its hash is asked for once", async () => {
+	const part = 'document.querySelector("main").textContent = "The part itself.";';
+	const { text, requested } = await renderOnce({
+		"/": () =>
+			shell(
+				`<script>
+					const shared = { crossOrigin: "", integrity: "${hashOf(part)}" };
+					const preload = Object.assign(document.createElement("link"), {
+						rel: "preload",
+						as: "script",
+						...shared,
+						href: "/part.js",
+						onload: () => {
+							document.head.append(
+								Object.assign(document.createElement("script"), { ...shared, src: "/part.js" }),
+							);
+						},
+					});
+					document.head.append(preload);
+				</script>`,
+			),
+		"/part.js": () => script(part),
+	});
+	expect(text).toBe("The part itself.");
+	expect(requested).toEqual(["/", "/part.js"]);
 });
 
 test("a saved page asks the site for nothing more and ends its open downloads", async () => {

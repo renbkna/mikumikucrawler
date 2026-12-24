@@ -43,14 +43,15 @@ function removeDatagramNetwork(): void {
 
 /**
  * Runs in the page before its scripts. Stylesheets are answered with an empty one, which matches no
- * hash. Scripts that load the styles of a lazy part with a hash would give up the part.
+ * hash. Scripts that load the styles of a lazy part with a hash would give up the part. Only links
+ * already known as preloads keep theirs: without it Chromium asks for a preloaded script again.
  */
 function ignoreStylesheetHashes(): void {
 	const integrity = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, "integrity");
 	Object.defineProperty(HTMLLinkElement.prototype, "integrity", {
 		...integrity,
 		set(this: HTMLLinkElement, hash: string) {
-			if (!this.relList.contains("stylesheet")) integrity?.set?.call(this, hash);
+			if (["preload", "modulepreload"].includes(this.rel)) integrity?.set?.call(this, hash);
 		},
 	});
 }
