@@ -137,9 +137,10 @@ test.serial.each<
 			redirectUrl: null,
 		},
 	]);
-	expect([...crawl.storage.repos.pages.iterateForExport(crawl.id)]).toHaveLength(
-		outcome === "success" ? 1 : 0,
-	);
+	const { pages, crawlItems } = crawl.storage.repos;
+	expect([...pages.iterateForExport(crawl.id)]).toHaveLength(outcome === "success" ? 1 : 0);
+	// It was asked for, so it uses up a page of its site, saved or not.
+	expect(crawlItems.listTerminalUrls(crawl.id)).toMatchObject([{ chargedDomain: "site.test" }]);
 	// The activity log says the same and names the page.
 	const logged = crawl.events.flatMap(({ type, payload }) =>
 		type === "crawl.log" ? [payload] : [],
