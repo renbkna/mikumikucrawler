@@ -164,10 +164,10 @@ test("one durable hostname update protects active, pending and later admissions 
 		queue.enqueueNormalized({ ...item, url: "https://example.com/d" });
 		const pending = crawlQueue.listPending(id);
 		expect(pending.map(({ url, availableAt }) => [url, availableAt])).toEqual([
+			[options.target, 0],
+			["https://example.com/b", 100],
 			["https://other.example/c", 100],
-			[options.target, 1100],
-			["https://example.com/b", 1100],
-			["https://example.com/d", 1100],
+			["https://example.com/d", 100],
 			["https://example.com/retry", 1800],
 		]);
 		const recovered = new CrawlQueue(

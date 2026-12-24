@@ -34,12 +34,10 @@ export function createCrawlQueueRepo(db: Database) {
 		"UPDATE crawl_queue_items SET depth = ?, parent_url = ? WHERE crawl_id = ? AND url = ?",
 	);
 	const listItems = db.prepare<QueueItemRow, [string]>(`
-		SELECT q.url, q.depth, q.retries, q.parent_url, q.redirect_url, q.domain,
-			MAX(q.available_at, COALESCE(d.next_allowed_at, 0)) AS available_at
-		FROM crawl_queue_items q
-		LEFT JOIN crawl_domain_state d ON d.crawl_id = q.crawl_id AND d.delay_key = q.domain
-		WHERE q.crawl_id = ?
-		ORDER BY available_at ASC, q.created_at ASC, q.id ASC
+		SELECT url, depth, retries, parent_url, redirect_url, domain, available_at
+		FROM crawl_queue_items
+		WHERE crawl_id = ?
+		ORDER BY available_at ASC, created_at ASC, id ASC
 	`);
 	const clearItems = db.prepare<never, [string]>(
 		"DELETE FROM crawl_queue_items WHERE crawl_id = ?",

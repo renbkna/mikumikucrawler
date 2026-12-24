@@ -55,3 +55,21 @@ test.serial.each<[string, SiteRoutes, readonly [string, ...string[]]]>([
 	const pages = crawl.requests.filter(([, url]) => /busy\.test\/[12]$/.test(url));
 	expect(pages.map(([at]) => at >= DAY)).toEqual([true, true]);
 });
+
+// docs/configuration.md: this delay also holds after a pause.
+test.serial("a pause opens a closed site for none of its pages", async () => {
+	await using crawl = startQueuedCrawl(
+		{ [`${BUSY}/busy`]: closedForADay(), [`${BUSY}/1`]: () => page("1", "text") },
+		[`${BUSY}/busy`, `${BUSY}/1`],
+		{ respectRobots: false },
+	);
+	await crawl.advanceTo(1000);
+	await crawl.manager.stop(crawl.id);
+	expect(crawl.manager.get(crawl.id)?.status).toBe("paused");
+	crawl.manager.resume(crawl.id);
+	expect(await crawl.finish()).toMatchObject({ status: "completed" });
+	expect(crawl.requests).toEqual([
+		[0, `${BUSY}/busy`],
+		[DAY, `${BUSY}/1`],
+	]);
+});
