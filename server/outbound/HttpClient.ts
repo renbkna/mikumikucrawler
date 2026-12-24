@@ -204,8 +204,7 @@ export class PinnedHttpClient implements HttpClient {
 			for (const setCookie of response.headers.getSetCookie()) {
 				await cookies.setCookie(setCookie, url.href, { ignoreError: true });
 			}
-			const location =
-				REDIRECT_STATUS_CODES.has(response.status) && response.headers.get("location");
+			const location = REDIRECT_STATUS_CODES.has(response.status) && redirectLocation(response);
 			if (!location) return withEffectiveUrl(response, url.href);
 
 			await disposeResponseBody(response);
@@ -251,6 +250,16 @@ export class PinnedHttpClient implements HttpClient {
 		}
 		throw toError(lastError);
 	}
+}
+
+/**
+ * The Location of a response. Servers that forget to escape it write its bytes as they are, mostly
+ * UTF-8. Headers give one character for each byte, and browsers ask for exactly these bytes.
+ */
+function redirectLocation({ headers }: Response): string | undefined {
+	return headers
+		.get("location")
+		?.replace(/[\x80-\xff]/g, (byte) => `%${byte.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
 /** The cookies of one request and its redirects, beginning with those that the caller sends. */

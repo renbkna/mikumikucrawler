@@ -61,6 +61,18 @@ test("records an HTTP redirect even when its destination cannot resolve", async 
 	expect(urls()).toEqual([START]);
 });
 
+// Servers often forget to escape a Location. Browsers ask for the bytes that they got.
+test.each([
+	["UTF-8", Buffer.from("/初音?q=é"), "https://example.com/%E5%88%9D%E9%9F%B3?q=%C3%A9"],
+	["Latin-1", Buffer.from("/café", "latin1"), "https://example.com/caf%E9"],
+	["UTF-8 in its host", Buffer.from("https://bücher.example/"), "https://xn--bcher-kva.example/"],
+])("a Location in unescaped %s leads where a browser goes", async (_, bytes, destination) => {
+	const { client, urls } = leadingTo(bytes.toString("latin1"));
+
+	expect((await client.fetch({ url: START })).url).toBe(destination);
+	expect(urls()).toEqual([START, destination]);
+});
+
 test("exposes the validated logical URL after redirects", async () => {
 	const { client } = leadingTo("https://final.example/docs/");
 
