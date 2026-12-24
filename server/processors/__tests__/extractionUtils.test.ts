@@ -65,6 +65,7 @@ describe("page extraction", () => {
 				<video src="clip.mp4"></video>
 				<audio><source src="song.ogg"></audio>
 				<img src="javascript:alert(1)">
+				<img src="http://[">
 			</body>
 		`);
 
