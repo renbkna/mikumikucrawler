@@ -1,6 +1,7 @@
 import { RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ResumableSessionSummary } from "../../shared/contracts/index.js";
+import { useFocusHandoff } from "../hooks/useFocusHandoff";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Modal } from "./Modal";
 import { Sticker } from "./Sticker";
@@ -44,6 +45,8 @@ export function ResumeSessionsPanel({
 }: Readonly<ResumeSessionsPanelProps>) {
 	const canRefresh = !isLoading && !isActionPending;
 	const refreshOnOpen = useEffectEvent(onRefresh);
+	const refreshButton = useRef<HTMLButtonElement>(null);
+	const handOver = useFocusHandoff(refreshButton);
 	const [pendingDelete, setPendingDelete] = useState<ResumableSessionSummary | null>(null);
 
 	// The panel is mounted only while open, so opening it refreshes the list.
@@ -76,6 +79,7 @@ export function ResumeSessionsPanel({
 				<form method="dialog" className="flex items-center gap-2">
 					{/* The dialog focuses this button before the opening refresh starts. Keep it focusable. */}
 					<button
+						ref={refreshButton}
 						type="button"
 						onClick={canRefresh ? onRefresh : undefined}
 						aria-disabled={!canRefresh}
@@ -149,7 +153,7 @@ export function ResumeSessionsPanel({
 
 				{/* Session list */}
 				{sessions.map((session) => (
-					<article key={session.id} className="saved-row">
+					<article key={session.id} ref={handOver} className="saved-row">
 						<div className="saved-info">
 							<p title={session.target}>{session.target}</p>
 							<div>
@@ -166,9 +170,9 @@ export function ResumeSessionsPanel({
 						<div className="session-actions">
 							<button
 								type="button"
-								onClick={() => setPendingDelete(session)}
-								disabled={isActionPending}
-								className="p-2 rounded-xl text-[var(--soft)] hover:text-rose-700 hover:bg-rose-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+								onClick={isActionPending ? undefined : () => setPendingDelete(session)}
+								aria-disabled={isActionPending}
+								className="p-2 rounded-xl text-[var(--soft)] hover:text-rose-700 hover:bg-rose-50 transition-colors aria-disabled:opacity-40 aria-disabled:cursor-not-allowed"
 								aria-label={`Delete session for ${session.target}`}
 								title="Delete session"
 							>
@@ -179,8 +183,8 @@ export function ResumeSessionsPanel({
 								onClick={() => {
 									void handleResume(session);
 								}}
-								disabled={isActionPending}
-								className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-miku-teal hover:bg-miku-teal-dark text-miku-text text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+								aria-disabled={isActionPending}
+								className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-miku-teal hover:bg-miku-teal-dark text-miku-text text-xs font-bold transition-colors aria-disabled:opacity-40 aria-disabled:cursor-not-allowed"
 								aria-label={`Resume session for ${session.target}`}
 							>
 								<RotateCcw className="w-3.5 h-3.5" />

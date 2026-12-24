@@ -152,8 +152,8 @@ export default function App() {
 									<button
 										type="button"
 										className="primary"
-										disabled={!crawl.canPause}
-										onClick={crawl.pauseCrawl}
+										aria-disabled={!crawl.canPause}
+										onClick={crawl.canPause ? crawl.pauseCrawl : undefined}
 									>
 										<Pause size={16} />
 										Pause crawl
@@ -161,8 +161,10 @@ export default function App() {
 									<button
 										type="button"
 										className="secondary danger"
-										disabled={!crawl.canForceStop}
-										onClick={() => setDialog({ kind: "stop", crawlId: id })}
+										aria-disabled={!crawl.canForceStop}
+										onClick={() => {
+											if (crawl.canForceStop) setDialog({ kind: "stop", crawlId: id });
+										}}
 									>
 										<Square size={14} />
 										Force stop
@@ -174,8 +176,9 @@ export default function App() {
 										<button
 											type="button"
 											className="primary"
-											disabled={!crawl.canStart}
+											aria-disabled={!crawl.canStart}
 											onClick={() => {
+												if (!crawl.canStart) return;
 												beam.skip();
 												void crawl.resumeCrawl(id);
 											}}

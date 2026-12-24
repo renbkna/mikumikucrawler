@@ -204,6 +204,9 @@
 	font-weight: 650;
 	letter-spacing: -0.035em;
 }
+.target-field input:read-only {
+	cursor: default;
+}
 .target-field > svg {
 	width: clamp(1.35rem, 2.45vw, 2.2rem);
 	height: auto;
@@ -292,13 +295,13 @@ input::placeholder {
 	position: relative;
 	margin-top: -20%;
 }
-.primary:hover:not(:disabled) {
+.primary:hover:not(:disabled, [aria-disabled="true"]) {
 	background: var(--miku-pink-dark);
 }
-.secondary:hover:not(:disabled) {
+.secondary:hover:not(:disabled, [aria-disabled="true"]) {
 	background: #ffe357;
 }
-:is(.primary, .secondary):active:not(:disabled) {
+:is(.primary, .secondary):active:not(:disabled, [aria-disabled="true"]) {
 	transform: translate(3px, 4px);
 	box-shadow: none;
 }

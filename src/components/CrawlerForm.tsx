@@ -20,10 +20,10 @@ export function CrawlerForm({
 	const [committed, setCommitted] = useState(false);
 	const validation = target ? normalizeCanonicalHttpUrl(target) : null;
 	const error = validation && "error" in validation ? validation.error : null;
-	const disabled = !canStart || !target.trim();
+	const empty = !target.trim();
 	const launch = (quick: boolean) => {
 		setCommitted(true);
-		if (!disabled && validation && "url" in validation) onStart(quick);
+		if (canStart && validation && "url" in validation) onStart(quick);
 	};
 	function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -49,7 +49,7 @@ export function CrawlerForm({
 					autoComplete="url"
 					placeholder="Enter a website URL"
 					value={target}
-					disabled={!canStart}
+					readOnly={!canStart}
 					onChange={(event) => setTarget(event.target.value)}
 					onBlur={() => setCommitted(true)}
 					aria-invalid={committed && error ? true : undefined}
@@ -71,13 +71,15 @@ export function CrawlerForm({
 				</p>
 			)}
 			<div className="launch-actions">
-				<button className="primary" type="submit" disabled={disabled}>
+				{/* A launch under way must not take the focus from the button that started it. */}
+				<button className="primary" type="submit" disabled={empty} aria-disabled={!canStart}>
 					<Sticker name="beam" size={38} /> Miku Miku Beam!
 				</button>
 				<button
 					type="button"
 					className="secondary"
-					disabled={disabled}
+					disabled={empty}
+					aria-disabled={!canStart}
 					aria-label="Quick launch without animation or audio"
 					title="Skip animation and audio"
 					onClick={() => launch(true)}

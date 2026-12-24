@@ -37,9 +37,11 @@ test.each([
 			/>,
 		),
 	);
-	expect($("#target-url").is(":disabled")).toBe(!canStart);
+	expect($("#target-url").is("[readonly]")).toBe(!canStart);
 	expect($("#target-url").attr("spellcheck")).toBe("false");
-	expect($(".launch-actions button:disabled")).toHaveLength(disabled ? 2 : 0);
+	expect($(".launch-actions button:is(:disabled,[aria-disabled=true])")).toHaveLength(
+		disabled ? 2 : 0,
+	);
 	expect($("[role=alert], #target-url[aria-invalid], #target-url[aria-describedby]")).toHaveLength(
 		0,
 	);

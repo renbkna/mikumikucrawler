@@ -81,3 +81,85 @@ test("what the server refuses in Saved crawls is announced there", async () => {
 		await dialog.getByRole("alert").getByText("Database is busy").waitFor();
 	});
 });
+
+/** Presses a button twice while the server has not answered yet, then lets it answer. */
+async function pressTwice(page: Page, name: string | RegExp, key = "Enter") {
+	await page.evaluate("hold()");
+	await button(page, name).press(key);
+	await page.waitForFunction("server.commands.length>0");
+	await page.keyboard.press(key);
+	await page.evaluate("answer()");
+}
+const commands = (page: Page) => page.evaluate<string[]>("server.commands");
+
+test("a launch button and the URL field keep the focus when the server refuses the launch", async () => {
+	await withMonitor(async (page) => {
+		const field = page.getByLabel("Target URL");
+		const refused = () => page.getByText("Server is full").first().waitFor();
+		await page.evaluate("server.refuse='Server is full'");
+		await field.fill(TARGET);
+		const quick = "Quick launch without animation or audio";
+		await pressTwice(page, quick);
+		await refused();
+		expect(await commands(page), "one press, one launch").toEqual(["create"]);
+		expect(await focused(page)).toBe(quick);
+
+		await page.evaluate("hold()");
+		await field.press("Enter");
+		await page.waitForFunction("server.commands.length>0");
+		await page.keyboard.type("x");
+		await page.evaluate("answer()");
+		await page.getByRole("button", { name: quick, disabled: false }).waitFor();
+		expect(await field.inputValue(), "a launch under way cannot be edited").toBe(TARGET);
+		expect(await field.evaluate((el) => el === document.activeElement)).toBe(true);
+	});
+});
+
+test("the controls of a crawl keep the focus while the server works on them", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await pressTwice(page, "Pause crawl", "Space");
+		await button(page, "Resume crawl").waitFor();
+		expect(await focused(page)).toBe("Resume crawl");
+		expect(await commands(page)).toEqual(["pause"]);
+		await pressTwice(page, "Resume crawl", "Space");
+		await button(page, "Pause crawl").waitFor();
+		expect(await focused(page)).toBe("Pause crawl");
+		expect(await commands(page)).toEqual(["resume"]);
+
+		await button(page, "Force stop").press("Enter");
+		await button(page, "Cancel").press("Enter");
+		await page.getByRole("dialog").waitFor({ state: "detached" });
+		expect(await focused(page)).toBe("Force stop");
+	});
+});
+
+test("Saved crawls keeps the focus on a row while the server works on it, and inside once the row is gone", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await button(page, "Pause crawl").click();
+		await button(page, "Resume crawl").waitFor();
+		await button(page, "Saved crawls").click();
+		const remove = button(page, /^Delete session/);
+		const confirm = page
+			.getByRole("dialog", { name: "Delete saved crawl?" })
+			.getByRole("button", { name: "Delete" });
+		await page.evaluate("server.refuse='Database is busy'");
+		await pressTwice(page, /^Resume session/);
+		await page.getByRole("alert").getByText("Database is busy").waitFor();
+		expect(await commands(page)).toEqual(["resume"]);
+		expect(await focused(page)).toBe(`Resume session for ${TARGET}`);
+
+		await remove.press("Enter");
+		await confirm.press("Enter");
+		await page.waitForFunction("server.commands.includes('delete')");
+		await page.getByRole("alert").getByText("Database is busy").waitFor();
+		expect(await focused(page)).toBe(`Delete session for ${TARGET}`);
+
+		await page.evaluate("server.refuse=null");
+		await remove.press("Enter");
+		await confirm.press("Enter");
+		await remove.waitFor({ state: "detached" });
+		expect(await focused(page)).toBe("Refresh session list");
+	});
+});

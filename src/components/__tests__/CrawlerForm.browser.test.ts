@@ -58,10 +58,10 @@ test("starting with an invalid target shows the error instead of starting", asyn
 		await page.getByRole("button", { name: "Quick launch without animation or audio" }).click();
 		expect(await page.evaluate("starts")).toEqual(["full", "quick"]);
 		expect(await page.evaluate("prevented")).toBe(true);
-		// Browser-native disabled controls do not prevent form.requestSubmit().
+		// Neither native nor ARIA-disabled controls prevent form.requestSubmit().
 		await page.evaluate("window.busy=true;window.prevented=false");
 		await field.fill("example.org");
-		expect(await field.isDisabled()).toBe(true);
+		expect(await field.isEditable()).toBe(false);
 		await field.evaluate((input) => {
 			if (!(input instanceof HTMLInputElement) || !input.form)
 				throw new Error("Missing target form");
