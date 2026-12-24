@@ -47,6 +47,8 @@ export const scopes = {
 			"server/outbound/__tests__",
 			"server/utils/__tests__",
 			"server/domain/crawl/__tests__/fetchService.test.ts",
+			"server/domain/crawl/__tests__/fetchedDocuments.test.ts",
+			"server/domain/crawl/__tests__/responseStatus.test.ts",
 			"server/domain/crawl/__tests__/robotsService.test.ts",
 			"server/domain/crawl/__tests__/crawlState.test.ts",
 		],
