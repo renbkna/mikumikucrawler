@@ -67,7 +67,10 @@ export const stopCrawl=(id,mode)=>command(mode,()=>{
 	return snapshot();
 });
 export const deleteCrawl=()=>command("delete",()=>{server.saved=server.saved.slice(1);return null});
-export function downloadCrawlExport(){}
+export async function downloadCrawlExport(id){
+	return server.crawl?.id===id?{ok:true,data:{blob:new Blob(["{}"]),filename:"crawl.json"}}
+		:{ok:false,status:404,error:"Crawl not found"};
+}
 export function subscribeToCrawlEvents(id,handlers){
 	server.stream=handlers;
 	queueMicrotask(()=>{

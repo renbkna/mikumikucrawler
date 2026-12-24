@@ -45,6 +45,8 @@ export interface CrawlControllerState {
 	stats: CrawlCounters;
 	results: CrawlResult[];
 	stopReason: string | null;
+	/** The server no longer has the shown crawl. All that is left of it is what this tab has read. */
+	isMissing: boolean;
 	/** The user was told that the server fetches this crawl without the rendering it asked for. */
 	staticFallbackNoticed: boolean;
 	queueStats: QueueStats | null;
@@ -89,6 +91,7 @@ export function createInitialCrawlControllerState(): CrawlControllerState {
 		stats: createEmptyCrawlCounters(),
 		results: [],
 		stopReason: null,
+		isMissing: false,
 		staticFallbackNoticed: false,
 		queueStats: null,
 		crawledPages: [],
@@ -165,6 +168,13 @@ export function canStartCommand(
 		case "delete":
 			return true;
 	}
+}
+
+export function canExport({
+	storedPageCount,
+	isMissing,
+}: Pick<CrawlControllerState, "storedPageCount" | "isMissing">): boolean {
+	return storedPageCount > 0 && !isMissing;
 }
 
 export function crawlProgress({

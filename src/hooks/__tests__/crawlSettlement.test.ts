@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { crawlProgress, getCrawlCommandAvailability } from "../crawlControllerState";
-import { active, counters, page, received, recovered, reduce } from "./reducerFixture";
+import { canExport, crawlProgress, getCrawlCommandAvailability } from "../crawlControllerState";
+import { active, counters, page, received, recovered, reduce, summary } from "./reducerFixture";
 
 // How a run ends for the tab that shows it, and what the tab says about it.
 
@@ -107,8 +107,36 @@ test("a crawl that no longer exists ends in place and frees the controls", () =>
 		storedPageCount: 1,
 	});
 	expect(getCrawlCommandAvailability(ended).canStart).toBe(true);
-
 	expect(reduce(state, { ...missing, crawlId: "crawl-2" }).state).toEqual(state);
-	const completed = active({ runPhase: "completed" });
-	expect(reduce(completed, missing).state).toEqual(completed);
+});
+
+test("the saved pages of a crawl can be exported as long as the server has it", () => {
+	const missing = { type: "crawlMissing", crawlId: "crawl-1", reason: "Crawl not found" } as const;
+	expect(canExport(active())).toBe(false);
+	for (const runPhase of ["running", "paused", "completed"] as const) {
+		const shown = active({ runPhase, storedPageCount: 1 });
+		expect(canExport(shown)).toBe(true);
+		expect(canExport(reduce(shown, { ...missing, crawlId: "crawl-2" }).state)).toBe(true);
+		const { state } = reduce(shown, missing);
+		expect(canExport(state)).toBe(false);
+		// An answer from before the deletion can arrive after it.
+		const late = reduce(state, recovered({ status: runPhase }, { pageCount: 1 })).state;
+		expect(canExport(late)).toBe(false);
+		const launched = {
+			type: "crawlAccepted",
+			kind: "start",
+			data: summary({ id: "new" }),
+		} as const;
+		const next = reduce(
+			late,
+			launched,
+			received("crawl.page", { ...page(1), pageCount: 1 }, 1, "new"),
+		);
+		expect(canExport(next.state)).toBe(true);
+	}
+	const completed = active({ runPhase: "completed", stopReason: null });
+	expect(reduce(completed, missing).state).toMatchObject({
+		runPhase: "completed",
+		stopReason: null,
+	});
 });

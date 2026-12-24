@@ -441,9 +441,11 @@ function reduceState(
 				...state,
 				resumableSessions: removeResumableSession(state.resumableSessions, action.crawlId),
 			};
-			if (state.activeCrawlId !== action.crawlId || isTerminalRunPhase(state.runPhase)) return next;
+			if (state.activeCrawlId !== action.crawlId) return next;
+			if (isTerminalRunPhase(state.runPhase)) return { ...next, isMissing: true };
 			return {
 				...next,
+				isMissing: true,
 				runPhase: "stopped",
 				stopReason: action.reason,
 				queueStats: retainedQueueStats(state, state.stats, "stopped"),

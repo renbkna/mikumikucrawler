@@ -72,6 +72,7 @@ test("a deleted crawl is gone, also for a tab that still shows it", async () => 
 	await notification(first, "Crawl not found").waitFor();
 	await first.getByText("Crawl was stopped").waitFor();
 	expect(await first.getByRole("button", { name: "Resume crawl" }).count()).toBe(0);
+	expect(await first.getByRole("button", { name: /^Export/ }).isDisabled()).toBe(true);
 	// The server has nothing left to read, search or export. What the tab has already shown stays.
 	expect(await mapNode(first, START).count()).toBe(1);
 	expect(await totals(first)).toBe("6 saved 0 failed 0 skipped");

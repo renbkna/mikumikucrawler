@@ -215,6 +215,43 @@ test("a new view gives the focus to its heading, and a dialog gives it back", as
 	});
 });
 
+test("Export is taken back, but not from under the focus, once it finds its crawl deleted", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await page.evaluate("settle('completed')");
+		const open = button(page, /^Export/);
+		const json = button(page, "JSON Format");
+		await open.press("Enter");
+		await json.press("Enter");
+		await page.getByText("JSON download ready").first().waitFor();
+		expect(await open.isDisabled()).toBe(false);
+
+		// The server made room for another crawl. Nothing has told the tab yet.
+		await page.evaluate("server.crawl=null");
+		await open.press("Enter");
+		await json.press("Enter");
+		await page.getByText("Crawl not found").first().waitFor();
+		expect(await open.isDisabled()).toBe(true);
+		await page.keyboard.press("Enter");
+		expect(await page.getByRole("dialog").count()).toBe(0);
+		expect(await focused(page)).toBe("Export1");
+		// The crawl itself ended well, whatever became of it since.
+		await page.getByText("Crawl complete", { exact: true }).waitFor();
+	});
+});
+
+test("an open Export closes once the tab learns that its crawl is deleted", async () => {
+	await withMonitor(async (page) => {
+		await launchCrawl(page);
+		await button(page, /^Export/).press("Enter");
+		await button(page, "JSON Format").waitFor();
+		await page.evaluate("server.crawl=null;server.stream.onError()");
+		await page.getByRole("dialog").waitFor({ state: "detached" });
+		expect(await button(page, /^Export/).isDisabled()).toBe(true);
+		await page.waitForFunction("document.activeElement?.localName==='h1'");
+	});
+});
+
 test("a crawl that ends by itself takes the focus from Pause to the heading", async () => {
 	await withMonitor(async (page) => {
 		await launchCrawl(page);

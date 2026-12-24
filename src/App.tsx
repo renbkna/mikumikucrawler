@@ -78,6 +78,9 @@ export default function App() {
 	const crawlDialog = typeof dialog === "object" ? dialog : null;
 	const forceStop = crawlDialog?.kind === "stop";
 	if (forceStop && (crawlDialog.crawlId !== id || !crawl.canForceStop)) setDialog(null);
+	// An export that is still open keeps its crawl when the monitor shows another one.
+	if (crawlDialog?.kind === "export" && crawlDialog.crawlId === id && !crawl.canExport)
+		setDialog(null);
 
 	async function start(quick: boolean) {
 		if (quick) beam.skip();
@@ -260,6 +263,7 @@ export default function App() {
 						</div>
 						<ActionButtons
 							storedPageCount={crawl.storedPageCount}
+							canExport={crawl.canExport}
 							onExport={() => setDialog({ kind: "export", crawlId: id })}
 							showDetails={showDetails}
 							setShowDetails={setShowDetails}

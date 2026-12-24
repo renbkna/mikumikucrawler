@@ -15,6 +15,7 @@ import {
 } from "../api/crawls";
 import type { ApiFailure, ApiResult } from "../api/result";
 import {
+	canExport,
 	crawlProgress,
 	displayedRunPhase,
 	getCrawlCommandAvailability,
@@ -212,6 +213,8 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 			const result = await downloadCrawlExport(crawlId, format, signal);
 			if (signal.aborted) return;
 			if (!result.ok) {
+				if (result.status === 404)
+					dispatch({ type: "crawlMissing", crawlId, reason: result.error });
 				addToast("error", result.error);
 				return;
 			}
@@ -228,7 +231,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 			}, 100);
 			addToast("success", `${format.toUpperCase()} download ready`);
 		},
-		[addToast, getControllerLifetimeSignal],
+		[addToast, dispatch, getControllerLifetimeSignal],
 	);
 
 	const clearLogs = useCallback(() => dispatch({ type: "logsCleared" }), [dispatch]);
@@ -251,6 +254,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 		queueStats: state.queueStats,
 		crawledPages: state.crawledPages,
 		storedPageCount: state.storedPageCount,
+		canExport: canExport(state),
 		progress: crawlProgress(state),
 		runPhase: displayedRunPhase(state),
 		logs: state.logs,
