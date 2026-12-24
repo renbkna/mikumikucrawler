@@ -370,6 +370,21 @@ test("ranked search refreshes preserve pins and Follow latest returns to the new
 	});
 });
 
+test("the text of each page that the inspector follows is there without a wait", async () => {
+	await withBrowserProbe(probe, async (page) => {
+		// A fast crawl replaces the page that is shown several times a second.
+		await page.clock.install();
+		for (const [id, text] of [
+			[1, "Test heading"],
+			[5, "Redirected page"],
+		] as const) {
+			await page.evaluate(`append(${id})`);
+			await page.clock.runFor(100);
+			await page.frameLocator("iframe").getByText(text).waitFor();
+		}
+	});
+});
+
 test("the inspector follows new pages, preserves pinning and keeps Reader, Links and Source offline", async () => {
 	await withBrowserProbe(probe, async (page) => {
 		const requests: string[] = [];
