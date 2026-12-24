@@ -51,6 +51,7 @@ test.serial.each<
 		"failure",
 		"Content processing failed",
 	],
+	["an empty page", () => html("<main></main>"), 200, "failure", "No usable page content"],
 	[
 		"a page that only says that it loads",
 		() => html("<main>Loading...</main>"),

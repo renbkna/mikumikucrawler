@@ -50,22 +50,9 @@ export function mergeRobotsDirectives(
 	};
 }
 
-export function isSoft404(
-	title: string,
-	mainContent: string,
-	contentLength: number,
-	linkCount = 0,
-): boolean {
+/** Whether a short page says that it is missing, though its server answered with success. */
+export function isSoft404(title: string, mainContent: string, contentLength: number): boolean {
 	const trimmedMainContent = mainContent.trim();
-	if (
-		linkCount === 0 &&
-		contentLength > 0 &&
-		contentLength < SOFT_404_CONSTANTS.TINY_CONTENT_BYTES &&
-		trimmedMainContent.length === 0
-	) {
-		return true;
-	}
-
 	if (contentLength < SOFT_404_CONSTANTS.SHORT_CONTENT_BYTES) {
 		const missingStatus = /^(?:error\s+)?404(?:\s+error)?[.!]?$/i;
 		if (missingStatus.test(title.trim()) || missingStatus.test(trimmedMainContent)) return true;

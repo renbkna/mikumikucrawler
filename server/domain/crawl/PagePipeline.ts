@@ -301,7 +301,7 @@ export class PagePipeline {
 		if (html && isClientErrorShell(title, mainContent))
 			return finish("failure", "Client error shell detected");
 		const { noindex, nofollow } = mergeRobotsDirectives(content.robots, fetched.xRobotsTag);
-		if (html && !noindex && isSoft404(title, mainContent, contentLength, links.length))
+		if (html && !noindex && isSoft404(title, mainContent, contentLength))
 			return finish("skip", "Soft 404 skipped");
 
 		if (!nofollow) {

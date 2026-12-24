@@ -122,12 +122,7 @@ export const DYNAMIC_RENDER_TIMEOUT_MS =
  * Pages with HTTP 200 but "not found" content are flagged and skipped.
  */
 export const SOFT_404_CONSTANTS = {
-	/**
-	 * Content-length in bytes below which an effectively empty page is flagged
-	 * as a soft 404.
-	 */
-	TINY_CONTENT_BYTES: 500,
-	/** Content-length below which keyword matching is also checked. */
+	/** Content-length in bytes below which a page is checked for them. */
 	SHORT_CONTENT_BYTES: 3000,
 	/** Keywords whose presence in title or short content indicates a soft 404. */
 	KEYWORDS: [

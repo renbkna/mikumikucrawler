@@ -124,11 +124,7 @@ test.each([
 	expect(parseRobotsDirectives(header, "MikuCrawler")).toEqual({ noindex, nofollow });
 });
 
-test("distinguishes empty responses, navigable shells and short missing-page messages", () => {
-	expect(isSoft404("", " ", 0)).toBe(false);
-	expect(isSoft404("", " ", 499)).toBe(true);
-	expect(isSoft404("", " ", 500)).toBe(false);
-	expect(isSoft404("", " ", 499, 1)).toBe(false);
+test("only a short page with a missing-page message counts as missing", () => {
 	for (const message of [" ERROR  404! ", "404 Error.", "This PAGE DOES NOT EXIST"]) {
 		expect(isSoft404("help", message, 2999)).toBe(true);
 		expect(isSoft404(message, "help", 2999)).toBe(true);
