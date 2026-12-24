@@ -244,6 +244,10 @@ test("a node that new results move starts from where it is seen, also in the mid
 
 test("results that arrive between two frames scroll the map once", async () => {
 	await withLiveMap(30, async (page) => {
+		// The scroll of the pages that are already there is over.
+		await page.evaluate(
+			() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+		);
 		await page.evaluate(() => {
 			const frames = new Map<number, FrameRequestCallback>();
 			let last = 0;
