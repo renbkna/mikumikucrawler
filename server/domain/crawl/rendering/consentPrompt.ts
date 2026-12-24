@@ -4,6 +4,7 @@ import type { Logger } from "../../../config/logging.js";
 import { DYNAMIC_RENDERER_CONSTANTS, REQUEST_CONSTANTS } from "../../../constants.js";
 import { raceAbort } from "../../../utils/abort.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
+import type { AcquisitionDeadline } from "../AcquisitionDeadline.js";
 import { CONSENT_WORDS, requiresStrictConsentBypass } from "../consent.js";
 import { isClosedBrowserTargetError, isRecoverableBrowserError } from "./browserPage.js";
 
@@ -168,17 +169,17 @@ export function findConsentPrompt(search: PromptSearch): Element | PromptTrace {
 /** Ends without a result at its time limit. The page stays open: its content is still wanted. */
 async function withinTime<T>(
 	timeoutMs: number,
-	signal: AbortSignal | undefined,
+	deadline: AcquisitionDeadline,
 	run: (ended: AbortSignal) => Promise<T>,
 ): Promise<T | undefined> {
-	const timeout = AbortSignal.timeout(timeoutMs);
+	using limit = deadline.stage(timeoutMs);
 	const settled = new AbortController();
-	const ended = AbortSignal.any([timeout, settled.signal, ...(signal ? [signal] : [])]);
+	const ended = AbortSignal.any([limit.signal, settled.signal]);
 	try {
 		return await raceAbort(run(ended), ended);
 	} catch (error) {
-		signal?.throwIfAborted();
-		if (timeout.aborted) return undefined;
+		deadline.signal.throwIfAborted();
+		if (limit.expired) return undefined;
 		throw error;
 	} finally {
 		settled.abort();
@@ -193,11 +194,11 @@ export async function dismissConsentPrompt(
 		logger: Logger;
 		/** Settles when waiting is over: the page is settled, or was refused to post its consent. */
 		nextDecision: () => Promise<void>;
-		signal?: AbortSignal | undefined;
+		deadline: AcquisitionDeadline;
 		limits?: { appearMs: number; dismissMs: number };
 	},
 ): Promise<ConsentResult> {
-	const { url, logger, signal } = options;
+	const { url, logger, deadline } = options;
 	const limits = options.limits ?? {
 		appearMs: DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS.CONSENT_EVAL,
 		dismissMs: DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS.CONSENT_CLEAR,
@@ -244,7 +245,7 @@ export async function dismissConsentPrompt(
 				await sleep(POLL_INTERVAL_MS, undefined, { signal: ended });
 			}
 		};
-		await withinTime(timeoutMs, signal, (ended) =>
+		await withinTime(timeoutMs, deadline, (ended) =>
 			press ? poll(ended) : Promise.race([poll(ended), decided]),
 		);
 		return seen;
@@ -264,7 +265,7 @@ export async function dismissConsentPrompt(
 		logger.info(`Consent prompt stayed on ${url}`);
 		return "unresolved";
 	} catch (error) {
-		signal?.throwIfAborted();
+		deadline.signal.throwIfAborted();
 		logger.info(`Consent prompt could not be handled on ${url}: ${getErrorMessage(error)}`);
 		return "unresolved";
 	}

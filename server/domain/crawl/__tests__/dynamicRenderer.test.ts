@@ -10,7 +10,6 @@ import {
 	OutboundPolicyError,
 	RedirectChain,
 } from "../../../outbound/HttpClient.js";
-import { OperationTimeoutError } from "../../../utils/timeout.js";
 import { DynamicRenderer } from "../DynamicRenderer.js";
 import { BrowserHost } from "../rendering/BrowserHost.js";
 import {
@@ -34,7 +33,7 @@ import {
 	fulfillRouteWithPinnedHttpClient,
 	type MainDocumentRoute,
 } from "../rendering/routeAnswer.js";
-import { unrestrictedNavigation } from "./fetchFixture.js";
+import { ampleTime, renderPage, unrestrictedNavigation } from "./fetchFixture.js";
 
 const pageUrl = () => "https://page.example/";
 
@@ -224,7 +223,7 @@ describe("dynamic renderer network contract", () => {
 		const evaluate = mock(async (_callback: unknown, _limits: object) => snapshot);
 		const page = { evaluate } as unknown as Page;
 
-		await expect(extractRenderedSnapshot(page)).resolves.toEqual(snapshot);
+		await expect(extractRenderedSnapshot(page, ampleTime())).resolves.toEqual(snapshot);
 		expect(evaluate).toHaveBeenCalledTimes(1);
 		expect(evaluate.mock.calls[0]?.[1]).toEqual({
 			maxBytes: REQUEST_CONSTANTS.MAX_TEXT_DOCUMENT_BYTES,
@@ -252,7 +251,7 @@ describe("dynamic renderer network contract", () => {
 						Node: { ELEMENT_NODE: 1, COMMENT_NODE: 8 },
 					}),
 			} as unknown as Page;
-			const result = await extractRenderedSnapshot(page);
+			const result = await extractRenderedSnapshot(page, ampleTime());
 			if (maxBytes < bytes) expect(result).toBe("tooLarge");
 			else expect(result).toMatchObject({ content: outerHTML });
 		}
@@ -278,9 +277,9 @@ describe("dynamic renderer network contract", () => {
 			}),
 		);
 
-		await expect(extractRenderedSnapshot({ evaluate } as unknown as Page)).resolves.toBe(
-			"tooLarge",
-		);
+		await expect(
+			extractRenderedSnapshot({ evaluate } as unknown as Page, ampleTime()),
+		).resolves.toBe("tooLarge");
 		expect(serialized).toBe(false);
 	});
 
@@ -333,7 +332,7 @@ describe("dynamic renderer network contract", () => {
 			}),
 		} as unknown as Page;
 		const controller = new AbortController();
-		const snapshot = extractRenderedSnapshot(page, controller.signal);
+		const snapshot = extractRenderedSnapshot(page, ampleTime(controller.signal));
 
 		await evaluationStarted.promise;
 		controller.abort(new Error("item deadline"));
@@ -346,7 +345,7 @@ describe("dynamic renderer network contract", () => {
 	test("a readable initial document needs only one readiness sample", async () => {
 		const evaluate = mock(async () => ({ document: "Already rendered", shadowRoots: "Menu" }));
 		const loading = { idleSince: () => undefined };
-		await waitForReadableBody({ evaluate } as unknown as Page, loading, "navigation");
+		await waitForReadableBody({ evaluate } as unknown as Page, loading, "navigation", ampleTime());
 		expect(evaluate).toHaveBeenCalledTimes(1);
 	});
 
@@ -366,7 +365,12 @@ describe("dynamic renderer network contract", () => {
 					}, 230);
 				}, 1_010);
 				const startedAt = performance.now();
-				await waitForReadableBody({ evaluate } as unknown as Page, admission, "navigation");
+				await waitForReadableBody(
+					{ evaluate } as unknown as Page,
+					admission,
+					"navigation",
+					ampleTime(),
+				);
 				expect(performance.now() - startedAt).toBe(1_600);
 			}),
 	);
@@ -386,8 +390,13 @@ describe("dynamic renderer network contract", () => {
 			const controller = new AbortController();
 			const operation =
 				step === "snapshot"
-					? extractRenderedSnapshot(page, controller.signal)
-					: waitForReadableBody(page, { idleSince: () => 0 }, "navigation", controller.signal);
+					? extractRenderedSnapshot(page, ampleTime(controller.signal))
+					: waitForReadableBody(
+							page,
+							{ idleSince: () => 0 },
+							"navigation",
+							ampleTime(controller.signal),
+						);
 			await evaluationStarted.promise;
 			controller.abort(new Error("item deadline"));
 
@@ -817,7 +826,7 @@ describe("dynamic renderer network contract", () => {
 					Node: { ELEMENT_NODE: 1, COMMENT_NODE: 8 },
 				}),
 		} as unknown as Page;
-		expect(await extractRenderedSnapshot(page)).toMatchObject({ content: html });
+		expect(await extractRenderedSnapshot(page, ampleTime())).toMatchObject({ content: html });
 	});
 
 	test("applies the parse-safe limit to browser document responses", async () => {
@@ -1250,7 +1259,7 @@ describe("dynamic renderer network contract", () => {
 			new Error(
 				"browserController.newPage() failed: stale\nCause: Target page, context or browser has been closed.",
 			),
-			new OperationTimeoutError("Rendered document snapshot", 10_000),
+			new DOMException("Acquisition timed out", "TimeoutError"),
 		];
 		for (const error of errors) {
 			const page = {} as Page;
@@ -1294,9 +1303,7 @@ describe("dynamic renderer network contract", () => {
 		try {
 			expect(await renderer.initialize()).toBeUndefined();
 			connected = false;
-			expect(
-				await renderer.render("https://www.youtube.com/watch?v=test", unrestrictedNavigation),
-			).toEqual({
+			expect(await renderPage(renderer, "https://www.youtube.com/watch?v=test")).toEqual({
 				type: "staticFallback",
 				targetUrl: "https://www.youtube.com/watch?v=test",
 			});
@@ -1647,12 +1654,13 @@ test("navigation carries browser settings, seed identity and document callbacks 
 	});
 	try {
 		expect(
-			await renderer.render(seed, {
-				...unrestrictedNavigation,
-				allowLocalhost: true,
-				authorize,
-				leave: () => ({ authorize: authorizeLeaving, onRedirect, onArrival }),
-				onRedirect,
+			await renderPage(renderer, seed, {
+				navigation: {
+					allowLocalhost: true,
+					authorize,
+					leave: () => ({ authorize: authorizeLeaving, onRedirect, onArrival }),
+					onRedirect,
+				},
 			}),
 		).toMatchObject({
 			type: "success",
@@ -1703,7 +1711,7 @@ test.each(["navigation", "readiness", "consent", "snapshot"] as const)(
 			return pageAnswers[step];
 		});
 		try {
-			const result = await renderer.render(songUrl, unrestrictedNavigation);
+			const result = await renderPage(renderer, songUrl);
 			expect(steps.at(-1)).toBe(stage);
 			if (result.type !== "raw") throw new Error("Missing raw handoff");
 			expect(result.response).toBe(response);
@@ -1724,7 +1732,7 @@ test("a navigation during extraction cannot pair one document's metadata with an
 		return songSnapshot;
 	});
 	try {
-		expect(await renderer.render(songUrl, unrestrictedNavigation)).toEqual({
+		expect(await renderPage(renderer, songUrl)).toEqual({
 			type: "staticFallback",
 			targetUrl: landing,
 		});
@@ -1745,7 +1753,7 @@ test("a page that breaks while it follows a redirect is fetched itself, not wher
 		throw new Error("Target page, context or browser has been closed");
 	});
 	try {
-		expect(await renderer.render(songUrl, unrestrictedNavigation)).toMatchObject({
+		expect(await renderPage(renderer, songUrl)).toMatchObject({
 			type: "staticFallback",
 			targetUrl: songUrl,
 		});
@@ -1765,7 +1773,7 @@ test.each(["invalid URL", "recoverable", "unexpected"] as const)(
 			throw new Error(failure === "recoverable" ? "Execution context was destroyed" : "unexpected");
 		});
 		try {
-			expect(await renderer.render(songUrl, unrestrictedNavigation)).toEqual({
+			expect(await renderPage(renderer, songUrl)).toEqual({
 				type: "staticFallback",
 				targetUrl: songUrl,
 			});
@@ -1784,7 +1792,7 @@ test("an unresolved strict consent wall is reported using the routed destination
 		return readable("Before you continue");
 	});
 	try {
-		expect(await renderer.render(songUrl, unrestrictedNavigation)).toEqual({
+		expect(await renderPage(renderer, songUrl)).toEqual({
 			type: "consentBlocked",
 			statusCode: 203,
 			message: expect.stringContaining(finalUrl),
@@ -1808,9 +1816,9 @@ test.each(["application/json", "application/pdf"])(
 			controller.abort(new Error("stop"));
 		});
 		try {
-			await expect(
-				renderer.render(songUrl, unrestrictedNavigation, controller.signal),
-			).rejects.toThrow("stop");
+			await expect(renderPage(renderer, songUrl, { signal: controller.signal })).rejects.toThrow(
+				"stop",
+			);
 			await cancelled.promise;
 			expect(cancel).toHaveBeenCalledTimes(1);
 			expect(close).toHaveBeenCalledTimes(1);
@@ -1831,7 +1839,7 @@ test.serial("navigation timeout closes a stalled page and never reads its DOM", 
 	close.mockImplementationOnce(async () => closed.resolve());
 	vi.useFakeTimers();
 	try {
-		const result = renderer.render(songUrl, unrestrictedNavigation);
+		const result = renderPage(renderer, songUrl);
 		await started.promise;
 		vi.advanceTimersByTime(10000);
 		expect(await result).toEqual({
@@ -1855,7 +1863,7 @@ test("nothing more is asked for once a raw response settled the page", async () 
 		await route("https://example.com/other");
 	});
 	try {
-		const result = await renderer.render(songUrl, unrestrictedNavigation);
+		const result = await renderPage(renderer, songUrl);
 		if (result.type !== "raw") throw new Error("Missing first document");
 		expect(await result.response.json()).toEqual({ title: "First" });
 		expect(fetch.mock.calls.map(([request]) => request.url)).toEqual([songUrl]);
@@ -1874,7 +1882,7 @@ test.each(["policy", "method"] as const)(
 		});
 		if (reason === "method") page.goto.mockImplementationOnce(async (url) => route(url, "POST"));
 		try {
-			expect(await renderer.render(songUrl, unrestrictedNavigation)).toEqual({
+			expect(await renderPage(renderer, songUrl)).toEqual({
 				type: "policyBlocked",
 				message:
 					reason === "method"
@@ -1910,15 +1918,12 @@ test.each(["refused", "failed"] as const)(
 		const statuses: number[] = [];
 		const onArrival = mock(() => {});
 		try {
-			const result = await renderer.render(
-				songUrl,
-				{
-					...unrestrictedNavigation,
+			const result = await renderPage(renderer, songUrl, {
+				navigation: {
 					leave: () => ({ authorize: () => {}, onRedirect: () => {}, onArrival }),
 				},
-				undefined,
-				(status) => statuses.push(status),
-			);
+				onStatus: (status) => statuses.push(status),
+			});
 			if (end === "refused") {
 				expect(result).toMatchObject({ type: "success", result: { statusCode: 203 } });
 				expect(statuses.at(-1)).toBe(203);
@@ -1956,7 +1961,7 @@ test.serial(
 		});
 		vi.useFakeTimers();
 		try {
-			const result = await renderer.render(songUrl, unrestrictedNavigation);
+			const result = await renderPage(renderer, songUrl);
 			expect(samples).toBe(2);
 			if (result.type !== "raw") throw new Error("Post-consent navigation lost");
 			expect(await result.response.json()).toEqual({ title: "After" });
@@ -1984,7 +1989,7 @@ test("the renderer knows an unsupported content result before abort rejects navi
 		throw new Error("net::ERR_ABORTED");
 	});
 	try {
-		expect(await renderer.render(songUrl, unrestrictedNavigation)).toEqual({
+		expect(await renderPage(renderer, songUrl)).toEqual({
 			type: "unsupported",
 			statusCode: 200,
 			contentType: "application/zip",
@@ -2025,7 +2030,7 @@ test.each(["application/json", "application/pdf"])(
 			await pending;
 		});
 		try {
-			expect(await renderer.render(songUrl, unrestrictedNavigation)).toMatchObject({
+			expect(await renderPage(renderer, songUrl)).toMatchObject({
 				type: "success",
 				result: { effectiveUrl: songUrl },
 			});
@@ -2079,9 +2084,9 @@ test.each([
 			);
 		try {
 			const statuses: number[] = [];
-			const result = await renderer.render(url, unrestrictedNavigation, undefined, (status) =>
-				statuses.push(status),
-			);
+			const result = await renderPage(renderer, url, {
+				onStatus: (status) => statuses.push(status),
+			});
 			// A new navigation clears the previous status until headers arrive.
 			expect(statuses).toEqual(scenario === "transport" ? [0] : [0, 203]);
 			expect(close).toHaveBeenCalledTimes(1);

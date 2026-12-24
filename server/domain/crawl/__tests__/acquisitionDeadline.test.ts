@@ -41,6 +41,34 @@ test.serial("overlapping destination waits suspend one shared acquisition budget
 	}
 });
 
+test.serial("a stage stands still with the whole work and ends with it", async () => {
+	vi.useFakeTimers();
+	try {
+		using work = new AcquisitionDeadline(300);
+		using first = work.stage(100);
+		vi.advanceTimersByTime(60);
+		const turn = Promise.withResolvers<void>();
+		const waiting = work.suspend(() => turn.promise);
+		using second = work.stage(100);
+		vi.advanceTimersByTime(5_000);
+		expect([first.remainingMs, second.remainingMs]).toEqual([40, 100]);
+		turn.resolve();
+		await waiting;
+		vi.advanceTimersByTime(40);
+		expect([first.expired, second.expired, work.signal.aborted]).toEqual([true, false, false]);
+		vi.advanceTimersByTime(60);
+		expect(second.expired).toBe(true);
+
+		using last = work.stage(1_000);
+		vi.advanceTimersByTime(140);
+		expect(last.expired).toBe(false);
+		expect(last.signal.reason).toBe(work.signal.reason);
+		expect(work.expired).toBe(true);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 test.serial(
 	"disposal never rearms navigation timers or takes over later browser routes",
 	async () => {

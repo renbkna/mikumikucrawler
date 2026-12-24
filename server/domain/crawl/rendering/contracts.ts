@@ -1,3 +1,5 @@
+import type { AcquisitionDeadline } from "../AcquisitionDeadline.js";
+
 export interface RenderedSnapshot {
 	content: string;
 	analysisHtml?: string;
@@ -61,10 +63,11 @@ export interface DocumentNavigation extends DocumentRequests {
 
 export interface DocumentRenderer {
 	isEnabled(): boolean;
+	/** The waits of `navigation` are already taken out of `deadline`. */
 	render(
 		url: string,
 		navigation: DocumentNavigation,
-		signal?: AbortSignal,
+		deadline: AcquisitionDeadline,
 		onDocumentStatus?: (statusCode: number) => void,
 	): Promise<DynamicRenderAttempt>;
 }

@@ -6,7 +6,7 @@ import type { HttpClient } from "../../outbound/HttpClient.js";
 import { onAbort } from "../../utils/abort.js";
 import { getErrorMessage } from "../../utils/helpers.js";
 import { disposeResponseBody } from "../../utils/responseBody.js";
-import { AcquisitionDeadline } from "./AcquisitionDeadline.js";
+import type { AcquisitionDeadline } from "./AcquisitionDeadline.js";
 import { requiresStrictConsentBypass } from "./consent.js";
 import type { BrowserHost } from "./rendering/BrowserHost.js";
 import {
@@ -147,16 +147,17 @@ export class DynamicRenderer implements CrawlRenderer {
 	async render(
 		url: string,
 		navigation: DocumentNavigation,
-		signal?: AbortSignal,
+		deadline: AcquisitionDeadline,
 		onDocumentStatus: (statusCode: number) => void = () => {},
 	): Promise<DynamicRenderAttempt> {
-		signal?.throwIfAborted();
+		const { signal } = deadline;
+		signal.throwIfAborted();
 		if (!this.isEnabled()) return { type: "staticFallback", targetUrl: url };
 
 		try {
 			await this.connect(signal);
 		} catch (err) {
-			signal?.throwIfAborted();
+			signal.throwIfAborted();
 			await this.goOnWithoutBrowser("relaunch", err);
 		}
 		if (!this.isEnabled()) return { type: "staticFallback", targetUrl: url };
@@ -164,7 +165,7 @@ export class DynamicRenderer implements CrawlRenderer {
 		return this.host.withPage(
 			signal,
 			() => this.openPage(signal),
-			(page) => this.renderPage(page, url, navigation, onDocumentStatus, signal),
+			(page) => this.renderPage(page, url, navigation, onDocumentStatus, deadline),
 			navigation.queued,
 		);
 	}
@@ -174,13 +175,13 @@ export class DynamicRenderer implements CrawlRenderer {
 		url: string,
 		navigation: DocumentNavigation,
 		onDocumentStatus: (statusCode: number) => void,
-		signal?: AbortSignal,
+		deadline: AcquisitionDeadline,
 	): Promise<DynamicRenderAttempt> {
+		const { signal } = deadline;
 		let abortCleanup: Promise<void> | undefined;
 		// Ends once the result is decided: later route results count for nothing.
 		const lifetime = new AbortController();
-		const clock = new AcquisitionDeadline(TIMEOUT_CONSTANTS.DOCUMENT_FETCH, signal);
-		const main = new MainDocument(url, clock.wrap(navigation), onDocumentStatus, lifetime.signal);
+		const main = new MainDocument(url, navigation, onDocumentStatus, lifetime.signal);
 		const contentUnavailable = (): DynamicRenderAttempt => ({
 			type: "staticFallback",
 			targetUrl: main.url,
@@ -188,7 +189,7 @@ export class DynamicRenderer implements CrawlRenderer {
 		// Routes report asynchronously. After every awaited page step, an outcome they
 		// settled outranks what the page shows.
 		const routeOutcome = () => {
-			signal?.throwIfAborted();
+			signal.throwIfAborted();
 			return main.outcome;
 		};
 
@@ -198,13 +199,13 @@ export class DynamicRenderer implements CrawlRenderer {
 			});
 			let loading: PageLoading;
 			{
-				using _loading = clock;
-				using _stopNavigation = onAbort(clock.signal, () => {
+				using limit = deadline.stage(TIMEOUT_CONSTANTS.DOCUMENT_FETCH);
+				using _stopNavigation = onAbort(limit.signal, () => {
 					abortCleanup ??= this.closePageSafely(page);
 				});
 				loading = await configurePinnedBrowserPage(page, {
 					httpClient: this.httpClient,
-					signal: clock.signal,
+					signal: limit.signal,
 					lifetime: lifetime.signal,
 					main,
 					allowLocalhost: navigation.allowLocalhost,
@@ -215,7 +216,7 @@ export class DynamicRenderer implements CrawlRenderer {
 						this.logger.debug(`Failed to dismiss dialog: ${getErrorMessage(err)}`);
 					});
 				});
-				signal?.throwIfAborted();
+				signal.throwIfAborted();
 
 				// Chromium stops loading a document as soon as the page starts to leave it, so one that
 				// leaves too early is cut short and never reports that it was loaded.
@@ -226,10 +227,10 @@ export class DynamicRenderer implements CrawlRenderer {
 				const navigationOutcome = routeOutcome();
 				if (navigationOutcome) return navigationOutcome;
 				if (!loaded && !(await isDocumentLoaded(page))) return contentUnavailable();
-				clock.signal.throwIfAborted();
+				limit.signal.throwIfAborted();
 			}
 
-			await waitForReadableBody(page, loading, "navigation", signal);
+			await waitForReadableBody(page, loading, "navigation", deadline);
 			const readinessOutcome = routeOutcome();
 			if (readinessOutcome) return readinessOutcome;
 
@@ -237,12 +238,12 @@ export class DynamicRenderer implements CrawlRenderer {
 				url: main.url,
 				logger: this.logger,
 				nextDecision: () => main.nextDecision(),
-				signal,
+				deadline,
 			});
 			const consentOutcome = routeOutcome();
 			if (consentOutcome) return consentOutcome;
 			if (consent === "dismissed") {
-				await waitForReadableBody(page, loading, "consent", signal);
+				await waitForReadableBody(page, loading, "consent", deadline);
 				const reloadOutcome = routeOutcome();
 				if (reloadOutcome) return reloadOutcome;
 			}
@@ -255,7 +256,7 @@ export class DynamicRenderer implements CrawlRenderer {
 			}
 
 			const finalDocumentResponse = main.response;
-			const extracted = page.isClosed() ? null : await extractRenderedSnapshot(page, signal);
+			const extracted = page.isClosed() ? null : await extractRenderedSnapshot(page, deadline);
 			const extractionOutcome = routeOutcome();
 			if (extractionOutcome) return extractionOutcome;
 			if (extracted === "tooLarge")
@@ -295,7 +296,7 @@ export class DynamicRenderer implements CrawlRenderer {
 		} finally {
 			lifetime.abort();
 			await (abortCleanup ?? this.closePageSafely(page));
-			if (signal?.aborted && main.outcome?.type === "raw")
+			if (signal.aborted && main.outcome?.type === "raw")
 				await disposeResponseBody(main.outcome.response);
 		}
 	}

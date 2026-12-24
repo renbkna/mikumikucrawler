@@ -1,5 +1,6 @@
 import { silentLogger, successfulHtmlHttpClient } from "../../../__tests__/runtimeFixture.js";
 import { WorkPermitPool } from "../../../utils/WorkPermitPool.js";
+import { AcquisitionDeadline } from "../AcquisitionDeadline.js";
 import { FetchService, type FetchServiceDependencies, type FetchSuccess } from "../FetchService.js";
 import type {
 	DocumentNavigation,
@@ -54,6 +55,32 @@ export function fetchPage(
 		...parts,
 	});
 	return service.fetch(url, { ...unrestrictedNavigation, ...navigation }, signal);
+}
+
+/** For work whose time limit is not what a test is about. */
+export const ampleTime = (signal?: AbortSignal) => new AcquisitionDeadline(60_000, signal);
+
+/** Renders a page that may go anywhere and has all the time it needs, unless stated otherwise. */
+export async function renderPage(
+	renderer: DocumentRenderer,
+	url: string,
+	{
+		navigation = {},
+		signal,
+		onStatus,
+	}: {
+		navigation?: Partial<DocumentNavigation>;
+		signal?: AbortSignal;
+		onStatus?: (statusCode: number) => void;
+	} = {},
+) {
+	using deadline = ampleTime(signal);
+	return await renderer.render(
+		url,
+		{ ...unrestrictedNavigation, ...navigation },
+		deadline,
+		onStatus,
+	);
 }
 
 /** What the site answers to a request without a browser. */

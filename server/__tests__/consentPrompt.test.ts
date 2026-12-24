@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import type { Browser } from "playwright";
+import { ampleTime } from "../domain/crawl/__tests__/fetchFixture.js";
 import { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
 import { dismissConsentPrompt } from "../domain/crawl/rendering/consentPrompt.js";
 import { silentLogger } from "./runtimeFixture.js";
@@ -23,6 +24,7 @@ async function visit(
 	html: string,
 	options: Partial<Parameters<typeof dismissConsentPrompt>[1]> = {},
 ) {
+	using deadline = ampleTime();
 	const context = await browser.newContext();
 	await using _context = { [Symbol.asyncDispose]: () => context.close() };
 	const page = await context.newPage();
@@ -46,6 +48,7 @@ async function visit(
 		url: "https://example.com/",
 		logger: silentLogger,
 		nextDecision: never,
+		deadline,
 		limits: { appearMs: 400, dismissMs: 400 },
 		...options,
 	});
@@ -181,6 +184,15 @@ test("an accepted wall that shows its progress is awaited", async () => {
 		pressed: [expect.any(String)],
 		text: "The hidden article.",
 	});
+});
+
+test("a page that waits for its turn to load what comes after the prompt keeps its time", async () => {
+	using deadline = ampleTime();
+	void deadline.suspend(never);
+	const wall = `<div class="prompt">We value your privacy <button onclick="
+		setTimeout(() => this.closest('.prompt').remove(), 600);
+	">Accept all</button></div>`;
+	expect(await visit(wall, { deadline })).toMatchObject({ result: "dismissed" });
 });
 
 test("a prompt that stays is given up without closing the page", async () => {

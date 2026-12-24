@@ -2,11 +2,13 @@ import type { DocumentNavigation, DocumentRequests } from "./rendering/contracts
 
 /**
  * A time limit on the crawler's own work for a page. It stands still while the work waits for
- * its turn, because how long others take says nothing about the page.
+ * its turn, because how long others take says nothing about the page. The limits on its stages
+ * stand still with it.
  */
 export class AcquisitionDeadline {
 	private readonly controller = new AbortController();
 	readonly signal: AbortSignal;
+	private readonly stages: AcquisitionDeadline[] = [];
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	/** When the work began or last went on. */
 	private started = performance.now();
@@ -35,11 +37,40 @@ export class AcquisitionDeadline {
 		return this.spentBefore + (this.waiting > 0 ? 0 : performance.now() - this.started);
 	}
 
+	/** What is left of the limit. */
+	get remainingMs(): number {
+		return this.limitMs - this.spentMs;
+	}
+
+	/** Limits the next part of the work. It ends with the whole, or earlier when its own time is up. */
+	stage(limitMs: number): AcquisitionDeadline {
+		const stage = new AcquisitionDeadline(limitMs, this.signal);
+		if (this.waiting > 0) stage.pause();
+		this.stages.push(stage);
+		return stage;
+	}
+
 	private arm() {
 		this.timer = setTimeout(() => {
 			this.timedOut = true;
 			this.cancel(new DOMException("Acquisition timed out", "TimeoutError"));
-		}, this.limitMs - this.spentBefore);
+		}, this.remainingMs);
+	}
+
+	private pause() {
+		if (this.waiting === 0) {
+			clearTimeout(this.timer);
+			this.spentBefore = this.spentMs;
+			for (const stage of this.stages) stage.pause();
+		}
+		this.waiting++;
+	}
+
+	private resume() {
+		if (--this.waiting > 0) return;
+		this.started = performance.now();
+		if (!this.disposed && !this.signal.aborted) this.arm();
+		for (const stage of this.stages) stage.resume();
 	}
 
 	/** Ends the limited work early. */
@@ -52,18 +83,11 @@ export class AcquisitionDeadline {
 	async suspend<T>(wait: () => Promise<T> | T): Promise<T> {
 		if (this.disposed) return wait();
 		this.signal.throwIfAborted();
-		if (this.waiting === 0) {
-			clearTimeout(this.timer);
-			this.spentBefore = this.spentMs;
-		}
-		this.waiting++;
+		this.pause();
 		try {
 			return await wait();
 		} finally {
-			if (--this.waiting === 0) {
-				this.started = performance.now();
-				if (!this.disposed && !this.signal.aborted) this.arm();
-			}
+			this.resume();
 		}
 	}
 

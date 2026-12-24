@@ -203,9 +203,9 @@ test.serial("rendering and static fallback have independent acquisition deadline
 	try {
 		const acquire = (renderMs: number, fetchMs: number) =>
 			fetchPage({
-				...rendering(async (_url, _navigation, signal) => {
+				...rendering(async (_url, _navigation, { signal }) => {
 					vi.advanceTimersByTime(renderMs);
-					signal?.throwIfAborted();
+					signal.throwIfAborted();
 					return STATIC;
 				}),
 				deadlines: { renderMs: 20, documentMs: 20 },
@@ -231,7 +231,7 @@ test.serial(
 	async () => {
 		vi.useFakeTimers();
 		try {
-			const lateRender = rendering(async (_url, _navigation, _signal, onStatus) => {
+			const lateRender = rendering(async (_url, _navigation, _deadline, onStatus) => {
 				onStatus?.(206);
 				vi.advanceTimersByTime(48000);
 				return STATIC;
@@ -252,9 +252,8 @@ test.serial(
 );
 
 test("a render timeout retains the last document status received before its body stalled", async () => {
-	const stalled = rendering((_url, _navigation, signal, onStatus) => {
-		if (!signal || !onStatus) throw new Error("Missing render lifetime or status observer");
-		onStatus(206);
+	const stalled = rendering((_url, _navigation, { signal }, onStatus) => {
+		onStatus?.(206);
 		return new Promise((_, reject) => {
 			signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 		});

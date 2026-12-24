@@ -7,7 +7,7 @@ import {
 	NAVIGATION_SELECTOR,
 } from "../../../processors/extractionUtils.js";
 import { onAbort, raceAbort } from "../../../utils/abort.js";
-import { OperationTimeoutError, runWithTimeout } from "../../../utils/timeout.js";
+import type { AcquisitionDeadline } from "../AcquisitionDeadline.js";
 import { hasReadableHtmlText } from "../PageDecisionPolicy.js";
 import type { RenderedSnapshot } from "./contracts.js";
 import type { PageLoading } from "./pageBudget.js";
@@ -34,7 +34,7 @@ export function isClosedBrowserTargetError(error: unknown): boolean {
 /** True when a browser step failed in a way a static fallback or retry can recover from. */
 export function isRecoverableBrowserError(err: unknown): boolean {
 	if (!(err instanceof Error)) return false;
-	if (err instanceof OperationTimeoutError || err.name === "TimeoutError") return true;
+	if (err.name === "TimeoutError") return true;
 	return messageIncludesAny(err, TRANSIENT_BROWSER_MARKERS);
 }
 
@@ -56,22 +56,19 @@ export function waitForReadableBody(
 	page: Page,
 	loading: PageLoading,
 	stage: "navigation" | "consent",
-	signal?: AbortSignal,
+	deadline: AcquisitionDeadline,
 ) {
-	const timeoutMs = DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS.CONTENT_READY;
-	return runPageOperationWithDeadline({
+	return runPageStage({
 		page,
-		timeoutMs,
-		operationName: "Rendered content readiness",
-		...(signal ? { signal } : {}),
-		run: async (operationSignal) => {
+		deadline,
+		limitMs: DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS.CONTENT_READY,
+		run: async (limit) => {
 			const pollMs = 100;
-			// Leave a poll interval for the last evaluation to finish before the hard deadline.
-			const deadline = performance.now() + timeoutMs - pollMs;
 			let previous: string | undefined;
 			let changedAt = 0;
-			while (performance.now() < deadline) {
-				operationSignal.throwIfAborted();
+			// Leave a poll interval for the last evaluation to finish before the limit closes the page.
+			while (limit.remainingMs > pollMs) {
+				limit.signal.throwIfAborted();
 				let text: VisibleText = { document: "", shadowRoots: "" };
 				let navigation = "";
 				try {
@@ -105,8 +102,8 @@ export function waitForReadableBody(
 					: changedAt;
 				if (sample && now - settledAt >= 300) return;
 				// The final snapshot and normal content checks decide empty or changing pages.
-				if (performance.now() + pollMs >= deadline) return;
-				await sleep(pollMs, undefined, { signal: operationSignal });
+				if (limit.remainingMs <= 2 * pollMs) return;
+				await sleep(pollMs, undefined, { signal: limit.signal });
 			}
 		},
 	});
@@ -213,45 +210,37 @@ export async function openBrowserPageWithRetry(
 	}
 }
 
-export async function runPageOperationWithDeadline<T>(options: {
+/**
+ * Runs one stage of a render in the page. Playwright may never settle a call into a frame that has
+ * no document, so the end of the limit closes the page, which releases everything the stage holds.
+ */
+async function runPageStage<T>(options: {
 	page: Page;
-	timeoutMs: number;
-	operationName: string;
-	signal?: AbortSignal;
-	run: (signal: AbortSignal) => Promise<T>;
+	deadline: AcquisitionDeadline;
+	limitMs: number;
+	run: (limit: AcquisitionDeadline) => Promise<T>;
 }): Promise<T> {
-	let closePromise: Promise<void> | undefined;
-	const closePage = () => {
-		closePromise ??= options.page.close({ runBeforeUnload: false }).catch(() => undefined);
-	};
-
-	return runWithTimeout({
-		timeoutMs: options.timeoutMs,
-		operationName: options.operationName,
-		...(options.signal ? { signal: options.signal } : {}),
-		run: async (operationSignal) => {
-			try {
-				using _closeOnAbort = onAbort(operationSignal, closePage);
-				operationSignal.throwIfAborted();
-				// Closing the page releases everything the operation holds, but Playwright may
-				// never settle a call into a frame that has no document; the close is the settlement.
-				return await raceAbort(options.run(operationSignal), operationSignal);
-			} finally {
-				await closePromise;
-			}
-		},
+	using limit = options.deadline.stage(options.limitMs);
+	limit.signal.throwIfAborted();
+	let closing: Promise<void> | undefined;
+	using _closeAtLimit = onAbort(limit.signal, () => {
+		closing = options.page.close({ runBeforeUnload: false }).catch(() => undefined);
 	});
+	try {
+		return await raceAbort(options.run(limit), limit.signal);
+	} finally {
+		await closing;
+	}
 }
 
 export async function extractRenderedSnapshot(
 	page: Page,
-	signal?: AbortSignal,
+	deadline: AcquisitionDeadline,
 ): Promise<RenderedSnapshot | "tooLarge"> {
-	return runPageOperationWithDeadline({
+	return runPageStage({
 		page,
-		timeoutMs: DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS.SNAPSHOT,
-		operationName: "Rendered document snapshot",
-		...(signal ? { signal } : {}),
+		deadline,
+		limitMs: DYNAMIC_RENDERER_CONSTANTS.TIMEOUTS.SNAPSHOT,
 		run: () =>
 			page.evaluate(
 				({ maxBytes, maxNodes }) => {

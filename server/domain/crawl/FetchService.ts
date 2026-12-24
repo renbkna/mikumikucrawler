@@ -143,7 +143,7 @@ export class FetchService {
 		let receivedStatus = 0;
 		let attempt: DynamicRenderAttempt;
 		try {
-			attempt = await this.deps.dynamicRenderer.render(requestUrl, limited, limit, (status) => {
+			attempt = await this.deps.dynamicRenderer.render(requestUrl, limited, clock, (status) => {
 				receivedStatus = status;
 			});
 		} catch (error) {

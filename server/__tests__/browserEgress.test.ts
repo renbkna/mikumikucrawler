@@ -4,7 +4,7 @@ import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type BrowserContextOptions, chromium } from "playwright";
-import { unrestrictedNavigation } from "../domain/crawl/__tests__/fetchFixture.js";
+import { renderPage } from "../domain/crawl/__tests__/fetchFixture.js";
 import { DynamicRenderer } from "../domain/crawl/DynamicRenderer.js";
 import { BrowserHost } from "../domain/crawl/rendering/BrowserHost.js";
 import { createDynamicBrowserContextOptions } from "../domain/crawl/rendering/pinnedBrowserNetwork.js";
@@ -54,7 +54,7 @@ test("a hostile page cannot make Chromium itself connect to a private address", 
 	});
 	try {
 		expect(await renderer.initialize()).toBeUndefined();
-		await renderer.render("https://hostile.test/", unrestrictedNavigation);
+		await renderPage(renderer, "https://hostile.test/");
 	} finally {
 		await renderer.close();
 	}
@@ -97,7 +97,7 @@ test("a page and its workers find every WebSocket unreachable, and none leaves C
 	});
 	try {
 		expect(await renderer.initialize()).toBeUndefined();
-		const attempt = await renderer.render("https://hostile.test/", unrestrictedNavigation);
+		const attempt = await renderPage(renderer, "https://hostile.test/");
 		// 1006 is what a page gets for any server that can't be reached.
 		expect(attempt).toMatchObject({
 			result: {
