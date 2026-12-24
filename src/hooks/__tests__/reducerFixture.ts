@@ -135,7 +135,15 @@ export function snapshot(
 	crawl: Partial<CrawlSummary>,
 	saved: Partial<Omit<CrawlRecoverySnapshot, "crawl">> = {},
 ): CrawlRecoverySnapshot {
-	return { crawl: summary(crawl), pages: [], results: [], pageCount: 0, ...saved };
+	const summarized = summary(crawl);
+	return {
+		crawl: summarized,
+		pages: [],
+		results: [],
+		pageCount: 0,
+		dynamicRendering: summarized.options.dynamic,
+		...saved,
+	};
 }
 
 /** The tab reads the shown crawl from the server. */

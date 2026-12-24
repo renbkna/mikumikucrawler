@@ -189,18 +189,21 @@ export const CrawlResultSchema = t.Object({
 	reason: nullableText,
 });
 
+/** Whether the latest run renders JavaScript: false when not requested or when the server cannot. */
+const dynamicRendering = t.Boolean();
+
 export const CrawlRecoverySnapshotSchema = t.Object({
 	results: t.Array(CrawlResultSchema, { maxItems: CRAWL_OPTION_BOUNDS.maxPages.max }),
 	crawl: CrawlSummarySchema,
 	pages: snapshotPages,
 	pageCount: nonNegativeInteger(),
+	dynamicRendering,
 });
 
 export const CrawlStartedPayloadSchema = t.Object({
 	target: t.String(),
 	resume: t.Boolean(),
-	/** Whether the run renders JavaScript: false when not requested or when the renderer failed to start. */
-	dynamicRendering: t.Boolean(),
+	dynamicRendering,
 });
 
 export const CrawlProgressPayloadSchema = t.Object({

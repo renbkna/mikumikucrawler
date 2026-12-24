@@ -83,6 +83,27 @@ function withoutEffects(state: CrawlControllerState): ControllerStateTransition 
 	return { state, effects: [] };
 }
 
+/** Events and snapshots both report whether the run renders. The first one to deny it is passed on. */
+function reportRendering(
+	state: CrawlControllerState,
+	dynamicRendering: boolean,
+): ControllerStateTransition {
+	if (dynamicRendering || !state.activeCrawlOptions?.dynamic || state.staticFallbackNoticed) {
+		return withoutEffects(state);
+	}
+	return {
+		state: { ...state, staticFallbackNoticed: true },
+		effects: [
+			{
+				type: "toast",
+				level: "warning",
+				message: "Tip: Try disabling JavaScript crawling in settings for better performance",
+				timeout: TOAST_DEFAULTS.LONG_TIMEOUT,
+			},
+		],
+	};
+}
+
 function appendLog(
 	state: CrawlControllerState,
 	message: string,
@@ -247,33 +268,20 @@ function applySseEvent(
 	switch (envelope.type) {
 		case "crawl.started": {
 			const { target, resume, dynamicRendering } = envelope.payload;
-			const staticFallback = state.activeCrawlOptions?.dynamic === true && !dynamicRendering;
-			return {
-				state: appendLog(
-					{
-						...nextStateBase,
-						// No snapshot shows a run stopping before this event, so a later phase here is left from an earlier run.
-						runPhase: "running",
-						phaseSequence: envelope.sequence,
-						stopReason: null,
-					},
-					resume
-						? `[Resume] Crawl runtime resumed for ${target}`
-						: `[Crawler] Crawl started for ${target}`,
-					"info",
-				),
-				effects: staticFallback
-					? [
-							{
-								type: "toast",
-								level: "warning",
-								message:
-									"Tip: Try disabling JavaScript crawling in settings for better performance",
-								timeout: TOAST_DEFAULTS.LONG_TIMEOUT,
-							},
-						]
-					: [],
-			};
+			const running = appendLog(
+				{
+					...nextStateBase,
+					// No snapshot shows a run stopping before this event, so a later phase here is left from an earlier run.
+					runPhase: "running",
+					phaseSequence: envelope.sequence,
+					stopReason: null,
+				},
+				resume
+					? `[Resume] Crawl runtime resumed for ${target}`
+					: `[Crawler] Crawl started for ${target}`,
+				"info",
+			);
+			return reportRendering(running, dynamicRendering);
 		}
 		case "crawl.log":
 			return withoutEffects(
@@ -354,26 +362,57 @@ function removeResumableSession(
 function synchronizeSnapshot(
 	state: CrawlControllerState,
 	snapshot: CrawlRecoverySnapshot,
-): CrawlControllerState {
-	const { crawl, pages, pageCount, results } = snapshot;
-	if (state.activeCrawlId !== crawl.id) return state;
+): ControllerStateTransition {
+	const { crawl, pages, pageCount, results, dynamicRendering } = snapshot;
+	if (state.activeCrawlId !== crawl.id) return withoutEffects(state);
 
 	const synchronizedState = synchronizeCrawlSummary(state, crawl);
 
 	// Durable snapshots contain summary projections. Existing live page
 	// payloads carry richer fields for the same persisted page identity and
 	// must not be downgraded when the snapshot fills gaps in live delivery.
-	return {
-		...synchronizedState,
-		crawledPages: mergeCrawledPages(synchronizedState.crawledPages, pages),
-		results: recoverResults(state.results, results),
-		storedPageCount: Math.max(synchronizedState.storedPageCount, pageCount),
-	};
+	return reportRendering(
+		{
+			...synchronizedState,
+			crawledPages: mergeCrawledPages(synchronizedState.crawledPages, pages),
+			results: recoverResults(state.results, results),
+			storedPageCount: Math.max(synchronizedState.storedPageCount, pageCount),
+		},
+		dynamicRendering,
+	);
+}
+
+function acceptCrawl(
+	state: CrawlControllerState,
+	{ data, kind }: Extract<CrawlControllerAction, { type: "crawlAccepted" }>,
+): ControllerStateTransition {
+	const crawl = "crawl" in data ? data.crawl : data;
+	const next = resetLiveState(state);
+	next.activeCrawlId = crawl.id;
+	if (kind === "resume") {
+		// Restore the session as the next launch's defaults only if there is no separate draft.
+		if (crawlOptionsEqual(state.crawlOptions, state.activeCrawlOptions ?? INITIAL_CRAWL_OPTIONS)) {
+			next.crawlOptions = crawl.options;
+		}
+		next.resumableSessions = removeResumableSession(state.resumableSessions, crawl.id);
+	}
+	return "crawl" in data
+		? synchronizeSnapshot(next, data)
+		: withoutEffects(synchronizeCrawlSummary(next, crawl));
 }
 
 function reduceState(
 	state: CrawlControllerState,
-	action: Exclude<CrawlControllerAction, { type: "sseEventReceived" | "commandFailed" }>,
+	action: Exclude<
+		CrawlControllerAction,
+		{
+			type:
+				| "sseEventReceived"
+				| "commandFailed"
+				| "crawlRecoverySnapshotSynchronized"
+				| "crawlAccepted";
+		}
+	>,
 ): CrawlControllerState {
 	switch (action.type) {
 		case "crawlOptionsChanged":
@@ -384,8 +423,6 @@ function reduceState(
 			return { ...state, logs: [] };
 		case "logAppended":
 			return appendLog(state, action.message, action.level);
-		case "crawlRecoverySnapshotSynchronized":
-			return synchronizeSnapshot(state, action.snapshot);
 		case "commandStarted":
 			if (!canStartCommand(state, action.kind)) return state;
 			return {
@@ -397,24 +434,6 @@ function reduceState(
 			};
 		case "commandSucceeded":
 			return state.pendingCommand === action.kind ? { ...state, pendingCommand: null } : state;
-		case "crawlAccepted": {
-			const { data, kind } = action;
-			const crawl = "crawl" in data ? data.crawl : data;
-			const next = resetLiveState(state);
-			next.activeCrawlId = crawl.id;
-			if (kind === "resume") {
-				// Restore the session as the next launch's defaults only if there is no separate draft.
-				if (
-					crawlOptionsEqual(state.crawlOptions, state.activeCrawlOptions ?? INITIAL_CRAWL_OPTIONS)
-				) {
-					next.crawlOptions = crawl.options;
-				}
-				next.resumableSessions = removeResumableSession(state.resumableSessions, crawl.id);
-			}
-			return "crawl" in data
-				? synchronizeSnapshot(next, data)
-				: synchronizeCrawlSummary(next, crawl);
-		}
 		case "crawlMissing": {
 			const next = {
 				...state,
@@ -471,9 +490,9 @@ function applyCommandFailed(
 	action: Extract<CrawlControllerAction, { type: "commandFailed" }>,
 ): ControllerStateTransition {
 	if (state.pendingCommand !== action.kind) return withoutEffects(state);
-	const next = action.recoveredSnapshot
+	const { state: next, effects } = action.recoveredSnapshot
 		? synchronizeSnapshot(state, action.recoveredSnapshot)
-		: state;
+		: withoutEffects(state);
 	return {
 		state: {
 			...next,
@@ -483,8 +502,8 @@ function applyCommandFailed(
 			pendingCommand: null,
 		},
 		effects: isStopInEffect(action.kind, next.runPhase)
-			? []
-			: [{ type: "toast", level: "error", message: action.error }],
+			? effects
+			: [...effects, { type: "toast", level: "error", message: action.error }],
 	};
 }
 
@@ -495,6 +514,10 @@ export function crawlControllerReducer(
 	switch (action.type) {
 		case "sseEventReceived":
 			return applySseEvent(state, action.envelope);
+		case "crawlRecoverySnapshotSynchronized":
+			return synchronizeSnapshot(state, action.snapshot);
+		case "crawlAccepted":
+			return acceptCrawl(state, action);
 		case "commandFailed":
 			return applyCommandFailed(state, action);
 		default:

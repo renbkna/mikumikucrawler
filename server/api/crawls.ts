@@ -28,6 +28,7 @@ import { type ApiError, ApiErrorSchema, optionalListLimitSchema } from "../contr
 import { createCrawlExportResponse } from "../domain/export/CrawlExportService.js";
 import {
 	CrawlIdentityConflictError,
+	type CrawlManager,
 	CrawlManagerClosingError,
 	CrawlRuntimeCapacityError,
 	type ResumeCrawlResult,
@@ -78,11 +79,13 @@ function admissionFailure(error: unknown) {
 
 function createCrawlRecoverySnapshot(
 	crawl: CrawlSummary,
+	crawlManager: Pick<CrawlManager, "rendersJavaScript">,
 	repos: Pick<StorageRepos, "pages" | "crawlItems">,
 ): CrawlRecoverySnapshot {
 	const pageSnapshot = repos.pages.listSnapshot(crawl.id);
 	return {
 		crawl,
+		dynamicRendering: crawlManager.rendersJavaScript(crawl),
 		results: repos.crawlItems.listResults(crawl.id),
 		pages: pageSnapshot.pages,
 		pageCount: pageSnapshot.count,
@@ -125,7 +128,8 @@ export function crawlsApi(services: RouteServicesPlugin) {
 						},
 						detail: crawlsTag("Recover crawl lifecycle and durable page state"),
 					},
-					({ crawl, repos }) => createCrawlRecoverySnapshot(crawl, repos),
+					({ crawl, crawlManager, repos }) =>
+						createCrawlRecoverySnapshot(crawl, crawlManager, repos),
 				)
 				.get(
 					CRAWL_ROUTE_SEGMENTS.pages,
@@ -181,7 +185,7 @@ export function crawlsApi(services: RouteServicesPlugin) {
 						if (result.type === "not-active") {
 							return status(409, { error: "Only active crawls can be stopped" });
 						}
-						return createCrawlRecoverySnapshot(result.crawl, repos);
+						return createCrawlRecoverySnapshot(result.crawl, crawlManager, repos);
 					},
 				)
 				.post(
@@ -213,7 +217,7 @@ export function crawlsApi(services: RouteServicesPlugin) {
 						if (result.type === "already-active") {
 							return status(409, { error: "Crawl is already running" });
 						}
-						return createCrawlRecoverySnapshot(result.crawl, repos);
+						return createCrawlRecoverySnapshot(result.crawl, crawlManager, repos);
 					},
 				)
 				.delete(

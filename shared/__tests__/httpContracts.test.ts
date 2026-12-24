@@ -174,6 +174,7 @@ test("recovery requires valid timestamps, a nonnegative sequence and a coherent 
 				pageCount: 0,
 				results: [],
 				pages: [],
+				dynamicRendering: true,
 			}),
 		).toBe(false);
 	}
@@ -205,6 +206,7 @@ test("recovery preserves complete page projections and rejects impossible counts
 		pageCount: 1,
 		pages: [page],
 		results: [result],
+		dynamicRendering: true,
 	};
 	expect(isCrawlRecoverySnapshot(snapshot)).toBe(true);
 	expect(isCrawlRecoverySnapshot({ ...snapshot, pageCount: 0 })).toBe(false);

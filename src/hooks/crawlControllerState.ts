@@ -45,6 +45,8 @@ export interface CrawlControllerState {
 	stats: CrawlCounters;
 	results: CrawlResult[];
 	stopReason: string | null;
+	/** The user was told that the server fetches this crawl without the rendering it asked for. */
+	staticFallbackNoticed: boolean;
 	queueStats: QueueStats | null;
 	crawledPages: CrawledPage[];
 	storedPageCount: number;
@@ -87,6 +89,7 @@ export function createInitialCrawlControllerState(): CrawlControllerState {
 		stats: createEmptyCrawlCounters(),
 		results: [],
 		stopReason: null,
+		staticFallbackNoticed: false,
 		queueStats: null,
 		crawledPages: [],
 		storedPageCount: 0,

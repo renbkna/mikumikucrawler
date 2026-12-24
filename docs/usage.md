@@ -48,7 +48,8 @@ if the answer to a resume gets lost, the crawl stays in **Saved crawls**. resume
 again. if it already runs, the monitor opens it.
 
 after a disconnect, `GET /api/crawls/:id/snapshot` returns the crawl state,
-saved page summaries and URL results. stop and resume return the same snapshot format.
+saved page summaries, URL results and, as `dynamicRendering`, whether its latest run renders
+JavaScript. stop and resume return the same snapshot format.
 
 ## export
 

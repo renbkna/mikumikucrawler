@@ -1,6 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import type { Browser } from "playwright";
 import { htmlDocumentResponse, waitFor } from "../../__tests__/runtimeFixture.js";
-import { expectValidationError, holdSite, startApi, trackHeldConnections } from "./apiFixture.js";
+import { BrowserHost } from "../../domain/crawl/rendering/BrowserHost.js";
+import {
+	crawlBody,
+	expectValidationError,
+	holdSite,
+	startApi,
+	trackHeldConnections,
+} from "./apiFixture.js";
 
 test("a finished crawl is listed with its pages, results and content", async () => {
 	const html =
@@ -25,6 +33,7 @@ test("a finished crawl is listed with its pages, results and content", async () 
 		crawl: expect.objectContaining({ id, status: "completed" }),
 		pageCount: 1,
 		pages,
+		dynamicRendering: false,
 		results: [
 			expect.objectContaining({
 				url: target,
@@ -89,6 +98,29 @@ test("resuming answers with everything that is saved, before anything new happen
 	expect(resumed.crawl.id).toBe("held");
 	expect(resumed.pageCount).toBe(1);
 	expect(resumed.pages).toEqual([expect.objectContaining(page)]);
+});
+
+test("a snapshot says that the latest run lost its browser, and the next run starts over", async () => {
+	using connect = spyOn(BrowserHost.prototype, "connect");
+	// Chromium starts, is gone when the first page needs it, and does not start again.
+	connect.mockResolvedValueOnce({ isConnected: () => false } as Browser);
+	connect.mockRejectedValue(new Error("Chromium did not start"));
+	const site = holdSite();
+	await using api = startApi(site);
+	const options = { ...crawlBody, dynamic: true, respectRobots: false };
+	const { id } = await (await api.create(options)).json();
+	await site.requested;
+	const running = await api.get(`/api/crawls/${id}/snapshot`);
+	expect(await running.json()).toMatchObject({ dynamicRendering: false });
+
+	const pausing = api.post(`/api/crawls/${id}/stop`);
+	site.answer();
+	expect(await (await pausing).json()).toMatchObject({
+		crawl: { status: "paused" },
+		dynamicRendering: false,
+	});
+	const resumed = await api.post(`/api/crawls/${id}/resume`);
+	expect(await resumed.json()).toMatchObject({ dynamicRendering: true });
 });
 
 test("a crawl that runs or has ended cannot be resumed", async () => {

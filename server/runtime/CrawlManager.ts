@@ -25,6 +25,7 @@ import { CrawlRuntime } from "./CrawlRuntime.js";
 import type { EventStream } from "./EventStream.js";
 
 const SETTLEMENT_RETRY_MS = 1_000;
+const REMEMBERED_UNRENDERED_CRAWLS = 1_000;
 
 interface CreateCrawlManagerOptions {
 	logger: Logger;
@@ -81,6 +82,8 @@ export class CrawlManager {
 	private readonly robotsService: RobotsService;
 	private readonly pdfWorkBudget = new WorkPermitPool(1);
 	private readonly runtimes = new Map<string, CrawlRuntime>();
+	/** Crawls whose latest run went on without a browser. A tab may read one only after its end. */
+	private readonly unrenderedCrawls = new Set<string>();
 
 	constructor(private readonly deps: CreateCrawlManagerOptions) {
 		this.browserHost = new BrowserHost(deps.logger);
@@ -137,6 +140,18 @@ export class CrawlManager {
 	/** True while a runtime publishes events for the crawl. */
 	hasLiveRuntime(crawlId: string): boolean {
 		return this.runtimes.get(crawlId)?.isActive === true;
+	}
+
+	/** Whether the crawl's latest run renders. A restarted server knows only what was requested. */
+	rendersJavaScript({ id, options }: CrawlSummary): boolean {
+		return options.dynamic && !this.unrenderedCrawls.has(id);
+	}
+
+	private rememberUnrendered(crawlId: string): void {
+		this.unrenderedCrawls.add(crawlId);
+		if (this.unrenderedCrawls.size <= REMEMBERED_UNRENDERED_CRAWLS) return;
+		const [oldest] = this.unrenderedCrawls;
+		if (oldest !== undefined) this.unrenderedCrawls.delete(oldest);
 	}
 
 	get activeRuntimeCount(): number {
@@ -196,6 +211,7 @@ export class CrawlManager {
 				httpClient,
 				enabled: options.dynamic,
 				host: this.browserHost,
+				onUnavailable: () => this.rememberUnrendered(crawlId),
 			}),
 			acquirePdfWork: this.pdfWorkBudget.acquire,
 			onSettled: releaseOwnership,
@@ -204,6 +220,7 @@ export class CrawlManager {
 		return {
 			discard: releaseOwnership,
 			start: () => {
+				this.unrenderedCrawls.delete(crawlId);
 				void runtime
 					.start()
 					.catch((error) => this.settleFailedRuntime(crawlId, runtime, error, releaseOwnership));

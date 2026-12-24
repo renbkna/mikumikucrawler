@@ -503,6 +503,7 @@ describe("API client", () => {
 				pages: [],
 				results: [],
 				pageCount: 0,
+				dynamicRendering: false,
 			}),
 		);
 		const durableSnapshot = await getCrawlRecoverySnapshot(id);
@@ -512,7 +513,9 @@ describe("API client", () => {
 		}
 	});
 	test("snapshot, resume and stop cannot apply a different crawl's data", async () => {
-		respondWith(Response.json({ crawl, pages: [], results: [], pageCount: 0 }));
+		respondWith(
+			Response.json({ crawl, pages: [], results: [], pageCount: 0, dynamicRendering: false }),
+		);
 		await expect(getCrawlRecoverySnapshot("different-crawl")).resolves.toEqual({
 			ok: false,
 			error: "Crawl recovery response identity mismatch",
@@ -539,7 +542,7 @@ describe("API client", () => {
 			{ pages: [page], pageCount: 1 },
 			{ pages: [{ ...page, details: {} }], pageCount: 0 },
 		]) {
-			respondWith(Response.json({ crawl, results: [], ...invalid }));
+			respondWith(Response.json({ crawl, results: [], dynamicRendering: false, ...invalid }));
 			await expect(getCrawlRecoverySnapshot(id)).resolves.toEqual({
 				ok: false,
 				error: "Unexpected crawl recovery response",

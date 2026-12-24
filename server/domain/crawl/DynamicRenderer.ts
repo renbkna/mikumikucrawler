@@ -44,6 +44,8 @@ export interface DynamicRendererDependencies {
 	logger: Logger;
 	httpClient: HttpClient;
 	host: BrowserHost;
+	/** The browser did not start, or not again. The rest of the crawl goes on without rendering. */
+	onUnavailable?: () => void;
 }
 
 type RendererState =
@@ -57,6 +59,7 @@ export class DynamicRenderer implements CrawlRenderer {
 	private readonly logger: Logger;
 	private readonly httpClient: HttpClient;
 	private readonly host: BrowserHost;
+	private readonly onUnavailable: () => void;
 	private state: RendererState;
 
 	constructor(deps: DynamicRendererDependencies) {
@@ -64,6 +67,7 @@ export class DynamicRenderer implements CrawlRenderer {
 		this.logger = deps.logger;
 		this.httpClient = deps.httpClient;
 		this.host = deps.host;
+		this.onUnavailable = deps.onUnavailable ?? (() => {});
 	}
 
 	isEnabled(): boolean {
@@ -81,10 +85,15 @@ export class DynamicRenderer implements CrawlRenderer {
 			return undefined;
 		} catch (err) {
 			signal?.throwIfAborted();
-			await this.turnOff();
-			this.logger.warn(`Failed to launch Playwright: ${getErrorMessage(err)}`);
+			await this.goOnWithoutBrowser("launch", err);
 			return "Falling back to static crawling: dynamic renderer failed to start";
 		}
+	}
+
+	private async goOnWithoutBrowser(failed: "launch" | "relaunch", reason: unknown): Promise<void> {
+		await this.turnOff();
+		this.logger.warn(`Failed to ${failed} Playwright: ${getErrorMessage(reason)}`);
+		this.onUnavailable();
 	}
 
 	/** Makes sure that an open renderer has a running browser, launched again if it went away. */
@@ -148,8 +157,7 @@ export class DynamicRenderer implements CrawlRenderer {
 			await this.connect(signal);
 		} catch (err) {
 			signal?.throwIfAborted();
-			await this.turnOff();
-			this.logger.warn(`Failed to relaunch Playwright: ${getErrorMessage(err)}`);
+			await this.goOnWithoutBrowser("relaunch", err);
 		}
 		if (!this.isEnabled()) return { type: "staticFallback", targetUrl: url };
 

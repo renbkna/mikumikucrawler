@@ -84,7 +84,7 @@ export async function resumeCrawl(id, signal) {
   return getCrawlRecoverySnapshot(id, signal);
 }
 function storedSnapshot(){
- return {crawl:structuredClone(window.run),pages:window.finalPages??[],results:window.finalResults??[],pageCount:window.savedPages};
+ return {crawl:structuredClone(window.run),pages:window.finalPages??[],results:window.finalResults??[],pageCount:window.savedPages,dynamicRendering:window.run.options.dynamic};
 }
 export async function stopCrawl(id, mode, signal) {
   if (!window.failStop && !window.finalPages) throw new Error('Unexpected stop');
