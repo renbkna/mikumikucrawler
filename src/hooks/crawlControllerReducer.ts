@@ -86,9 +86,13 @@ function withoutEffects(state: CrawlControllerState): ControllerStateTransition 
 /** Events and snapshots both report whether the run renders. The first one to deny it is passed on. */
 function reportRendering(
 	state: CrawlControllerState,
-	dynamicRendering: boolean,
+	dynamicRendering: boolean | undefined,
 ): ControllerStateTransition {
-	if (dynamicRendering || !state.activeCrawlOptions?.dynamic || state.staticFallbackNoticed) {
+	if (
+		dynamicRendering !== false ||
+		!state.activeCrawlOptions?.dynamic ||
+		state.staticFallbackNoticed
+	) {
 		return withoutEffects(state);
 	}
 	return {

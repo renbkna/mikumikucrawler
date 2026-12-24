@@ -129,6 +129,8 @@ export const QueueStatsSchema = t.Object({
 export const CrawlPageDataSchema = t.Object(
 	{
 		url: t.String(),
+		/** Only an API of 2.0.0 sends it. The parent that counts is in the page's CrawlResult. */
+		parentUrl: t.Optional(t.String({ maxLength: MAX_URL_LENGTH })),
 		title: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
 		description: t.Optional(t.String({ maxLength: PAGE_TEXT_LIMITS.metadataValueBytes })),
 		contentType: t.Optional(t.String()),
@@ -198,7 +200,8 @@ export const CrawlRecoverySnapshotSchema = t.Object({
 	crawl: CrawlSummarySchema,
 	pages: snapshotPages,
 	pageCount: nonNegativeInteger(),
-	dynamicRendering,
+	/** Absent from an API of 2.0.0, which tells only live tabs. */
+	dynamicRendering: t.Optional(dynamicRendering),
 });
 
 export const CrawlStartedPayloadSchema = t.Object({

@@ -195,19 +195,21 @@ const result = {
 	outcome: "success",
 };
 
+const recoverySnapshot = {
+	crawl: {
+		...crawl,
+		status: "running",
+		eventSequence: 2,
+		counters: { ...crawl.counters, pagesScanned: 1, successCount: 1 },
+	},
+	pageCount: 1,
+	pages: [page],
+	results: [result],
+	dynamicRendering: true,
+};
+
 test("recovery preserves complete page projections and rejects impossible counts or outcomes", () => {
-	const snapshot = {
-		crawl: {
-			...crawl,
-			status: "running",
-			eventSequence: 2,
-			counters: { ...crawl.counters, pagesScanned: 1, successCount: 1 },
-		},
-		pageCount: 1,
-		pages: [page],
-		results: [result],
-		dynamicRendering: true,
-	};
+	const snapshot = recoverySnapshot;
 	expect(isCrawlRecoverySnapshot(snapshot)).toBe(true);
 	expect(isCrawlRecoverySnapshot({ ...snapshot, pageCount: 0 })).toBe(false);
 	for (const patch of [
@@ -239,6 +241,22 @@ test("recovery preserves complete page projections and rejects impossible counts
 	).toBe(false);
 });
 
+// The live demo and its API are deployed apart, so a new frontend meets an older API for a while.
+test("a snapshot and a page event of a 2.0.0 API are read", () => {
+	const { dynamicRendering, ...snapshot } = recoverySnapshot;
+	expect(dynamicRendering).toBe(true);
+	expect(isCrawlRecoverySnapshot(snapshot)).toBe(true);
+	expect(
+		isCrawlEventEnvelope({
+			type: "crawl.page",
+			crawlId: "live",
+			sequence: 1,
+			timestamp: new Date(0).toISOString(),
+			payload: { ...page, pageCount: 1, parentUrl: target },
+		}),
+	).toBe(true);
+});
+
 test("live page data cannot carry original source or exceed the compact metadata limits", () => {
 	const live = {
 		id: 1,
@@ -259,6 +277,7 @@ test("live page data cannot carry original source or exceed the compact metadata
 		{ content: "source" },
 		{ title: "x".repeat(2049) },
 		{ description: "x".repeat(2049) },
+		{ parentUrl: "x".repeat(2001) },
 	]) {
 		expect(isPageEvent({ ...live, ...patch })).toBe(false);
 	}
