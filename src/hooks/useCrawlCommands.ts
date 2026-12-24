@@ -11,9 +11,10 @@ import {
 	createInitialCrawlControllerState,
 } from "./crawlControllerState";
 
-const COMMAND_BUSY_MESSAGE = "Another command is already running";
-
-/** A command's settled result, or null when the controller lifetime or a superseding command abandoned it. */
+/**
+ * A command's settled result. Null if it never ran because another one was running, which a
+ * notification says, or if a newer command or the end of the controller abandoned it.
+ */
 export type CommandOutcome<T> = ApiResult<T> | null;
 
 interface CommandSpec<T> {
@@ -78,8 +79,8 @@ export function useCrawlCommands({ addToast }: UseCrawlControllerOptions) {
 			const lifetime = getControllerLifetimeSignal();
 			if (lifetime.aborted) return null;
 			if (!dispatch({ type: "commandStarted", kind })) {
-				addToast("warning", COMMAND_BUSY_MESSAGE);
-				return { ok: false, error: COMMAND_BUSY_MESSAGE };
+				addToast("warning", "Another command is already running");
+				return null;
 			}
 			// A settled stream can admit a new command while the old request is still reconciling.
 			commandAbortRef.current?.abort();

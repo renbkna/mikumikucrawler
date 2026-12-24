@@ -38,3 +38,25 @@ test("Saved crawls calls for attention only if its list could not be read", asyn
 		expect(await marks(), "a list that could not be read").toEqual([true, true]);
 	});
 });
+
+test("Saved crawls keeps no word of a command that had to wait for another", async () => {
+	await withMonitor(async (page) => {
+		const button = (name: string | RegExp) => page.getByRole("button", { name });
+		await launchCrawl(page);
+		await button("Pause crawl").click();
+		await button("New crawl").click();
+		await page.evaluate("hold()");
+		await button(/Quick launch/).click();
+		await page.waitForFunction("server.commands.includes('create')");
+		await button("Saved crawls").first().click();
+		await button(/^Resume session/).click();
+		await page.evaluate("answer()");
+		await page.waitForFunction("server.crawl.status==='running'");
+		const dialog = page.getByRole("dialog");
+		expect(await dialog.getByRole("alert").count()).toBe(0);
+		// Notifications wait until the dialog is closed.
+		await page.keyboard.press("Escape");
+		await dialog.waitFor({ state: "detached" });
+		await page.getByText("Another command is already running").first().waitFor();
+	});
+});

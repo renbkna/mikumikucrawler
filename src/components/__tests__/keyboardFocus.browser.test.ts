@@ -165,13 +165,14 @@ test("Saved crawls keeps the focus on a row while the server works on it, and in
 		await remove.press("Enter");
 		await confirm.press("Enter");
 		await page.waitForFunction("server.commands.includes('delete')");
-		await page.getByRole("alert").getByText("Database is busy").waitFor();
+		await page.getByRole("dialog").getByRole("alert").getByText("Database is busy").waitFor();
 		expect(await focused(page)).toBe(`Delete session for ${TARGET}`);
 
 		await page.evaluate("server.refuse=null");
 		await remove.press("Enter");
 		await confirm.press("Enter");
 		await remove.waitFor({ state: "detached" });
+		expect(await page.getByRole("dialog").getByRole("alert").count()).toBe(0);
 		expect(await focused(page)).toBe("Refresh session list");
 	});
 });
