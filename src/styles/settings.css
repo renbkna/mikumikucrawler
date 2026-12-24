@@ -2,7 +2,8 @@
 	--pad: clamp(1.1rem, 3vw, 2rem);
 	max-height: calc(90dvh - 6px);
 	display: grid;
-	grid-template-rows: auto minmax(0, 1fr) auto;
+	/* Where the window is too short for the fields, the whole dialog scrolls. */
+	grid-template-rows: auto minmax(8rem, 1fr) auto;
 }
 .settings-banner {
 	--art: 49%;
