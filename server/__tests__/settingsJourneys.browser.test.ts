@@ -22,6 +22,27 @@ const START = `${SITE}/`;
 const redirect = (location: string) => new Response(null, { status: 302, headers: { location } });
 const image = () => new Response("png", { headers: { "content-type": "image/png" } });
 
+test("an address typed while the settings are being saved stays", async () => {
+	await using journey = await app.open({});
+	const { page } = journey;
+	await page.getByRole("button", { name: "Crawl settings", exact: true }).click();
+	await page.getByRole("spinbutton", { name: "Max pages" }).fill("7");
+	const address = page.getByLabel("Target URL");
+	const field = await address.elementHandle();
+	// The browser reports a closed dialog a moment later. A fast script types before that.
+	await page.getByRole("button", { name: "Save settings" }).evaluate((save: HTMLElement, input) => {
+		save.click();
+		if (!(input instanceof HTMLInputElement)) throw new Error("Not a field");
+		const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value") ?? {};
+		set?.call(input, "http://site.test/typed");
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	}, field);
+	await page.getByText("Settings saved").waitFor();
+	expect(await address.inputValue()).toBe("http://site.test/typed");
+	await page.getByRole("button", { name: "Crawl settings", exact: true }).click();
+	expect(await page.getByRole("spinbutton", { name: "Max pages" }).inputValue()).toBe("7");
+});
+
 test("a crawl stays on its site, in its depth and out of excluded places, and says what it skipped", async () => {
 	await using journey = await app.open({
 		[`${SITE}/robots.txt`]: () => new Response("User-agent: *\nDisallow: /private"),

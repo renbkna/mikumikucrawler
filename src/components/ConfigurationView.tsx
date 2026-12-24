@@ -13,10 +13,13 @@ const switchIcon = {
 	contentOnly: "pages",
 } as const;
 
+/** What this dialog edits. The address belongs to the launch form. */
+type CrawlSettings = Omit<CrawlOptions, "target">;
+
 interface ConfigurationViewProps {
 	onClose: () => void;
 	options: CrawlOptions;
-	onSave: (options: CrawlOptions) => void;
+	onSave: (settings: CrawlSettings) => void;
 	editingNextRun?: boolean;
 }
 
@@ -48,13 +51,13 @@ const limits = [
 
 export function ConfigurationView({
 	onClose,
-	options: committedOptions,
+	options: { target: _, ...settings },
 	onSave,
 	editingNextRun = false,
 }: Readonly<ConfigurationViewProps>) {
-	const [draftOptions, setDraftOptions] = useState(committedOptions);
+	const [draftOptions, setDraftOptions] = useState<CrawlSettings>(settings);
 
-	const updateOptions = (patch: Partial<CrawlOptions>) => {
+	const updateOptions = (patch: Partial<CrawlSettings>) => {
 		setDraftOptions((current) => ({ ...current, ...patch }));
 	};
 	const rangeProps = (key: "crawlDelay" | "crawlDepth") => {
@@ -152,7 +155,7 @@ export function ConfigurationView({
 										type="number"
 										id={id}
 										required
-										defaultValue={committedOptions[option]}
+										defaultValue={settings[option]}
 										{...CRAWL_OPTION_BOUNDS[option]}
 										onChange={({ currentTarget }) => {
 											if (currentTarget.validity.valid)

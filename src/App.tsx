@@ -308,7 +308,7 @@ export default function App() {
 							</div>
 							<CrawlerForm
 								target={crawl.target}
-								setTarget={crawl.handleTargetChange}
+								setTarget={(target) => crawl.setCrawlOptions({ target })}
 								canStart={crawl.canStart}
 								onStart={start}
 								onConfigure={configure}

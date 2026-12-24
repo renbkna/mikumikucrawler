@@ -34,7 +34,7 @@ type ResumableSessionsAction =
 	| { type: "resumableSessionsFailed"; error: string };
 
 export type CrawlControllerAction =
-	| { type: "crawlOptionsChanged"; crawlOptions: CrawlOptions }
+	| { type: "crawlOptionsChanged"; changes: Partial<CrawlOptions> }
 	| { type: "searchChanged"; searchQuery: string }
 	| { type: "logsCleared" }
 	| { type: "logAppended"; message: string; level: ControllerLog["level"] }
@@ -418,7 +418,7 @@ function reduceState(
 ): CrawlControllerState {
 	switch (action.type) {
 		case "crawlOptionsChanged":
-			return { ...state, crawlOptions: action.crawlOptions };
+			return { ...state, crawlOptions: { ...state.crawlOptions, ...action.changes } };
 		case "searchChanged":
 			return { ...state, searchQuery: action.searchQuery };
 		case "logsCleared":

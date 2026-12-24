@@ -79,7 +79,7 @@ test("mounted search follows durable revisions and isolates superseded requests"
 test("a command that throws says why and releases the controls", async () => {
 	await withController(async (page) => {
 		await page.evaluate(
-			"crypto.randomUUID = () => {throw new Error('No randomness')}; c.handleTargetChange('https://example.com/')",
+			"crypto.randomUUID = () => {throw new Error('No randomness')}; c.setCrawlOptions({ target: 'https://example.com/' })",
 		);
 		await page.waitForFunction("c.target === 'https://example.com/'");
 		expect(await page.evaluate("c.startCrawl()")).toBe("failed");

@@ -294,7 +294,7 @@ test("force stop retires a pause whose response was lost during recovery", async
 test("retrying a lost create hydrates an already completed run", async () => {
 	await withController(async (page) => {
 		await page.evaluate(
-			"window.loseCreate=true;window.failSnapshot=true;c.handleTargetChange('https://example.com/')",
+			"window.loseCreate=true;window.failSnapshot=true;c.setCrawlOptions({ target: 'https://example.com/' })",
 		);
 		await page.waitForFunction("c.target==='https://example.com/'");
 		expect(await page.evaluate("c.startCrawl()")).toBe("failed");
@@ -315,7 +315,7 @@ test.each([true, false])(
 			await page.evaluate((accepted) => {
 				Object.assign(window, { offline: !accepted, loseCreate: accepted, failSnapshot: true });
 			}, accepted);
-			await page.evaluate("c.handleTargetChange('https://first.example/')");
+			await page.evaluate("c.setCrawlOptions({ target: 'https://first.example/' })");
 			await page.waitForFunction("c.target==='https://first.example/'");
 			expect(await page.evaluate("c.startCrawl()")).toBe("failed");
 			await page.evaluate(

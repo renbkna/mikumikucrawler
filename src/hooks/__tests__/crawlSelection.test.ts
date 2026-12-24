@@ -25,7 +25,7 @@ test("a pending launch shows starting until its started frame and preserves a ne
 	const draft = { ...options, target: "https://next.example/" };
 	const accepted = reduce(
 		createInitialCrawlControllerState(),
-		{ type: "crawlOptionsChanged", crawlOptions: draft },
+		{ type: "crawlOptionsChanged", changes: draft },
 		{ type: "crawlAccepted", kind: "start", data: summary({ status: "pending" }) },
 	).state;
 	expect(accepted).toMatchObject({

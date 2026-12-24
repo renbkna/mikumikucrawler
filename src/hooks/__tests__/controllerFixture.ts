@@ -126,7 +126,7 @@ export async function withController(run: (page: Page) => Promise<void>): Promis
 }
 
 export async function startExample(page: Page) {
-	await page.evaluate("c.handleTargetChange('https://example.com/')");
+	await page.evaluate("c.setCrawlOptions({ target: 'https://example.com/' })");
 	await page.waitForFunction("c.target === 'https://example.com/'");
 	expect(await page.evaluate("c.startCrawl()")).toBe("started");
 	await page.evaluate("handlers.onOpen()");

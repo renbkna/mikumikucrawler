@@ -89,18 +89,8 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 		commands,
 		onResumeSnapshot,
 	);
-	const handleTargetChange = useCallback(
-		(nextTarget: string) => {
-			dispatch({
-				type: "crawlOptionsChanged",
-				crawlOptions: { ...stateRef.current.crawlOptions, target: nextTarget },
-			});
-		},
-		[dispatch, stateRef],
-	);
-
 	const setCrawlOptions = useCallback(
-		(crawlOptions: CrawlOptions) => dispatch({ type: "crawlOptionsChanged", crawlOptions }),
+		(changes: Partial<CrawlOptions>) => dispatch({ type: "crawlOptionsChanged", changes }),
 		[dispatch],
 	);
 
@@ -154,8 +144,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 		const options = { ...crawlOptions, target: validationResult.url };
 		const outcome = await executeCommand<CrawlSummary | CrawlRecoverySnapshot>("start", {
 			request: async (signal) => {
-				if (options.target !== crawlOptions.target)
-					dispatch({ type: "crawlOptionsChanged", crawlOptions: options });
+				if (options.target !== crawlOptions.target) setCrawlOptions({ target: options.target });
 				const previous = startOperationRef.current;
 				if (previous) {
 					if (crawlOptionsEqual(previous.options, options)) return requestStart(previous, signal);
@@ -199,6 +188,7 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 		getControllerLifetimeSignal,
 		releaseStartOperation,
 		requestStart,
+		setCrawlOptions,
 		stateRef,
 	]);
 
@@ -255,7 +245,6 @@ export function useCrawlController({ addToast }: UseCrawlControllerOptions) {
 		crawlOptions: state.crawlOptions,
 		activeCrawlOptions: state.activeCrawlOptions,
 		setCrawlOptions,
-		handleTargetChange,
 		stats: state.stats,
 		results: state.results,
 		stopReason: state.stopReason,
