@@ -54,6 +54,30 @@ test("a stream refused while the server is full goes live once there is room", a
 	});
 });
 
+test("a crawl that ends is never shown running without its connection", async () => {
+	const finish = Promise.withResolvers<void>();
+	const routes = {
+		"/": async () => {
+			await finish.promise;
+			return sitePage("Home", "Saved page");
+		},
+	};
+	await withServedController(routes, async (page) => {
+		try {
+			await startCrawl(page);
+			await page.waitForFunction("c.connectionState === 'connected' && c.runPhase === 'running'");
+			await page.evaluate("shown.length = 0");
+			finish.resolve();
+			await page.waitForFunction(
+				"c.runPhase === 'completed' && c.connectionState === 'disconnected'",
+			);
+			expect(await page.evaluate("shown")).toEqual([["completed", "disconnected"]]);
+		} finally {
+			finish.resolve();
+		}
+	});
+});
+
 test("a crawl that disappears from the server ends in its tab", async () => {
 	const answer = Promise.withResolvers<void>();
 	const routes = {

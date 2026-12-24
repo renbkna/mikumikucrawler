@@ -113,17 +113,13 @@ export function useCrawlLiveConnection({
 	const applyEnvelope = useEffectEvent((envelope: CrawlEventEnvelope) => {
 		const { activeCrawlId, lastSequence } = readState();
 		if (activeCrawlId !== envelope.crawlId || envelope.sequence <= lastSequence) return;
-		const hasSequenceGap = envelope.sequence > lastSequence + 1;
+		// The end of a run and of its connection are shown together. An urgent update of the
+		// connection alone would show a running crawl that lost it.
 		startTransition(() => {
 			dispatch({ type: "sseEventReceived", envelope });
+			if (isSettledCrawlEventType(envelope.type)) closeSubscription(envelope.crawlId);
 		});
-		if (hasSequenceGap && readState().activeCrawlId === envelope.crawlId) {
-			void synchronizeDurableSnapshot(envelope.crawlId);
-		}
-
-		if (isSettledCrawlEventType(envelope.type)) {
-			closeSubscription(envelope.crawlId);
-		}
+		if (envelope.sequence > lastSequence + 1) void synchronizeDurableSnapshot(envelope.crawlId);
 	});
 
 	const connect = useEffectEvent((crawlId: string) => {

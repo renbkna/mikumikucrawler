@@ -8,15 +8,20 @@ import { createListenerTransport } from "../../../server/config/rateLimit.js";
 import { createStartupGate } from "../../../server/startupGate.js";
 import { withBrowserProbe } from "../../__tests__/browserFixture.js";
 
-/** Mounts the controller hook alone: `c` is its latest value and `toasts` what it announced. */
+/**
+ * Mounts the controller hook alone: `c` is its latest value, `toasts` what it announced and
+ * `shown` each phase and connection that reached the screen.
+ */
 const entry = `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { useCrawlController } from ${JSON.stringify(new URL("../useCrawlController.ts", import.meta.url).pathname)};
 window.toasts = [];
+window.shown = [];
 const addToast = (type, message) => window.toasts.push({ type, message });
 function Probe() {
-	window.c = useCrawlController({ addToast });
+	const { runPhase, connectionState } = window.c = useCrawlController({ addToast });
+	React.useLayoutEffect(() => void window.shown.push([runPhase, connectionState]), [runPhase, connectionState]);
 	return null;
 }
 window.root = createRoot(document.getElementById("root"));
