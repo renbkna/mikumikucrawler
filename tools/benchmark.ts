@@ -6,6 +6,10 @@
  *
  * The site, the server under test and Chromium run in separate processes. Only DNS and
  * the socket destination are replaced: every generated hostname reaches the local site.
+ *
+ * `crawl` and `render` need Linux. They count the CPU time and memory of the server by itself and
+ * in total with the processes it starts: extraction workers and Chromium. Compare the totals of
+ * two checkouts, because work can move between processes.
  */
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +18,7 @@ import { parseArgs } from "node:util";
 import type { Page } from "playwright";
 import { resolveChromiumExecutable } from "../server/config/browser.js";
 import type { CrawlOptions } from "../shared/contracts/index.js";
+import { type Cost, processCosts } from "./processCosts.js";
 
 const SCENARIOS = ["crawl", "render", "map"] as const;
 type Scenario = (typeof SCENARIOS)[number];
@@ -54,7 +59,7 @@ function serveSite() {
 	process.send?.(server.port);
 }
 
-async function startSite(): Promise<{ port: number } & Disposable> {
+async function startSite(): Promise<{ port: number; pid: number } & Disposable> {
 	const ready = Promise.withResolvers<number>();
 	const child = Bun.spawn([process.execPath, import.meta.path, "site"], {
 		stdout: "inherit",
@@ -62,7 +67,7 @@ async function startSite(): Promise<{ port: number } & Disposable> {
 		ipc: (port: number) => ready.resolve(port),
 	});
 	void child.exited.then(() => ready.reject(new Error("The generated site did not start")));
-	return { port: await ready.promise, [Symbol.dispose]: () => child.kill() };
+	return { port: await ready.promise, pid: child.pid, [Symbol.dispose]: () => child.kill() };
 }
 
 /** The application of the checkout under test, listening on a local port. */
@@ -162,26 +167,39 @@ async function crawl(origin: string, options: CrawlOptions): Promise<number> {
 
 const megabytes = (bytes: number) => Math.round(bytes / 1024 / 1024);
 
-async function measureCrawls(origin: string, options: CrawlOptions, rounds: number) {
+async function measureCrawls(
+	origin: string,
+	sitePid: number,
+	options: CrawlOptions,
+	rounds: number,
+) {
 	await crawl(origin, options); // Loads modules, workers and the browser once.
 	const seconds: number[] = [];
-	const rss: number[] = [];
 	const heap: number[] = [];
-	const cpu = process.cpuUsage();
+	const before = processCosts(sitePid);
+	const costs: Array<typeof before> = [];
 	for (let i = 0; i < rounds; i++) {
 		seconds.push(await crawl(origin, options));
-		rss.push(megabytes(process.memoryUsage().rss));
+		costs.push(processCosts(sitePid));
 		Bun.gc(true);
 		heap.push(megabytes(process.memoryUsage().heapUsed));
 	}
-	const used = process.cpuUsage(cpu);
+	const after = processCosts(sitePid);
 	const pages = rounds * options.maxPages;
+	const cpuMsPerPage = (start: Cost, end: Cost) =>
+		Number(((end.cpuMs - start.cpuMs) / pages).toFixed(2));
 	const median = seconds.toSorted((a, b) => a - b)[Math.floor(rounds / 2)] ?? Number.NaN;
 	return {
 		pagesPerSecond: Math.round(options.maxPages / median),
-		serverCpuMsPerPage: Number(((used.user + used.system) / 1000 / pages).toFixed(2)),
-		rssMbPerRound: rss,
-		heapMbPerRound: heap,
+		cpuMsPerPage: {
+			server: cpuMsPerPage(before.own, after.own),
+			total: cpuMsPerPage(before.total, after.total),
+		},
+		memoryMbPerRound: {
+			server: costs.map(({ own }) => megabytes(own.memoryBytes)),
+			total: costs.map(({ total }) => megabytes(total.memoryBytes)),
+		},
+		serverHeapMbPerRound: heap,
 	};
 }
 
@@ -270,9 +288,14 @@ async function run(scenario: Scenario) {
 	try {
 		const result =
 			scenario === "crawl"
-				? await measureCrawls(server.origin, OPTIONS, 8)
+				? await measureCrawls(server.origin, site.pid, OPTIONS, 8)
 				: scenario === "render"
-					? await measureCrawls(server.origin, { ...OPTIONS, dynamic: true, maxPages: 40 }, 3)
+					? await measureCrawls(
+							server.origin,
+							site.pid,
+							{ ...OPTIONS, dynamic: true, maxPages: 40 },
+							3,
+						)
 					: await measureMap(server.origin);
 		process.stdout.write(`${scenario} ${JSON.stringify(result, null, 2)}\n`);
 	} finally {
