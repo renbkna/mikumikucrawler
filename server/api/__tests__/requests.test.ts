@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { CRAWL_OPTION_BOUNDS } from "../../../shared/crawl.js";
 import { spaStaticPlugin } from "../../plugins/spaStatic.js";
 import { holdSite, startApi } from "./apiFixture.js";
 
@@ -56,6 +57,27 @@ test("a client that used up its reads can still stop its crawl", async () => {
 	const stopped = await api.post(`/api/crawls/${id}/stop`, { mode: "force" });
 	expect(stopped.status).toBe(200);
 	expect(await stopped.json()).toMatchObject({ crawl: { status: "stopped" } });
+});
+
+test("a client that read every page of the largest crawl can read on, and always export it", async () => {
+	await using api = startApi();
+	const urls = Array.from(
+		{ length: CRAWL_OPTION_BOUNDS.maxPages.max },
+		(_, index) => `https://example.com/${index}`,
+	);
+	const pageIds = api.storeCrawl("largest", "completed", ...urls.map((url) => ({ url })));
+	const read = async (pageId = pageIds[0]) =>
+		(await api.get(`/api/crawls/largest/pages/${pageId}/content`)).status;
+	for (const pageId of pageIds) expect(await read(pageId)).toBe(200);
+	for (const pageId of pageIds.slice(0, 10)) expect(await read(pageId)).toBe(200);
+
+	// Reading pages has a limit as well, and reaching it takes nothing else away.
+	const more: number[] = [];
+	while (!more.includes(429) && more.length < 1000) more.push(await read());
+	expect(more).toContain(429);
+	const exported = await api.get("/api/crawls/largest/export");
+	expect(exported.status).toBe(200);
+	expect(await exported.json()).toHaveLength(urls.length);
 });
 
 test("a client that used up its reads can still open the app", async () => {

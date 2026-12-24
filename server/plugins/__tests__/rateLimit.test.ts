@@ -6,11 +6,11 @@ function createLimitedApp(clock: { nowMs: number }) {
 	return new Elysia()
 		.use(
 			rateLimitPlugin({
-				max: 3,
+				budgets: { work: 3 },
+				budgetOf: (request) => (new URL(request.url).pathname === "/health" ? null : "work"),
 				windowMs: 10_000,
 				maxClients: 10,
 				clientKey: (request) => request.headers.get("x-client") ?? "anonymous",
-				isExempt: (request) => new URL(request.url).pathname === "/health",
 				now: () => clock.nowMs,
 			}),
 		)

@@ -2,7 +2,8 @@ import { lookup } from "node:dns/promises";
 import path from "node:path";
 import { cors } from "@elysia/cors";
 import { Elysia } from "elysia";
-import { API_PATHS, isServerOwnedPath } from "../shared/contracts/index.js";
+import { API_PATHS, CRAWL_ROUTE_SEGMENTS, isServerOwnedPath } from "../shared/contracts/index.js";
+import { CRAWL_OPTION_BOUNDS } from "../shared/crawl.js";
 import { routeServicesPlugin } from "./api/context.js";
 import { crawlsApi } from "./api/crawls.js";
 import { healthApi } from "./api/health.js";
@@ -24,17 +25,30 @@ import { createStorage, type Storage } from "./storage/db.js";
 const distPath = path.join(import.meta.dir, "..", "dist");
 
 /**
- * The limit protects crawls and the database. The app's own files are cheap, and a refusal would
+ * Requests a client may send in a minute. Each kind has a budget of its own, so watching a crawl
+ * leaves room to stop and to export it.
+ */
+const REQUESTS_PER_MINUTE = {
+	command: 100,
+	read: 100,
+	// The inspector reads every page it follows, and the largest crawl can end within a minute. Twice
+	// that leaves room to open pages again. A page costs far less than an export or a snapshot.
+	page: 2 * CRAWL_OPTION_BOUNDS.maxPages.max,
+};
+
+const PAGE_CONTENT = new URLPattern({
+	pathname: API_PATHS.crawls + CRAWL_ROUTE_SEGMENTS.pageContent,
+});
+
+/**
+ * The limits protect crawls and the database. The app's own files are cheap, and a refusal would
  * show raw JSON in place of the app.
  */
-function isRateLimitExempt(request: Request): boolean {
-	const { pathname } = new URL(request.url);
-	return pathname === API_PATHS.health || !isServerOwnedPath(pathname);
-}
-
-/** Watching a crawl only reads. Its own budget keeps the requests that stop a crawl admitted. */
-function requestBudget(request: Request): "read" | "command" {
-	return request.method === "GET" || request.method === "HEAD" ? "read" : "command";
+function requestBudget({ method, url }: Request): keyof typeof REQUESTS_PER_MINUTE | null {
+	const { pathname } = new URL(url);
+	if (pathname === API_PATHS.health || !isServerOwnedPath(pathname)) return null;
+	if (method !== "GET" && method !== "HEAD") return "command";
+	return PAGE_CONTENT.test(url) ? "page" : "read";
 }
 
 export interface AppDependencies {
@@ -118,12 +132,11 @@ export function createApp(
 		)
 		.use(
 			rateLimitPlugin({
-				max: 100,
+				budgets: REQUESTS_PER_MINUTE,
+				budgetOf: requestBudget,
 				windowMs: 60_000,
-				// Two budgets for each of 10,000 clients.
-				maxClients: 20_000,
-				clientKey: (request) => `${requestBudget(request)} ${resolveClientKey(request)}`,
-				isExempt: isRateLimitExempt,
+				maxClients: 10_000,
+				clientKey: resolveClientKey,
 			}),
 		)
 		.use(crawlsApi(routeServices))
