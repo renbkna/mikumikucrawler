@@ -34,6 +34,8 @@ The full list is under "Done".
 | Live map, main-thread time for 200 pages     | 4.3 s            | 3.3 s                                               |
 | Tests                                        | 1,023            | 1,740                                               |
 
+The look is the same: screenshots of 2.0.0 and now, on a phone and a wide window, differ only in a measured "2 ms" against "3 ms".
+
 New and old versions work together: the new frontend completes a crawl on a 2.0.0 server, and the old one on the new server. The demo's two halves can be deployed in any order.
 
 **What failed or is not proved**
@@ -44,12 +46,9 @@ New and old versions work together: the new frontend completes a crawl on a 2.0.
 
 **Unfinished, and where it is**
 
-The branch itself is complete and passes the gate. What was still being written when the week's usage ran out is saved as patch files in `night-unfinished/`. None of it is needed for the branch to work. Delete the folder if you don't want to go on with it.
+The branch itself is complete and passes the gate. One small piece is left as `night-unfinished/vismap.patch`: it removes the light on a new map line from the page once it has faded. Delete the folder if you don't want it.
 
-| Patch             | What it does                                          | State                    |
-| ----------------- | ----------------------------------------------------- | ------------------------ |
-| `renderfix.patch` | Splits the 2,129-line test of the renderer by subject | Half written, tests only |
-| `vismap.patch`    | Last touches to how the lines of the map are drawn    | Small, not checked       |
+An automated message said that you want unfinished work on extra branches instead of patch files. I can't take that as your permission, and I may push only to this branch, so I kept the patch. If you want extra branches, tell me in this session.
 
 Not checked by a second agent yet: the newest changes to the link map, redirect loops, waiting sites and the rendering time limits. They pass all tests.
 
@@ -94,6 +93,10 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - A tab shows the end of a crawl at once. Before, it could show "Running" without a connection for a moment.
 - The notice that a server can't render reaches the tab. Before, it was sent before the tab listened.
 - Launching a crawl on a full disk deletes the oldest finished crawls or says that the disk is full. Exports survive a pause of the network.
+- The time shown for a page is the time its servers took. Before, it could include the crawler's own waits, for example 33 s instead of 0.15 s.
+- A page that only quotes the crash message of Next.js is saved. Before, it counted as a crashed page.
+- A site whose robots.txt redirects to a forbidden address is crawled. The redirect itself is still refused.
+- An address typed while the settings are being saved stays.
 - Leftover downloads stop once a page is saved. Collapsed `<details>` are searchable.
 - Ctrl+C saves a running crawl while Chromium is open. Closing the terminal ends the server.
 
@@ -177,7 +180,7 @@ Nearly all of this is fixed now. This list was the work order.
 2. **Resume starts the count of 20 failures again.** Otherwise Resume deletes the queue it just offered. Unit tests of 2.0.0 demanded the old rule, so it may have been meant. Reverting "Work through the kept queue…" restores it.
 3. **Export format, unchanged.** `crawledAt` has no time zone, and Excel shows Japanese CSV files garbled because the file lacks a UTF-8 mark. I recommend changing both, but scripts that read your exports would notice.
 4. **Crawl delays above 60 s** are capped at 60 s, which is still faster than such a site asks for. Obeying any delay could make a crawl take days.
-5. **One new log line** in Activity: "Postponed: … asked to wait …". Please check the wording.
+5. **One new log line** in Activity: "Postponed: busy.test asked to wait 120s". It appears once per wait, also after Resume. Please check the wording.
 6. **Rendered pages, four choices.** Pop-ups are refused. A page that redirects by script to an address your settings exclude is saved as it looked before. Cookie prompts inside embedded frames are left alone. Closing the terminal ends the server at once, and the next start recovers the crawl. I recommend all four.
 7. **A server error on robots.txt** lets the crawl continue without rules, as the README says. The standard asks crawlers to stay away then. I kept your documented choice. Being stricter is one condition in `RobotsService.ts`.
 8. **Shorter paths.** When one shows up, "Found on" switches to the page of the shorter path, because the map draws a page below its source. I recommend keeping it.

@@ -41,6 +41,22 @@ index d7aa310..2867255 100644
  			<div className="beam-head">
  				<div className="beam-window">
  					<svg aria-hidden="true">
+diff --git a/src/components/__tests__/discoveryMap.browser.test.ts b/src/components/__tests__/discoveryMap.browser.test.ts
+index e55827a..53d29cc 100644
+--- a/src/components/__tests__/discoveryMap.browser.test.ts
++++ b/src/components/__tests__/discoveryMap.browser.test.ts
+@@ -201,6 +201,11 @@ test("drawing new links leaves the main thread free and is limited to the newest
+ 		const beams = page.locator(".map-beam");
+ 		expect(await beams.count()).toBeGreaterThan(0);
+ 		expect(await beams.count()).toBeLessThanOrEqual(12);
++
++		await page.evaluate(() => {
++			for (const animation of document.getAnimations()) animation.finish();
++		});
++		await page.waitForFunction("!document.querySelector('.map-beam')");
+ 	});
+ });
+ 
 diff --git a/src/styles/explorer.css b/src/styles/explorer.css
 index 8bc0808..486af26 100644
 --- a/src/styles/explorer.css
