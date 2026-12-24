@@ -1,7 +1,8 @@
 /**
- * Every shadow root of the crawled page is open, also one that the page wants closed. A closed root
- * hides its content from the page's other scripts, not from its readers, and only an open one can
- * be read and saved. Roots come from scripts and from the document itself, so both are opened.
+ * Shadow roots that the crawled page wants closed are opened. A closed root hides its content from
+ * the page's other scripts, not from its readers, and only an open one can be read and saved. This
+ * covers the roots that the document declares and those from attachShadow. A closed root in markup
+ * that a script adds, with setHTMLUnsafe or document.write, stays closed and is not saved.
  */
 
 /** Runs in the page before its scripts. */
