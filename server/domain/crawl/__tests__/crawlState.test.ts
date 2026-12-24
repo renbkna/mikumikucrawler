@@ -345,6 +345,26 @@ describe("CrawlState", () => {
 			complete(state, url, "failure", {}, "middle.example");
 			expect(state.canAdmit("https://middle.example/other", "middle.example")).toBe(false);
 		});
+		test("a page that tries to leave keeps the slot of the document it shows", () => {
+			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
+			const url = "https://source.example/";
+			const free = (host: string) => state.canAdmit(`https://${host}/other`, host);
+			const request = (host: string) => new HostSchedule(0).enter(host);
+			state.recordAdmission(url, "source.example");
+
+			// A redirect led to the document, and the page then asks another host for a download.
+			expect(state.tryDispatch(url, request("shown.example"))).toEqual({ type: "left" });
+			expect(state.tryDispatch(url, request("files.example"), Date.now(), "shown.example")).toEqual(
+				{ type: "left" },
+			);
+			expect([free("shown.example"), free("files.example")]).toEqual([false, false]);
+
+			state.releaseAttempt(url, "shown.example");
+			expect([free("shown.example"), free("files.example")]).toEqual([false, true]);
+			complete(state, url, "success", {}, "shown.example");
+			expect([free("source.example"), free("shown.example")]).toEqual([true, false]);
+		});
+
 		test("redirect reservations exclude concurrent admissions to the destination domain", () => {
 			const state = new CrawlState(makeOptions({ maxPagesPerDomain: 1 }));
 			state.recordAdmission("https://source.example/start", "source.example");

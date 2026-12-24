@@ -23,6 +23,7 @@ const defaultState: PagePipelineState = {
 	canAdmit: () => true,
 	stopSignal: new AbortController().signal,
 	tryDispatch: (_url, request, now) => request.tryLeave(now),
+	releaseAttempt: () => {},
 };
 
 const defaultQueue: PagePipelineQueue = {
@@ -826,7 +827,7 @@ describe("page pipeline contract", () => {
 				) => {
 					await navigation.authorize("https://example.com/start", signal);
 					try {
-						await navigation.authorizeLeaving("https://other.example/", signal);
+						await navigation.leave().authorize("https://other.example/", signal);
 					} catch (error) {
 						refusals.push(error);
 					}
@@ -852,6 +853,35 @@ describe("page pipeline contract", () => {
 			chargedDomain: "example.com",
 		});
 	});
+
+	test.each([
+		[
+			"arrives there",
+			true,
+			{ chargedDomain: "files.example", redirectUrl: "https://files.example/setup" },
+		],
+		["stays where it is", false, { chargedDomain: "example.com", redirectUrl: null }],
+	] as const)(
+		"a page that leaves for another host and %s is charged there",
+		async (_, arrives, at) => {
+			const pipeline = createPipeline({
+				options: { followExternalLinks: true },
+				fetchService: {
+					fetch: async (_url, signal, navigation) => {
+						if (!navigation) throw new Error("Expected a crawled page");
+						await navigation.authorize("https://example.com/start", signal);
+						const departure = navigation.leave();
+						await departure.authorize("https://example.com/download", signal);
+						departure.onRedirect("https://files.example/setup");
+						await departure.authorize("https://files.example/setup", signal);
+						if (arrives) departure.onArrival();
+						return { type: "unsupported", statusCode: 200, contentType: "application/zip" };
+					},
+				},
+			});
+			expect(await pipeline.process(queueItem("https://example.com/start"))).toMatchObject(at);
+		},
+	);
 
 	test("serializes redirects that converge on one destination delay lane", async () => {
 		const reserveTimes: number[] = [];

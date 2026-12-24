@@ -41,8 +41,9 @@ export class CrawlState {
 	private readonly terminalUrls = new Set<string>();
 	private readonly pendingDomains = new Map<string, string>();
 	private readonly domainAdmissionCounts = new CountMap<string>();
-	private readonly redirectReservations = new Map<string, string>();
-	private readonly redirectReservationCounts = new CountMap<string>();
+	/** Hosts that an attempt may be charged to, besides the one that its page was admitted to. */
+	private readonly attemptReservations = new Map<string, ReadonlySet<string>>();
+	private readonly reservationCounts = new CountMap<string>();
 	private consecutiveFailures = 0;
 
 	private counters: CrawlCounters;
@@ -160,12 +161,17 @@ export class CrawlState {
 	/**
 	 * Charges the budget of the request's host and takes its turn there, or changes nothing.
 	 * Until it leaves, a failure still charges the last host contacted, so that slot stays reserved.
+	 * So does the one of `shownOn`, whose document the page keeps if this request leads nowhere.
 	 */
-	tryDispatch(url: string, request: HostRequest, now = Date.now()): Departure | { type: "full" } {
+	tryDispatch(
+		url: string,
+		request: HostRequest,
+		now = Date.now(),
+		shownOn?: string,
+	): Departure | { type: "full" } {
 		const domain = request.host;
 		const source = this.requirePendingAdmission(url);
-		const current = this.redirectReservations.get(url);
-		const needsSlot = domain !== source && domain !== current;
+		const needsSlot = domain !== source && !this.attemptReservations.get(url)?.has(domain);
 		if (
 			needsSlot &&
 			this.hasDomainBudget &&
@@ -173,31 +179,31 @@ export class CrawlState {
 		)
 			return { type: "full" };
 		const departure = request.tryLeave(now);
-		if (departure.type !== "left") return departure;
-		if (current !== domain) {
-			this.releaseRedirectReservation(url);
-			if (domain !== source) {
-				this.redirectReservations.set(url, domain);
-				this.redirectReservationCounts.increment(domain);
-			}
-		}
+		if (departure.type === "left") this.reserveOnly(url, [domain, shownOn]);
 		return departure;
 	}
 
-	/** Release attempt-scoped reservations while retaining the queued admission for retry/resume. */
-	releaseAttempt(url: string): void {
-		this.releaseRedirectReservation(url);
+	/**
+	 * Releases attempt-scoped reservations, except for the host that its document is charged to.
+	 * The queued admission stays for a retry or a resumed crawl.
+	 */
+	releaseAttempt(url: string, chargedDomain?: string): void {
+		this.reserveOnly(url, [chargedDomain]);
 	}
 
-	private releaseRedirectReservation(url: string): void {
-		const domain = this.redirectReservations.get(url);
-		if (!domain) return;
-		this.redirectReservations.delete(url);
-		this.redirectReservationCounts.decrement(domain);
+	private reserveOnly(url: string, domains: readonly (string | undefined)[]): void {
+		const source = this.pendingDomains.get(url);
+		const reserved = new Set<string>();
+		for (const domain of domains) if (domain && domain !== source) reserved.add(domain);
+		for (const domain of this.attemptReservations.get(url) ?? [])
+			this.reservationCounts.decrement(domain);
+		for (const domain of reserved) this.reservationCounts.increment(domain);
+		if (reserved.size) this.attemptReservations.set(url, reserved);
+		else this.attemptReservations.delete(url);
 	}
 
 	private settleDomainAdmission(url: string, fromDomain: string, chargedDomain: string): void {
-		this.releaseRedirectReservation(url);
+		this.releaseAttempt(url);
 		if (fromDomain === chargedDomain || !this.hasDomainBudget) return;
 		this.releaseDomainAdmission(fromDomain);
 		this.restoreDomainAdmission(chargedDomain);
@@ -221,7 +227,7 @@ export class CrawlState {
 
 	/** Admissions plus in-flight redirect reservations charged against a domain. */
 	private domainOccupancy(domain: string): number {
-		return this.domainAdmissionCounts.get(domain) + this.redirectReservationCounts.get(domain);
+		return this.domainAdmissionCounts.get(domain) + this.reservationCounts.get(domain);
 	}
 
 	private restoreDomainAdmission(domain: string): void {
@@ -261,7 +267,7 @@ export class CrawlState {
 		}
 
 		if (chargedDomain === null) {
-			this.releaseRedirectReservation(url);
+			this.releaseAttempt(url);
 			this.releaseDomainAdmission(sourceDomain);
 		} else {
 			this.settleDomainAdmission(url, sourceDomain, chargedDomain);

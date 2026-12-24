@@ -27,7 +27,8 @@ import { hasUsablePageContent, isClientErrorShell, isSoft404 } from "./PageDecis
 import { buildPageResult, type PageEventContent } from "./PageResultBuilder.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
-type PagePipelineState = CrawlAdmissionState & Pick<CrawlState, "stopSignal" | "tryDispatch">;
+type PagePipelineState = CrawlAdmissionState &
+	Pick<CrawlState, "releaseAttempt" | "stopSignal" | "tryDispatch">;
 type PagePipelineQueue = CrawlAdmissionQueue & Pick<CrawlQueue, "tryScheduleRetry" | "postpone">;
 type PageFetcher = Pick<FetchService, "fetch">;
 
@@ -182,6 +183,8 @@ export class PagePipeline {
 				attempt.responseMs = Math.round(performance.now() - started);
 			});
 		attempt.statusCode = recordableStatus(fetchResult.statusCode);
+		// The page's own links may need the slot of a host that it only tried to leave for.
+		state.releaseAttempt(item.url, attempt.chargedDomain);
 		const releasePdfWork = fetchResult.type === "success" ? fetchResult.releasePdfWork : undefined;
 		try {
 			const terminal = (

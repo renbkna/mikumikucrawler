@@ -33,12 +33,23 @@ export type DynamicRenderAttempt =
 // The pipeline authorizes crawl destinations; transports invoke this capability.
 export type DestinationAuthorizer = (url: string, signal?: AbortSignal) => Promise<void> | void;
 
-export interface DocumentNavigation {
-	/** Asked right before each request on the way to the document. A refusal ends the attempt. */
+/** The requests on the way to one document. */
+export interface DocumentRequests {
+	/** Asked right before each of them leaves. */
 	authorize: DestinationAuthorizer;
-	/** Asked instead once a document is shown and the page itself goes on. A refusal keeps it. */
-	authorizeLeaving: DestinationAuthorizer;
 	onRedirect(url: string): void;
+}
+
+/** The requests of a page that goes on by itself. Until it arrives, the shown document counts. */
+export interface DocumentDeparture extends DocumentRequests {
+	/** The page is now what its requests led to, be it a document or a failure. */
+	onArrival(): void;
+}
+
+/** The way to the document of a queued page. A refusal ends the attempt. */
+export interface DocumentNavigation extends DocumentRequests {
+	/** For the next navigation of a page that shows a document. A refusal keeps the document. */
+	leave(): DocumentDeparture;
 	/** Waits for something that pages share, such as a browser page, outside every time limit. */
 	queued<T>(wait: () => Promise<T>): Promise<T>;
 }
@@ -46,8 +57,8 @@ export interface DocumentNavigation {
 /** For a document that belongs to no crawl. */
 export const unrestrictedNavigation: DocumentNavigation = {
 	authorize() {},
-	authorizeLeaving() {},
 	onRedirect() {},
+	leave: () => ({ authorize() {}, onRedirect() {}, onArrival() {} }),
 	queued: (wait) => wait(),
 };
 

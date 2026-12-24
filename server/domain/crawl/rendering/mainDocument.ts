@@ -1,6 +1,6 @@
 import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
 import { disposeResponseBody } from "../../../utils/responseBody.js";
-import type { DocumentNavigation, DynamicRenderAttempt } from "./contracts.js";
+import type { DocumentDeparture, DocumentNavigation, DynamicRenderAttempt } from "./contracts.js";
 import { createDynamicRouteBudget, type DynamicRouteBudget } from "./pageBudget.js";
 import type {
 	DynamicDocumentResponse,
@@ -53,7 +53,8 @@ export interface MainNavigation extends Omit<MainDocumentRoute, "allowLocalhost"
 interface NavigationUnderWay {
 	readonly route: MainNavigation;
 	readonly ended: AbortController;
-	redirectedTo?: string;
+	/** Present if the page was left for it. */
+	readonly departure: DocumentDeparture | undefined;
 	/** Chromium has this answer and shows it at any moment. */
 	delivered?: DynamicDocumentResponse | undefined;
 }
@@ -114,21 +115,18 @@ export class MainDocument {
 		}
 		const ended = new AbortController();
 		const { crawl } = this;
-		const leaving = this.response !== undefined;
+		const departure = this.response ? crawl.leave() : undefined;
+		const { authorize, onRedirect } = departure ?? crawl;
 		const isCurrent = () => this.underWay === navigation && !this.isSettled;
 		const navigation: NavigationUnderWay = {
 			ended,
+			departure,
 			route: {
 				signal: AbortSignal.any([this.pageLifetime, ended.signal]),
 				budget: createDynamicRouteBudget(),
-				leaving,
-				// The crawl may refuse to leave a shown document without losing it.
-				authorize: leaving ? crawl.authorizeLeaving : crawl.authorize,
-				// A redirect away from a shown document counts only once its destination does.
-				onRedirect: (url) => {
-					if (leaving) navigation.redirectedTo = url;
-					else crawl.onRedirect(url);
-				},
+				leaving: departure !== undefined,
+				authorize,
+				onRedirect,
 				onStatus: (statusCode) => {
 					if (isCurrent()) this.onStatus(statusCode);
 				},
@@ -156,7 +154,7 @@ export class MainDocument {
 			this.refuse(this.response);
 			return;
 		}
-		this.arrive(navigation);
+		navigation.departure?.onArrival();
 		this.outcome = result.type === "raw" ? result : classifyFailure(result, url);
 		this.decision.resolve();
 	}
@@ -169,7 +167,7 @@ export class MainDocument {
 		this.response = navigation.delivered;
 		this.budget = navigation.route.budget;
 		this.url = navigation.delivered.url;
-		this.arrive(navigation);
+		navigation.departure?.onArrival();
 	}
 
 	/** Chromium gave up the navigation under way, for another one or for none. */
@@ -189,9 +187,5 @@ export class MainDocument {
 		this.onStatus(shown.statusCode);
 		this.decision.resolve();
 		this.decision = Promise.withResolvers();
-	}
-
-	private arrive({ redirectedTo }: NavigationUnderWay): void {
-		if (redirectedTo !== undefined) this.crawl.onRedirect(redirectedTo);
 	}
 }

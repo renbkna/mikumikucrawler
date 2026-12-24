@@ -9,14 +9,21 @@ import type { QueueItem } from "./CrawlQueue.js";
 import type { CrawlState } from "./CrawlState.js";
 import type { Acquisition } from "./completion.js";
 import type { Departure, HostSchedule } from "./HostSchedule.js";
-import type { DestinationAuthorizer, DocumentNavigation } from "./rendering/contracts.js";
+import type { DocumentNavigation, DocumentRequests } from "./rendering/contracts.js";
 import { type CrawlUrlIdentity, getCrawlUrlIdentity } from "./UrlPolicy.js";
 
-/** One try at a page and how far its requests have got. */
-export interface PageAttempt extends Acquisition {
-	readonly item: QueueItem;
+/** Where the requests of a page have led. */
+interface Position extends Pick<Acquisition, "redirectUrl"> {
 	chargedDomain: string;
 	destination: string;
+}
+
+/**
+ * One try at a page and how far its requests have got. Its position is the one of the shown
+ * document, or of the last request until there is one.
+ */
+export interface PageAttempt extends Acquisition, Position {
+	readonly item: QueueItem;
 	readonly startedAt: number;
 	/** Whether any request of this attempt left. */
 	contacted: boolean;
@@ -88,20 +95,29 @@ export class DocumentAdmission {
 		acquired: AbortSignal,
 	): DocumentNavigation {
 		const { state } = this.deps;
-		const authorize =
-			(refuse: (refusal: Refusal) => Error): DestinationAuthorizer =>
-			(url, transport = attempt.deadline.signal) => {
+		const requests = (
+			position: Position,
+			refuse: (refusal: Refusal) => Error,
+		): DocumentRequests => ({
+			authorize: (url, transport = attempt.deadline.signal) => {
 				const signal = AbortSignal.any([transport, acquired]);
-				return checked(this.admit(attempt, source, url, signal), refuse);
-			};
-		return {
-			authorize: authorize((refusal) => this.end(attempt, refusal)),
-			// The page keeps the document it shows.
-			authorizeLeaving: authorize(
-				({ message }) => new OutboundPolicyError("crawl-policy", message),
-			),
+				return checked(this.admit(attempt, position, source, url, signal), refuse);
+			},
 			onRedirect(url) {
-				attempt.redirectUrl = url;
+				position.redirectUrl = url;
+			},
+		});
+		return {
+			...requests(attempt, (refusal) => this.end(attempt, refusal)),
+			leave() {
+				const { chargedDomain, destination, redirectUrl } = attempt;
+				const position: Position = { chargedDomain, destination, redirectUrl };
+				return {
+					...requests(position, ({ message }) => new OutboundPolicyError("crawl-policy", message)),
+					onArrival() {
+						Object.assign(attempt, position);
+					},
+				};
 			},
 			queued: async (wait) => {
 				// Others can take minutes, so a crawl that has to end early leaves the page for later.
@@ -136,6 +152,7 @@ export class DocumentAdmission {
 	/** Resolves in the moment a request for a document may leave. Rejects with a refusal otherwise. */
 	private async admit(
 		attempt: PageAttempt,
+		position: Position,
 		source: CrawlUrlIdentity,
 		url: string,
 		signal: AbortSignal,
@@ -155,10 +172,11 @@ export class DocumentAdmission {
 			}
 			await this.checkRobots(attempt, destination, url, signal);
 		}
-		await this.takeTurn(attempt, host, signal);
+		const shownOn = position === attempt ? undefined : attempt.chargedDomain;
+		await this.takeTurn(attempt, host, signal, shownOn);
 		attempt.contacted = true;
-		attempt.chargedDomain = host;
-		attempt.destination = destination.canonicalUrl;
+		position.chargedDomain = host;
+		position.destination = destination.canonicalUrl;
 	}
 
 	/**
@@ -207,13 +225,18 @@ export class DocumentAdmission {
 	}
 
 	/** Resolves in the moment the request may leave, however long others are in front of it. */
-	private async takeTurn(attempt: PageAttempt, host: string, signal: AbortSignal): Promise<void> {
+	private async takeTurn(
+		attempt: PageAttempt,
+		host: string,
+		signal: AbortSignal,
+		shownOn: string | undefined,
+	): Promise<void> {
 		const { state, hosts } = this.deps;
 		// Only the first request of a page was paced by the queue when the page started.
 		using request = hosts.enter(host, attempt.contacted ? 0 : Date.now() - attempt.startedAt);
 		for (;;) {
 			signal.throwIfAborted();
-			const dispatch = state.tryDispatch(attempt.item.url, request);
+			const dispatch = state.tryDispatch(attempt.item.url, request, Date.now(), shownOn);
 			if (dispatch.type === "left") return;
 			if (dispatch.type === "full") {
 				throw new DestinationExcluded(`Document destination domain budget exhausted: ${host}`);

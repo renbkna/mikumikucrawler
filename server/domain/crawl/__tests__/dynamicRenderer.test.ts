@@ -410,10 +410,17 @@ describe("dynamic renderer network contract", () => {
 			return new Response("<html>ok</html>", { headers: { "content-type": "text/html" } });
 		};
 		const authorize = mock(async (_url: string) => {});
+		const onArrival = mock(() => {});
 		const authorizeLeaving = mock(async (_url: string) => {
 			throw new OutboundPolicyError("crawl-policy", "destination denied");
 		});
-		const page = await routedPage({ fetch }, { authorize, authorizeLeaving });
+		const page = await routedPage(
+			{ fetch },
+			{
+				authorize,
+				leave: () => ({ authorize: authorizeLeaving, onRedirect: () => {}, onArrival }),
+			},
+		);
 
 		await page.request({ url: "https://source.example/start" });
 		const blocked = await page.request({ url: "https://blocked.example/final" });
@@ -424,6 +431,7 @@ describe("dynamic renderer network contract", () => {
 		]);
 		expect(sent).toEqual(["https://source.example/start"]);
 		expect(blocked.abort).toHaveBeenCalledWith("aborted");
+		expect(onArrival).not.toHaveBeenCalled();
 		expect(page.main.outcome).toBeUndefined();
 		expect(page.main.response?.url).toBe("https://source.example/start");
 	});
@@ -1541,6 +1549,7 @@ test("navigation carries browser settings, seed identity and document callbacks 
 	);
 	const authorize = mock(async (_url: string, _signal?: AbortSignal) => {});
 	const authorizeLeaving = mock(async (_url: string, _signal?: AbortSignal) => {});
+	const onArrival = mock(() => {});
 	const onRedirect = mock(() => {});
 	const dismiss = mock(async () => {});
 	page.goto.mockImplementationOnce(async (url) => {
@@ -1553,7 +1562,7 @@ test("navigation carries browser settings, seed identity and document callbacks 
 			await renderer.render(seed, undefined, {
 				...unrestrictedNavigation,
 				authorize,
-				authorizeLeaving,
+				leave: () => ({ authorize: authorizeLeaving, onRedirect, onArrival }),
 				onRedirect,
 			}),
 		).toMatchObject({
@@ -1572,6 +1581,7 @@ test("navigation carries browser settings, seed identity and document callbacks 
 		]);
 		expect(requests[0]?.signal).toBeInstanceOf(AbortSignal);
 		expect(onRedirect).toHaveBeenCalledWith(songUrl);
+		expect(onArrival).toHaveBeenCalledTimes(1);
 		// The first document is shown by then, so the crawl may refuse the second without losing it.
 		expect([authorize.mock.calls, authorizeLeaving.mock.calls]).toEqual(
 			requests.map(({ url, signal }) => [[url, signal]]) as never,
@@ -1810,22 +1820,25 @@ test.each(["refused", "failed"] as const)(
 			return "Music";
 		});
 		const statuses: number[] = [];
-		const onRedirect = mock(() => {});
+		const onArrival = mock(() => {});
 		try {
 			const result = await renderer.render(
 				songUrl,
 				undefined,
-				{ ...unrestrictedNavigation, onRedirect },
+				{
+					...unrestrictedNavigation,
+					leave: () => ({ authorize: () => {}, onRedirect: () => {}, onArrival }),
+				},
 				(status) => statuses.push(status),
 			);
 			if (end === "refused") {
 				expect(result).toMatchObject({ type: "success", result: { statusCode: 203 } });
 				expect(statuses.at(-1)).toBe(203);
-				expect(onRedirect).not.toHaveBeenCalled();
+				expect(onArrival).not.toHaveBeenCalled();
 			} else {
 				expect(result).toEqual({ type: "transportFailure", message: "offline" });
 				expect(statuses.at(-1)).toBe(0);
-				expect(onRedirect.mock.calls).toEqual([["https://example.com/next"]] as never);
+				expect(onArrival).toHaveBeenCalledTimes(1);
 			}
 		} finally {
 			await renderer.close();
