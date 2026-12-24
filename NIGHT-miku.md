@@ -25,8 +25,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - If a shorter path to a waiting page shows up, its links count from there, so pages within the crawl depth are no longer lost.
 - The server stops within about three seconds, also when a browser no longer reads its live stream.
 - The app opens also after a fast crawl used up the 100 reads a minute. Before, a reload could show raw JSON.
-- If another tab deleted the crawl, Resume says so and keeps the results readable, instead of offering a button that can't work.
-- A client that read a lot could no longer press Pause. Reads and commands have separate limits now.
+- If another tab deleted the crawl, Resume says so and ends it. The map, the counters and the pages already opened stay.
+- A client that read a lot could no longer press Pause or export. Commands, page contents (400 a minute) and other reads (100) have separate limits now.
 
 **Rendered pages**
 
