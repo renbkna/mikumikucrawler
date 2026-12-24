@@ -157,6 +157,8 @@ test("a saved page asks the site for nothing more and ends its open downloads", 
 test.each([
 	["submits a form", 'document.querySelector("form").submit()'],
 	["starts a download", 'location.href = "/setup.zip"'],
+	["starts a download of data", 'location.href = "/export.json"'],
+	["starts a download of a page", 'location.href = "/report.html"'],
 	["leaves for a site outside the crawl", 'location.href = "/out"'],
 ])("a page that %s stays, and what it goes on to show is saved", async (_, leave) => {
 	const { result, text, requested } = await renderOnce({
@@ -171,6 +173,17 @@ test.each([
 				 </script>`,
 			),
 		"/setup.zip": () => new Response("PK", { headers: { "content-type": "application/zip" } }),
+		"/export.json": () =>
+			Response.json(
+				{ rows: "exported" },
+				{ headers: { "content-disposition": 'attachment; filename="export.json"' } },
+			),
+		"/report.html": () => {
+			const report = page("Report", "A file to keep");
+			report.headers.set("content-disposition", "Attachment");
+			report.headers.set("x-robots-tag", "noindex");
+			return report;
+		},
 		"/out": () => redirect("https://other.test/"),
 	});
 	expect(result).toMatchObject({

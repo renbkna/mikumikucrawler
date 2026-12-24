@@ -114,18 +114,19 @@ export class MainDocument {
 		}
 		const ended = new AbortController();
 		const { crawl } = this;
-		// The crawl may refuse to leave a shown document without losing it.
-		const authorize = this.response ? crawl.authorizeLeaving : crawl.authorize;
+		const leaving = this.response !== undefined;
 		const isCurrent = () => this.underWay === navigation && !this.isSettled;
 		const navigation: NavigationUnderWay = {
 			ended,
 			route: {
 				signal: AbortSignal.any([this.pageLifetime, ended.signal]),
 				budget: createDynamicRouteBudget(),
-				authorize,
+				leaving,
+				// The crawl may refuse to leave a shown document without losing it.
+				authorize: leaving ? crawl.authorizeLeaving : crawl.authorize,
 				// A redirect away from a shown document counts only once its destination does.
 				onRedirect: (url) => {
-					if (this.response) navigation.redirectedTo = url;
+					if (leaving) navigation.redirectedTo = url;
 					else crawl.onRedirect(url);
 				},
 				onStatus: (statusCode) => {

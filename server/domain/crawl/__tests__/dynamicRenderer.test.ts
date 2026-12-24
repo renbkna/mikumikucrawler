@@ -90,6 +90,7 @@ function simulatedPage<Fakes extends object>(fakes: Fakes = {} as Fakes) {
 
 const documentRoute = (overrides: Partial<MainDocumentRoute> = {}): MainDocumentRoute => ({
 	allowLocalhost: false,
+	leaving: false,
 	authorize: () => {},
 	onRedirect: () => {},
 	onStatus: () => {},

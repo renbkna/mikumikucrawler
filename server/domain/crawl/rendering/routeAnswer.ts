@@ -59,6 +59,8 @@ export type DynamicRouteResult =
 /** What the crawl grants the document of the main frame, and what it wants to know about it. */
 export interface MainDocumentRoute {
 	allowLocalhost: boolean;
+	/** Whether another document is shown until this one takes its place. */
+	leaving: boolean;
 	/** Asked right before each request for the document leaves. */
 	authorize: DestinationAuthorizer;
 	onRedirect: (url: string) => void;
@@ -83,6 +85,10 @@ export interface PageRequestContext {
 
 function shouldSkipSecurityValidation(url: string): boolean {
 	return url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("about:");
+}
+
+function isAttachment(headers: Headers): boolean {
+	return /^\s*attachment\s*(;|$)/i.test(headers.get("content-disposition") ?? "");
 }
 
 function describeFailure(error: unknown): DynamicRouteResult {
@@ -188,12 +194,16 @@ async function decideAnswer(
 		const isDocument = request.resourceType() === "document";
 		const kind = isDocument ? documentKind(contentType) : null;
 		if (isDocument && !isBrowserRedirect) {
-			if (document && (!response.ok || kind === "pdf" || kind === "json")) {
+			const isData = kind === "pdf" || kind === "json";
+			// A browser saves an attachment as a file, whatever it holds, and goes on to show the
+			// document it has. One that the crawl itself asked for is read like any other.
+			const isDownload = document?.leaving && response.ok && isAttachment(response.headers);
+			if (document && !isDownload && (!response.ok || isData)) {
 				if (signal.aborted) await disposeResponseBody(response);
 				signal.throwIfAborted();
 				return { type: "raw", url: requestUrl, response };
 			}
-			if ((response.ok && kind === null) || kind === "pdf" || kind === "json") {
+			if (isDownload || isData || (response.ok && kind === null)) {
 				await disposeResponseBody(response);
 				return {
 					type: "aborted",
