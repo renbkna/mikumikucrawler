@@ -266,7 +266,13 @@ export async function extractRenderedSnapshot(
 								shadowRoots.push(element.shadowRoot);
 								stack.push(element.shadowRoot);
 							}
-						} else if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim())
+							// The source has it, but the page doesn't: none of its texts is connected.
+							if (element instanceof HTMLTemplateElement) stack.push(element.content);
+						} else if (
+							node.nodeType === Node.TEXT_NODE &&
+							node.isConnected &&
+							node.nodeValue?.trim()
+						)
 							texts.push(node as Text);
 						visitedNodes += 1;
 						if (visitedNodes > maxNodes || units > maxBytes) return "tooLarge" as const;

@@ -142,6 +142,20 @@ test.each([
 	expect(source === (outcome === "failure" ? null : content)).toBeTrue();
 });
 
+test("a page is too large when what its templates hold is", async () => {
+	const { result, source } = await renderOnce({
+		"/": () =>
+			html(`<main>Leeks</main><template></template><script>
+				document.querySelector("template").innerHTML = "<i></i>".repeat(50_000);
+			</script>`),
+	});
+	expect(result).toMatchObject({
+		outcome: "failure",
+		reason: `Response too large for ${SITE}/`,
+	});
+	expect(source).toBeNull();
+});
+
 test("a page that asks its visitor something goes on without an answer", async () => {
 	const { text } = await renderOnce({
 		"/": () =>
