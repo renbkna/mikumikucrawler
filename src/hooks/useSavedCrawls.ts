@@ -9,16 +9,6 @@ import {
 import { isActiveRunPhase, isSavedMutation } from "./crawlControllerState";
 import type { useCrawlCommands } from "./useCrawlCommands";
 
-export async function drainQueuedRefreshes(
-	state: { queued: boolean },
-	refresh: () => Promise<void>,
-): Promise<void> {
-	do {
-		state.queued = false;
-		await refresh();
-	} while (state.queued);
-}
-
 export function useSavedCrawls(
 	{
 		state,
@@ -50,13 +40,14 @@ export function useSavedCrawls(
 		refreshJob.current = job;
 		const signal = AbortSignal.any([getControllerLifetimeSignal(), job.controller.signal]);
 		try {
-			await drainQueuedRefreshes(job, async () => {
+			do {
+				job.queued = false;
 				dispatch({ type: "resumableSessionsLoading" });
 				const result = await listResumableCrawls(signal);
 				if (signal.aborted || refreshJob.current !== job) return;
 				if (!result.ok) {
 					dispatch({ type: "resumableSessionsFailed", error: result.error });
-					return;
+					continue;
 				}
 				// The server does not list a crawl that runs. Without an answer to its resume, the row
 				// is the only way to it, so the row stays.
@@ -65,7 +56,7 @@ export function useSavedCrawls(
 						unansweredResumes.current.has(id) && !result.data.some((listed) => listed.id === id),
 				);
 				dispatch({ type: "resumableSessionsLoaded", sessions: [...unlisted, ...result.data] });
-			});
+			} while (job.queued);
 		} finally {
 			if (refreshJob.current === job) refreshJob.current = null;
 		}
