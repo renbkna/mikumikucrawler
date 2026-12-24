@@ -65,6 +65,21 @@ test.serial(
 	},
 );
 
+// docs/usage.md: an interrupted run resumes, so nothing may take the pages that wait for it.
+test.serial("a force stop after a shutdown began leaves the crawl its queue", async () => {
+	await using crawl = await startWaitingCrawl();
+	const { manager, id } = crawl;
+	const interrupted = {
+		status: "interrupted",
+		stopReason: "Process shutdown",
+		resumable: true,
+	};
+	const ending = manager.shutdownAll();
+	expect(await manager.stop(id, "force")).toMatchObject({ crawl: interrupted });
+	await ending;
+	expect(crawl.pending()).toMatchObject([{ url: `${SITE}/a` }, { url: `${SITE}/b` }]);
+});
+
 const lastPageIsRead = ({ type, payload }: CrawlEventEnvelope) =>
 	type === "crawl.log" && payload.level === "success";
 const lastPageIsSaved = ({ type, payload }: CrawlEventEnvelope) =>
