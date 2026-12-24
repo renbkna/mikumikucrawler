@@ -347,9 +347,7 @@ describe("dynamic renderer network contract", () => {
 	);
 
 	test("browser contexts block service workers before pages are created", () => {
-		expect(createDynamicBrowserContextOptions()).toEqual({
-			serviceWorkers: "block",
-		});
+		expect(createDynamicBrowserContextOptions()).toMatchObject({ serviceWorkers: "block" });
 	});
 
 	test("browser launch disables QUIC channels that bypass request routing", () => {
@@ -357,7 +355,7 @@ describe("dynamic renderer network contract", () => {
 	});
 
 	test("blocks direct page networking and routes the remaining browser context", async () => {
-		const addInitScript = mock(async (_script: () => void) => {});
+		const addInitScript = mock(async (_script: { content: string }) => {});
 		const route = mock(async () => undefined);
 		const browser = simulatedPage();
 		Object.assign(browser.context, { addInitScript, route });
@@ -368,8 +366,7 @@ describe("dynamic renderer network contract", () => {
 			webkitRTCPeerConnection: class {},
 			WebTransport: class {},
 		};
-		for (const [script] of addInitScript.mock.calls)
-			runInNewContext(`(${script.toString()})()`, realm);
+		for (const [{ content }] of addInitScript.mock.calls) runInNewContext(content, realm);
 
 		for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"] as const) {
 			expect(Object.getOwnPropertyDescriptor(realm, name)).toMatchObject({
@@ -1525,7 +1522,6 @@ async function routedRenderer(httpClient: HttpClient) {
 	};
 	const close = mock(async () => {});
 	const simulated = simulatedPage({
-		setViewportSize: async () => {},
 		goto: mock(async (target: string, _options: object) => route(target)),
 		isClosed: (): boolean => false,
 		close: async () => {},

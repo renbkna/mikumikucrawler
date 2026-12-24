@@ -1,7 +1,7 @@
 import type { Browser, Page } from "playwright";
 import { normalizeCanonicalHttpUrl } from "../../../shared/url.js";
 import type { Logger } from "../../config/logging.js";
-import { DYNAMIC_RENDERER_CONSTANTS, TIMEOUT_CONSTANTS } from "../../constants.js";
+import { TIMEOUT_CONSTANTS } from "../../constants.js";
 import type { HttpClient } from "../../outbound/HttpClient.js";
 import { onAbort } from "../../utils/abort.js";
 import { getErrorMessage } from "../../utils/helpers.js";
@@ -192,7 +192,6 @@ export class DynamicRenderer implements CrawlRenderer {
 				using _stopNavigation = onAbort(clock.signal, () => {
 					abortCleanup ??= this.closePageSafely(page);
 				});
-				await page.setViewportSize(DYNAMIC_RENDERER_CONSTANTS.VIEWPORT);
 				await configurePinnedBrowserPage(page, {
 					httpClient: this.httpClient,
 					signal: clock.signal,

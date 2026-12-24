@@ -1,5 +1,6 @@
 import type { BrowserContextOptions, Frame, Page, Request } from "playwright";
 import type { Logger } from "../../../config/logging.js";
+import { DYNAMIC_RENDERER_CONSTANTS } from "../../../constants.js";
 import { getErrorMessage } from "../../../utils/helpers.js";
 import type { MainDocument, MainNavigation } from "./mainDocument.js";
 import { attachOpenShadowRoots } from "./openShadowRoots.js";
@@ -8,7 +9,7 @@ import { type PausedRoute, pausedByPlaywright, routeRedirectedDocuments } from "
 import { fulfillRouteWithPinnedHttpClient, type PageRequestContext } from "./routeAnswer.js";
 
 export function createDynamicBrowserContextOptions(): BrowserContextOptions {
-	return { serviceWorkers: "block" };
+	return { serviceWorkers: "block", viewport: DYNAMIC_RENDERER_CONSTANTS.VIEWPORT };
 }
 
 export function createDynamicBrowserLaunchArgs(): string[] {
@@ -25,6 +26,15 @@ export function createDynamicBrowserLaunchArgs(): string[] {
 		// alike. Playwright's routes don't see the WebSockets that a worker opens.
 		"--host-resolver-rules=MAP * ~NOTFOUND",
 	];
+}
+
+/** Runs in the page before its scripts. WebRTC sends without asking the resolver. */
+function removeDatagramNetwork(): void {
+	Object.defineProperties(globalThis, {
+		RTCPeerConnection: { value: undefined, writable: false, configurable: false },
+		webkitRTCPeerConnection: { value: undefined, writable: false, configurable: false },
+		WebTransport: { value: undefined, writable: false, configurable: false },
+	});
 }
 
 /**
@@ -60,14 +70,8 @@ export async function configurePinnedBrowserPage(
 	const { httpClient, signal, lifetime } = options;
 	const context = page.context();
 	const mainFrame = page.mainFrame();
-	await context.addInitScript(() => {
-		Object.defineProperties(globalThis, {
-			RTCPeerConnection: { value: undefined, writable: false, configurable: false },
-			webkitRTCPeerConnection: { value: undefined, writable: false, configurable: false },
-			WebTransport: { value: undefined, writable: false, configurable: false },
-		});
-	});
-	await context.addInitScript(attachOpenShadowRoots);
+	const steps = [removeDatagramNetwork, attachOpenShadowRoots];
+	await context.addInitScript({ content: steps.map((step) => `(${step})();`).join("\n") });
 	let { allowLocalhost } = options;
 	const subrequests = createDynamicSubrequestAdmission();
 	const shared = { httpClient, signal, subrequests };

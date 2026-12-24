@@ -14,6 +14,16 @@ const shell = (body: string) =>
 const script = (source: string) =>
 	new Response(source, { headers: { "content-type": "application/javascript" } });
 
+test("a page is laid out for a desktop window", async () => {
+	const { text } = await renderOnce({
+		"/": () =>
+			shell(`<script>
+				document.querySelector("main").textContent = innerWidth + " by " + innerHeight;
+			</script>`),
+	});
+	expect(text).toBe("1280 by 720");
+});
+
 test("a pop-up is never loaded, so it cannot reach pages the crawl may not visit", async () => {
 	const { result, requested } = await renderOnce({
 		"/": () =>
