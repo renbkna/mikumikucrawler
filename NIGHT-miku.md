@@ -20,6 +20,8 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - A full disk or one failed write deleted the queue. Now the crawl is interrupted and can be resumed.
 - Resuming a crawl that was paused during an outage deleted its queue. Now it works through it.
 - If the answer to a launch or resume got lost, the crawl ran on without any control in the app. Now the app finds it again.
+- A database at its storage limit can delete crawls again. Before, deleting or starting one failed with "disk is full". Starting a crawl there first frees unused space instead of deleting a saved crawl.
+- If the database can't be opened, the server names the file and the real reason. Before, it always blamed another crawler process, or in development sometimes said nothing.
 - If a shorter path to a waiting page shows up, its links count from there, so pages within the crawl depth are no longer lost.
 - The server stops within about three seconds, also when a browser no longer reads its live stream.
 - A client that read a lot could no longer press Pause. Reads and commands have separate limits now.
@@ -58,7 +60,7 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 - The crawl's core has one owner per decision: page budgets, link rules, counters, how a run ends (`RunRecord.ts`), when a request may leave (`DocumentAdmission.ts`). Duplicate checks are gone.
 - One dependency less: `robots-parser`.
 - Gate: static checks run together, tests use one worker per core.
-- Crawls saved by 2.0.0 stay readable: databases the 2.0.0 code wrote are opened, searched, exported and resumed by tests.
+- Crawls saved by 2.0.0 stay readable: databases the 2.0.0 code wrote are opened, searched, exported, resumed and deleted by tests, one of them from a killed server. Another test cuts a crawl off after every single write and finishes it.
 - Three user journeys run through the real server, database, event stream and browser (`userJourneys.browser.test.ts`).
 - Dependencies moved to releases that are at least 7 days old. Two overrides give cheerio a parse5 without a known fault that lost pages with broken characters.
 - `bun run bench`: a generated 200-host site, crawled end to end, rendered, then watched live in the real UI. `--root` measures another checkout.
@@ -73,7 +75,7 @@ Every fix has a test that failed before it. A second agent tried to refute each 
 
 1. The bug hunt is done: 73 findings from nine of ten finders, each checked by a second agent. Three were refuted, several are the same fault seen twice. The tenth finder, "what a hostile page or address can do to the server", was stopped by the model provider's safety filter. I didn't try again in other words, so nobody searched that contract as a whole. The faults known there came from the other nine.
 2. Running, second agents: review of the first rendering lane and of the memory limits, which are already in.
-3. Running, writers: web components in rendered pages; one contract for fetched documents; more user journeys through the real app; large API and storage test files split.
+3. Running, writers: web components in rendered pages; one contract for fetched documents; more user journeys through the real app; large API test files split.
 4. Then: measurements on a quiet machine, remaining large test files split, a last review of the whole difference to 2.0.0, docs.
 
 ## For the visuals session
